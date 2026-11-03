@@ -108,6 +108,12 @@ export type TranslateWorkspaceInfo = {
   workContext: TranslateWorkContext
   pages: TranslatePageInfo[]
 }
+export type LabelPlusExport = {
+  path: string
+  pages: number
+  labels: number
+  untranslated: number
+}
 export type LLMModelOption = { id: string; model: string }
 export type LLMStatus = {
   configured: boolean
@@ -198,6 +204,15 @@ export const api = {
     request<{ ok: boolean }>('/api/translate/context', {
       method: 'PUT',
       body: JSON.stringify(context),
+    }),
+
+  labelPlusStatus: () =>
+    request<{ path: string; filename: string; exists: boolean }>('/api/translate/export/status'),
+
+  exportLabelPlus: (overwrite = false) =>
+    request<LabelPlusExport>('/api/translate/export/labelplus', {
+      method: 'POST',
+      body: JSON.stringify({ overwrite }),
     }),
 
   llmStatus: () => request<LLMStatus>('/api/llm/status'),

@@ -54,6 +54,7 @@ backend/app/
   models.py    pydantic request/response models (the API contract)
   llm.py       models.json configuration and Responses API provider
   translate.py vision detection, text translation, OCR and merge policies
+  labelplus.py LabelPlus .txt export (relative coordinates, label groups)
   geometry.py  rotation/crop math — the single source of truth for frame sizes
   detect.py    sheet segmentation + edge-angle detection (returns a correction)
   imaging.py   decode / rotate+crop+scale / PNG encode
@@ -137,10 +138,13 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
   context-aware translation, per-region OCR, model/source staleness, token
   accounting, partial retries and cooperative cancellation. Human-edited regions,
   translations and summaries are protected when AI operations merge results.
-- 44 backend tests (geometry, detection, generate/export, translation storage,
-  LLM output validation, edit preservation, staleness, retries, cancellation and
-  secret redaction); legacy text-region types normalize to Inside/Outside Bubble.
-  Frontend TypeScript build passes.
+- Step 4 export: `translate/labelplus.txt` with one heading per page and one label
+  block per region (index, relative top-center, 1 = inside / 2 = outside bubble,
+  translated text). UTF-8 BOM + CRLF; overwrite needs confirmation.
+- 48 backend tests (geometry, detection, generate/export, translation storage,
+  LLM output validation, edit preservation, staleness, retries, cancellation,
+  LabelPlus rendering and secret redaction); legacy text-region types normalize
+  to Inside/Outside Bubble. Frontend TypeScript build passes.
 
 ### TODO
 

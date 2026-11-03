@@ -199,6 +199,10 @@ class LLMTestRequest(BaseModel):
     modelId: str = Field(min_length=1)
 
 
+class LabelPlusExportRequest(BaseModel):
+    overwrite: bool = False
+
+
 class BubbleOCRRequest(BaseModel):
     bubbleId: str
     modelId: str = Field(min_length=1)

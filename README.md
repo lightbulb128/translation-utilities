@@ -123,6 +123,16 @@ calls, and allow retrying failed pages. Per-page and work-wide input/output toke
 totals are saved with annotations; dollar cost is not estimated. The filmstrip
 marks source-image and prompt-version changes so stale AI output can be reviewed
 and regenerated. Raw provider responses are kept in `<workspace>/.cache/llm/`.
+
+**Export → LabelPlus .txt** writes `translate/labelplus.txt`: one
+`>>>>>>>>[page.png]<<<<<<<<` heading per page in natural order, then one block per
+text region with its per-page index, relative top-center coordinates (fractions of
+the page: x is the box's horizontal center, y its top edge), `1` for inside bubble
+or `2` for outside bubble, and the translated text on the following lines. Every annotated region is exported in reading order,
+including ones whose translation is still empty, and the result is written as
+UTF-8 with BOM and CRLF like the reference project file. An existing file is only
+replaced after confirmation.
+
 Annotations remain editable JSON sidecars; Step 5 image bundling remains
 undecided.
 
@@ -212,6 +222,8 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | GET | `/api/translate/pages` | Step 4 page list and annotation status (requires `raw/`) |
 | GET / PUT | `/api/translate/pages/{id}` | load or atomically save one page's annotations |
 | GET | `/api/translate/pages/{id}/image?size=thumb\|mid\|hi` | cached `raw/` preview |
+| GET | `/api/translate/export/status` | LabelPlus target path and whether it already exists |
+| POST | `/api/translate/export/labelplus` | `{overwrite}` → writes `translate/labelplus.txt` |
 | GET | `/api/llm/status` | configured state and model name (never the key) |
 | POST | `/api/llm/test` | verify the Responses API connection |
 | POST | `/api/translate/detect` | queue vision detection and page summaries |

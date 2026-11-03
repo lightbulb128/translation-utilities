@@ -259,6 +259,29 @@ class TranslateStore:
             self._atomic_write(target, json.dumps(response, ensure_ascii=False, indent=2))
         return target
 
+    def export_path(self, name: str) -> Path:
+        target = self.output_dir / name
+        if not target.resolve().is_relative_to(self.root):
+            raise ValueError("export file must be inside the workspace")
+        return target
+
+    def write_export(
+        self,
+        target: Path,
+        content: str,
+        *,
+        encoding: str = "utf-8",
+        newline: str | None = None,
+    ) -> None:
+        if not target.resolve().is_relative_to(self.root):
+            raise ValueError("export file must be inside the workspace")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lock_key = str(target.resolve())
+        with _write_locks_guard:
+            lock = _write_locks.setdefault(lock_key, threading.Lock())
+        with lock:
+            self._atomic_write(target, content, encoding=encoding, newline=newline)
+
     def preview_path(self, page_id: str, size: str) -> Path:
         page = self.page(page_id)
         long_edge = PREVIEW_SIZES.get(size)
@@ -303,12 +326,19 @@ class TranslateStore:
         return target
 
     @staticmethod
-    def _atomic_write(target: Path, content: str) -> None:
+    def _atomic_write(
+        target: Path,
+        content: str,
+        *,
+        encoding: str = "utf-8",
+        newline: str | None = None,
+    ) -> None:
         temp_name = ""
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w",
-                encoding="utf-8",
+                encoding=encoding,
+                newline=newline,
                 dir=target.parent,
                 prefix=f".{target.name}.",
                 suffix=".tmp",

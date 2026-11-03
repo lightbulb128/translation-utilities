@@ -15,6 +15,7 @@ from .models import (
     BubbleOCRRequest,
     ExportRequest,
     GenerateRequest,
+    LabelPlusExportRequest,
     LLMStatus,
     LLMTestRequest,
     OpenRequest,
@@ -27,6 +28,7 @@ from .models import (
     UpdateTranslateWorkContext,
     UpdatePagesRequest,
 )
+from . import labelplus
 from . import translate as translate_ops
 from .translate_store import EmptyRawDirectoryError, TranslateStore
 from .workspace import Workspace
@@ -221,6 +223,24 @@ def save_translate_work_context(context: UpdateTranslateWorkContext) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"ok": True}
+
+
+@app.get("/api/translate/export/status")
+def translate_export_status() -> dict:
+    store = translate_store()
+    target = store.export_path(labelplus.FILENAME)
+    return {"path": str(target), "filename": target.name, "exists": target.is_file()}
+
+
+@app.post("/api/translate/export/labelplus")
+def translate_export_labelplus(request: LabelPlusExportRequest) -> dict:
+    store = translate_store()
+    try:
+        return labelplus.export(store, overwrite=request.overwrite)
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.get("/api/llm/status", response_model=LLMStatus)

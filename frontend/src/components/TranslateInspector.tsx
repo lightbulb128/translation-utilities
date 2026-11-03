@@ -1,6 +1,7 @@
 import type { Job, LLMStatus, TranslateBubble, TranslatePageDoc, TranslatePageInfo } from '../api'
 import { BubbleEditor } from './BubbleEditor'
 import { BubbleList } from './BubbleList'
+import { LabelPlusExport } from './LabelPlusExport'
 import { TranslateControls } from './TranslateControls'
 
 type Props = {
@@ -130,6 +131,7 @@ export function TranslateInspector({
           onCancel={onCancelJob}
           onRetry={onRetryJob}
         />
+        <LabelPlusExport />
         <section className="space-y-2 border-b border-ink-800 px-4 py-3">
           <h3 className="text-[11px] font-semibold uppercase tracking-wide text-ink-300">Work context</h3>
           <label className="block space-y-1">
