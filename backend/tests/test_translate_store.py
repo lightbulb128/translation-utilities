@@ -172,6 +172,24 @@ def test_preview_is_scaled_and_invalidated_by_source_change(tmp_path: Path) -> N
         assert preview.size == (249, 320)
 
 
+def test_detection_preview_caps_long_edge_and_is_cached_per_setting(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    write_page(raw / "01.png", (4000, 3000))
+    store = TranslateStore(tmp_path)
+
+    first = store.ensure_detection_preview("01", 1920, 80)
+    again = store.ensure_detection_preview("01", 1920, 80)
+    assert first == again
+    with Image.open(first) as preview:
+        assert preview.size == (1920, 1440)
+
+    smaller = store.ensure_detection_preview("01", 960, 60)
+    assert smaller != first
+    with Image.open(smaller) as preview:
+        assert preview.size == (960, 720)
+
+
 def test_translate_pages_returns_empty_detail_when_raw_is_unavailable(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setitem(_state, "workspace", Workspace(tmp_path))
     with pytest.raises(HTTPException) as error:

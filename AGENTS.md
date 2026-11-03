@@ -38,7 +38,8 @@ workflow is split into four independent pages, one per pipeline step:
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (64 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (91 today)
+cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
 cd frontend; npm run build                                # tsc -b && vite build
 cd frontend; npx oxlint src                               # lint
 ```
@@ -74,7 +75,10 @@ frontend/src/
   App.tsx      route switch (/ and tool pages), sets document.title
   pages/       HomePage (index), AlignPage, TranslatePage and EmbedPage
   components/  CanvasEditor (Konva), Inspector (right panel), TopBar, Filmstrip…
-               TranslateControls (Step 4 AI actions)
+               JobBar (shared job strip under the top bar), ConfirmAction
+               TranslateLeftPanel (Step 4 page info, AI actions, work/page
+               context), TranslateControls (Step 4 AI actions), TranslateInspector
+               (Step 4 region list + editor)
                EmbedCanvas (layers, eraser, tint), EmbedSidebar, EmbedTopBar…
   store.ts     zustand: workspace state, autosave, job polling, generate options
   api.ts       typed fetch wrappers  Emirror changes here with models.py
@@ -106,11 +110,25 @@ proxies, rendered text).
 - Step 4 model settings come from the repo-root `models.json`, keyed by profile
   id with `model`, `endpoint`, and `api_key` strings. Never log or expose
   endpoints or secret values; status responses may expose only profile ids and
-  model names. Requests specify the selected profile id.
+  model names. Requests specify the selected profile id. The JPEG proxy sent to
+  vision detection defaults to 1920 px / quality 80 from the repo-root `.env`
+  (`VISION_MAX_SIDE`, `VISION_JPEG_QUALITY`; loaded once at startup), and an
+  optional per-profile `image` block (`maxSide`, `quality`) overrides it. Original
+  scans are never uploaded. An optional per-profile `additional_parameters` object
+  is copied verbatim into every Responses request (`model`/`input` stay app-owned,
+  `text` is merged so `format` survives, `stream: false` disables SSE).
 - Step 4 LLM responses are archived under the workspace `.cache/llm/`; per-page
   and work-wide usage totals count returned token usage, including invalid output.
   Reload the page document after model calls before merging to preserve edits made
   while the request was in flight.
+- **Structured output is prompt-enforced, not API-enforced.** `text.format` is
+  advisory (DeepSeek/MiniMax ignore it), so every schema request appends a
+  `<result>...</result>` instruction, a small example and the JSON schema to the
+  prompt; the parser reads the last `<result>` block and tolerates fences, prose,
+  concatenated objects and key aliases (`regions`/`boxes`, `bbox`, `location`).
+  Responses stream by default (SSE) and update `job.stream` with estimated tokens
+  and whether `<result>` has arrived; `stream: true` rejection (400/422) falls
+  back to a buffered request.
 - **No silent overwrites.** `POST /api/align/export` refuses when targets exist unless
   `overwrite: true`, and the UI must confirm first (`ConfirmOverwrite`).
 - **Step 5 reads `raw/` only.** Like Step 4 it has no `cut/` or `clean/` fallback.
@@ -222,6 +240,33 @@ proxies, rendered text).
 - Step 4 export: `translate/labelplus.txt` with one heading per page and one label
   block per region (index, relative top-center, 1 = inside / 2 = outside bubble,
   translated text). UTF-8 BOM + CRLF; overwrite needs confirmation.
+- Job bar elapsed timer: job snapshots carry `created` / `finished` timestamps, and
+  `JobBar` ticks live while a job runs and keeps the total duration visible after
+  it finishes (Step 2 keeps the finished bar briefly; Step 4 until dismissed).
+- Step 4 batch safety: "Detect all" skips pages that already have regions or a
+  summary, "Translate all" skips pages that already have any translation; per-page
+  detect/translate ask before re-running; "Clear detection" (keeps human/edited
+  regions and edited summaries) and "Clear translations" reset the current page.
+- Step 4 benchmarking: `python -m app.bench_vision <image>` runs the production
+  detection request against every `models.json` profile and reports latency,
+  tokens, regions and proxy size; `--models/--repeat/--timeout/--json` tune it.
+- Step 4 profile tuning: `models.json` entries may add `additional_parameters`
+  (e.g. `reasoning_effort`, `max_tokens`) that are merged verbatim into every
+  Responses request; `model`/`input` stay app-owned, `text` is merged with the
+  structured-output format, and `stream: false` forces the buffered path. The AI
+  panel's Reload button re-fetches `/api/llm/status`, which re-reads
+  `models.json` on every call (no restart needed).
+- Step 4 detection input: vision requests send a cached JPEG proxy capped at 1920 px
+  long edge and quality 80 by default, configurable in `.env`
+  (`VISION_MAX_SIDE` / `VISION_JPEG_QUALITY`) with a per-profile `models.json`
+  `image` override; originals are never uploaded, and the proxy cache key includes
+  both settings.
+- Step 4 layout: the left panel holds page info, AI actions and work/page context,
+  the right panel holds the region list and editor, and LabelPlus export is a
+  top-bar action that reports through toasts. Job progress uses the shared
+  `JobBar` strip directly under the top bar (same place as Step 2); Step 4 keeps
+  the strip after completion for its message, errors and retry action, and lets
+  the user dismiss it.
 - Step 5 `/embed`: layer stack per page (bottom ↁEtop) with raster patches and
   vertical text, seeded from translated bubbles; box-select regions and run them
   through the ComfyUI Flux Kontext removal workflow in one job (per-region
@@ -237,7 +282,7 @@ proxies, rendered text).
   padding, single-pass string escaping), patch/text layers export with readable
   names, and the document-level `Txt2` cache is no longer written (it made the
   file fail to open).
-- 71 backend tests (geometry, detection, generate/export, translation storage,
+- 91 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`).

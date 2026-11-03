@@ -1,5 +1,7 @@
 import { ChevronLeft, ChevronRight, FolderOpen } from 'lucide-react'
+import type { ReactNode } from 'react'
 import type { TranslatePageInfo, TranslateWorkspaceInfo } from '../api'
+import { LabelPlusExport } from './LabelPlusExport'
 import { ThemeToggle } from './ThemeToggle'
 
 type Props = {
@@ -11,6 +13,7 @@ type Props = {
   onOpenFolder: () => void
   onPrev: () => void
   onNext: () => void
+  children?: ReactNode
 }
 
 export function TranslateTopBar({
@@ -22,6 +25,7 @@ export function TranslateTopBar({
   onOpenFolder,
   onPrev,
   onNext,
+  children,
 }: Props) {
   return (
     <header className="shrink-0 border-b border-ink-800 bg-ink-900">
@@ -52,6 +56,8 @@ export function TranslateTopBar({
         </button>
 
         <div className="ml-auto flex items-center gap-1">
+          <LabelPlusExport />
+          <div className="mx-1 h-5 w-px bg-ink-800" />
           <ThemeToggle />
           <div className="mx-1 h-5 w-px bg-ink-800" />
           <button
@@ -82,6 +88,7 @@ export function TranslateTopBar({
           {saving ? 'saving…' : dirty ? 'unsaved' : 'saved'}
         </span>
       </div>
+      {children}
     </header>
   )
 }

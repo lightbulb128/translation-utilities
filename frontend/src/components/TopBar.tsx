@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, Download, FolderOpen, Loader2 } from 'lucide-react'
 import type { Job, WorkspaceInfo } from '../api'
+import { JobBar } from './JobBar'
 import { ThemeToggle } from './ThemeToggle'
 
 type Props = {
@@ -27,9 +28,6 @@ export function TopBar({
   onNext,
   onExportAll,
 }: Props) {
-  const running = job && (job.status === 'running' || job.status === 'queued')
-  const percent = job && job.total > 0 ? Math.round((job.done / job.total) * 100) : 0
-
   return (
     <header className="shrink-0 border-b border-ink-800 bg-ink-900">
       <div className="flex h-13 items-center gap-3 px-3">
@@ -103,23 +101,7 @@ export function TopBar({
         </button>
       </div>
 
-      {running ? (
-        <div className="flex items-center gap-3 border-t border-ink-800 px-3 py-1.5">
-          <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-accent-400">
-            <Loader2 size={11} className="animate-spin" />
-            {job.kind}
-          </span>
-          <div className="h-1 flex-1 overflow-hidden rounded-full bg-ink-800">
-            <div
-              className="h-full rounded-full bg-accent-500 transition-all"
-              style={{ width: `${Math.max(3, percent)}%` }}
-            />
-          </div>
-          <span className="w-[120px] truncate text-right text-[10px] text-ink-400">
-            {job.current ?? `${job.done}/${job.total}`}
-          </span>
-        </div>
-      ) : null}
+      <JobBar job={job} keepResult />
     </header>
   )
 }

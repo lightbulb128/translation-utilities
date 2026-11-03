@@ -44,13 +44,43 @@ Then open a workspace: choose the project folder. Step 2 reads `scan/` (or image
 files directly in the folder); Step 4 reads images only from `raw/`. Pages are
 listed in natural filename order.
 
+To compare every model profile against a sample page, run the vision benchmark.
+It uses the real detection prompt, each profile's configured image cap/quality,
+and prints latency, token counts and region counts per profile:
+
+```powershell
+cd backend; ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
+```
+
+Tune it with `--models profile-a,profile-b`, `--repeat N`, `--timeout SECONDS`
+(default 180, one attempt), `--attempts N`, and `--json results.json`. A missing
+sample image is an error; pass any page image path instead.
+
 Step 4 AI assistance reads model profiles from a repository-root `models.json`.
 Each entry is keyed by a selectable profile name and contains `model`, `endpoint`,
 and `api_key` strings. The endpoint may be the API base URL or the full
 `/responses` URL. The AI panel lists the profile name and model identifier; select
-which profile to use for detection, translation, OCR, and connection tests. Keep
-`models.json` private; it is gitignored, and the API never returns endpoints or
-keys.
+which profile to use for detection, translation, OCR, and connection tests. The
+**Reload** button re-reads `models.json` without restarting the server (the file is
+read on every status request), so newly added or renamed profiles appear
+immediately. Keep `models.json` private; it is gitignored, and the API never
+returns endpoints or keys.
+
+An entry may also include an optional `additional_parameters` object whose keys
+are copied verbatim into every Responses API request for that profile, e.g.
+`"additional_parameters": {"reasoning_effort": "low", "max_tokens": 4096}`.
+`model` and `input` are set by the app and cannot be replaced; a `text` object is
+merged so the structured-output `format` survives; `"stream": false` disables SSE
+for that profile. Values are not interpreted or transformed.
+
+The JPEG proxy sent to vision detection is configured in the repository-root
+`.env` (see `.env.example`): `VISION_MAX_SIDE` caps the long edge (256–8192 px,
+never upscaled) and `VISION_JPEG_QUALITY` sets JPEG quality (40–95); the defaults
+are 1920 and 80. `.env` is gitignored and read at startup, so restart after
+editing. A model profile may override the pair with an optional
+`"image": {"maxSide": ..., "quality": ...}` object in `models.json`.
+Full-resolution scans are never uploaded — detection reads the bounded proxy from
+`.cache/translate/preview/`.
 
 ## Workspace layout
 
@@ -108,6 +138,15 @@ Detection boxes are instructed to tightly enclose the text glyphs, not the
 balloon. Distinct text areas remain separate boxes even when neighboring balloon
 shapes touch. The selected-region OCR action preserves visible line breaks.
 
+Structured output does not rely on provider-side JSON-schema enforcement. Every
+schema request also asks the model to put its JSON in a `<result>...</result>`
+block (with a small example and the schema in the prompt), and the parser reads
+that block while tolerating markdown fences, surrounding prose, concatenated
+objects and common key aliases. Responses stream by default: the job strip under
+the top bar shows an estimated output-token count and whether the `<result>` block
+has appeared, and an endpoint that rejects `stream` automatically falls back to a
+buffered request.
+
 Re-detection replaces prior unedited AI regions but preserves human-created or
 human-edited regions and a manually edited page summary. Editing a region's
 original text, type, speaker, direction, or box marks it as human-edited.
@@ -116,19 +155,30 @@ against later AI runs. Use the lock control to opt an existing translation back
 into translation. Re-reading original text updates source fields but preserves
 the translation.
 
+Batch actions never redo work silently. **Detect all** only visits pages with no
+regions and no summary, and **Detect this page** asks before re-detecting a page
+that already has annotations. **Translate all** only visits pages with no
+translation at all (a page where some regions are translated is left unchanged),
+and **Translate this page** asks before translating a page that already has
+translations. **Clear detection** removes the AI regions and detection metadata
+from the current page while keeping human/edited regions and an edited summary;
+**Clear translations** empties and unlocks every translation on the current page.
+
 For **Translate this page**, set the previous-page context count (0–50). Those
 pages contribute their summaries and original/translated region text, whether
 translated or not; only the selected page is modified. **Translate all** applies
-that same context rule to each page in order. The work summary is included in
-vision and translation prompts; each page has its own optional summary too.
+that same context rule to each page that still needs translations. The work
+summary is included in vision and translation prompts; each page has its own
+optional summary too.
 
-Batch jobs report progress and page-level errors, can be cancelled between model
-calls, and allow retrying failed pages. Per-page and work-wide input/output token
+Batch jobs report progress, a live elapsed timer (frozen at the total duration
+when the job ends), and page-level errors, can be cancelled between model calls,
+and allow retrying failed pages. Per-page and work-wide input/output token
 totals are saved with annotations; dollar cost is not estimated. The filmstrip
 marks source-image and prompt-version changes so stale AI output can be reviewed
 and regenerated. Raw provider responses are kept in `<workspace>/.cache/llm/`.
 
-**Export → LabelPlus .txt** writes `translate/labelplus.txt`: one
+The **Export LabelPlus** button in the top bar writes `translate/labelplus.txt`: one
 `>>>>>>>>[page.png]<<<<<<<<` heading per page in natural order, then one block per
 text region with its per-page index, relative top-center coordinates (fractions of
 the page: x is the box's horizontal center, y its top edge), `1` for inside bubble

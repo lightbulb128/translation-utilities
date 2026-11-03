@@ -2,12 +2,24 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Job, LLMStatus, TranslateBubble, TranslatePageDoc, TranslateWorkspaceInfo } from '../api'
 import { api } from '../api'
 import { BubbleCanvas } from '../components/BubbleCanvas'
+import { ConfirmAction } from '../components/ConfirmAction'
+import { JobBar } from '../components/JobBar'
+import { Toasts } from '../components/Toasts'
 import { TranslateFilmstrip } from '../components/TranslateFilmstrip'
 import { TranslateInspector } from '../components/TranslateInspector'
 import { TranslateLanding } from '../components/TranslateLanding'
+import { TranslateLeftPanel } from '../components/TranslateLeftPanel'
 import { TranslateTopBar } from '../components/TranslateTopBar'
+import { useStore } from '../store'
 
 const AUTOSAVE_DELAY = 700
+
+type PendingConfirm = {
+  title: string
+  message: string
+  confirmLabel: string
+  confirm: () => void
+}
 
 export function TranslatePage() {
   const [info, setInfo] = useState<TranslateWorkspaceInfo | null>(null)
@@ -22,6 +34,7 @@ export function TranslatePage() {
   const [llm, setLlm] = useState<LLMStatus | null>(null)
   const [selectedModelId, setSelectedModelId] = useState('')
   const [testingLLM, setTestingLLM] = useState(false)
+  const [reloadingLLM, setReloadingLLM] = useState(false)
   const [testMessage, setTestMessage] = useState<string | null>(null)
   const [job, setJob] = useState<Job | null>(null)
   const [lastJobAction, setLastJobAction] = useState<'detect' | 'translate' | null>(null)
@@ -31,6 +44,8 @@ export function TranslatePage() {
   const [sourceEmpty, setSourceEmpty] = useState(false)
   const [workspaceRoot, setWorkspaceRoot] = useState('')
   const [pageError, setPageError] = useState<string | null>(null)
+  const [confirmAction, setConfirmAction] = useState<PendingConfirm | null>(null)
+  const notify = useStore((state) => state.notify)
   const revision = useRef<Record<string, number>>({})
   const workContextRevision = useRef(0)
 
@@ -42,6 +57,14 @@ export function TranslatePage() {
   const saving = currentId ? Boolean(savingIds[currentId]) : false
   const busyBubbleId =
     job?.kind === 'translate-ocr' && ['queued', 'running'].includes(job.status) ? ocrTargetId : null
+  const hasAiDetection = Boolean(
+    document && (document.detected || document.bubbles.some((bubble) => bubble.origin === 'ai')),
+  )
+  const hasTranslations = Boolean(
+    document && document.bubbles.some((bubble) => bubble.translation.trim() !== ''),
+  )
+  const failedJobPages = job?.result?.failedPageIds
+  const retryable = Array.isArray(failedJobPages) && failedJobPages.length > 0
 
   const selectPage = useCallback((id: string) => {
     setCurrentId(id)
@@ -343,8 +366,13 @@ export function TranslatePage() {
     setDocuments((current) => ({ ...current, ...Object.fromEntries(updated) }))
   }, [])
 
-  const runOperation = useCallback(
-    async (operation: 'detect' | 'translate' | 'ocr', pageIds: string[], bubbleId?: string) => {
+  const startOperation = useCallback(
+    async (
+      operation: 'detect' | 'translate' | 'ocr',
+      pageIds: string[],
+      bubbleId?: string,
+      options?: { skipExisting?: boolean },
+    ) => {
       if (!pageIds.length || (job && (job.status === 'queued' || job.status === 'running'))) return
       if (!selectedModelId) {
         setPageError('Select a model from models.json before starting an AI operation.')
@@ -358,9 +386,9 @@ export function TranslatePage() {
         if (operation === 'ocr') setOcrTargetId(bubbleId ?? null)
         const started =
           operation === 'detect'
-            ? await api.detectPages(pageIds, selectedModelId)
+            ? await api.detectPages(pageIds, selectedModelId, options?.skipExisting)
             : operation === 'translate'
-              ? await api.runTranslation(pageIds, contextPages, selectedModelId)
+              ? await api.runTranslation(pageIds, contextPages, selectedModelId, options?.skipExisting)
               : await api.reocrBubble(pageIds[0], bubbleId ?? '', selectedModelId)
         setJob(started)
       } catch (error) {
@@ -368,6 +396,59 @@ export function TranslatePage() {
       }
     },
     [contextPages, flushDirty, job, selectedModelId],
+  )
+
+  const runOperation = useCallback(
+    (
+      operation: 'detect' | 'translate' | 'ocr',
+      pageIds: string[],
+      bubbleId?: string,
+      options?: { skipExisting?: boolean },
+    ) => {
+      if (!pageIds.length || (job && (job.status === 'queued' || job.status === 'running'))) return
+      if (!options?.skipExisting && pageIds.length === 1) {
+        const targetId = pageIds[0]
+        const targetDocument = documents[targetId] ?? null
+        const targetPage = info?.pages.find((item) => item.id === targetId) ?? null
+        if (operation === 'detect') {
+          const annotated = targetDocument
+            ? Boolean(targetDocument.detected || targetDocument.bubbles.length || targetDocument.summary.trim())
+            : Boolean(targetPage?.detected || targetPage?.bubbleCount)
+          if (annotated) {
+            setConfirmAction({
+              title: 'Detect this page again?',
+              message:
+                'This page already has text regions or a page summary. Detection replaces AI-generated regions and their translations; regions and summaries you edited are kept.',
+              confirmLabel: 'Detect anyway',
+              confirm: () => {
+                setConfirmAction(null)
+                void startOperation('detect', pageIds)
+              },
+            })
+            return
+          }
+        }
+        if (operation === 'translate') {
+          const translated = targetDocument
+            ? targetDocument.bubbles.filter((bubble) => bubble.translation.trim() !== '').length
+            : targetPage?.translatedCount ?? 0
+          if (translated > 0) {
+            setConfirmAction({
+              title: 'Translate this page again?',
+              message: `This page already has ${translated} translated region(s). Unlocked regions are translated again; locked translations are kept.`,
+              confirmLabel: 'Translate anyway',
+              confirm: () => {
+                setConfirmAction(null)
+                void startOperation('translate', pageIds)
+              },
+            })
+            return
+          }
+        }
+      }
+      void startOperation(operation, pageIds, bubbleId, options)
+    },
+    [documents, info, job, startOperation],
   )
 
   useEffect(() => {
@@ -422,6 +503,31 @@ export function TranslatePage() {
     setTestMessage(null)
   }, [])
 
+  const reloadModels = useCallback(async () => {
+    setReloadingLLM(true)
+    setTestMessage(null)
+    try {
+      const status = await api.llmStatus()
+      setLlm(status)
+      setSelectedModelId((current) =>
+        status.models.some((model) => model.id === current)
+          ? current
+          : status.defaultModelId ?? status.models[0]?.id ?? '',
+      )
+      setPageError(null)
+      notify(
+        'info',
+        status.models.length
+          ? `Reloaded models.json · ${status.models.length} model(s)`
+          : 'models.json has no usable model profiles',
+      )
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : String(error))
+    } finally {
+      setReloadingLLM(false)
+    }
+  }, [notify])
+
   const cancelJob = useCallback(async () => {
     if (!job || !['queued', 'running'].includes(job.status)) return
     try {
@@ -434,9 +540,35 @@ export function TranslatePage() {
   const retryFailed = useCallback(() => {
     if (!job?.result || !Array.isArray(job.result.failedPageIds)) return
     const pageIds = job.result.failedPageIds.filter((id): id is string => typeof id === 'string')
-    if (lastJobAction === 'detect') void runOperation('detect', pageIds)
-    if (lastJobAction === 'translate') void runOperation('translate', pageIds)
-  }, [job, lastJobAction, runOperation])
+    if (lastJobAction === 'detect') void startOperation('detect', pageIds)
+    if (lastJobAction === 'translate') void startOperation('translate', pageIds)
+  }, [job, lastJobAction, startOperation])
+
+  const clearPageArtifacts = useCallback(
+    async (kind: 'detection' | 'translation') => {
+      if (!currentId) return
+      const pageId = currentId
+      setConfirmAction(null)
+      setPageError(null)
+      try {
+        await flushDirty()
+        setDirtyIds((current) => {
+          if (!current[pageId]) return current
+          const next = { ...current }
+          delete next[pageId]
+          return next
+        })
+        if (kind === 'detection') await api.clearTranslateDetection(pageId)
+        else await api.clearTranslateTranslation(pageId)
+        await refreshAnnotations([pageId])
+      } catch (error) {
+        setPageError(
+          error instanceof Error ? error.message || 'Could not clear page annotations.' : String(error),
+        )
+      }
+    },
+    [currentId, flushDirty, refreshAnnotations],
+  )
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -537,8 +669,68 @@ export function TranslatePage() {
         onOpenFolder={pickFolder}
         onPrev={() => movePage(-1)}
         onNext={() => movePage(1)}
-      />
+      >
+        <JobBar
+          job={job}
+          keepResult
+          onCancel={cancelJob}
+          onRetry={retryFailed}
+          canRetry={retryable}
+          onDismiss={() => setJob(null)}
+        />
+      </TranslateTopBar>
       <div className="flex min-h-0 flex-1">
+        <TranslateLeftPanel
+          page={page}
+          document={document}
+          workSummary={workSummary}
+          workUsage={{
+            inputTokens: info.workContext.inputTokens,
+            outputTokens: info.workContext.outputTokens,
+          }}
+          llm={llm}
+          selectedModelId={selectedModelId}
+          job={job}
+          contextPages={contextPages}
+          testingLLM={testingLLM}
+          reloadingLLM={reloadingLLM}
+          testMessage={testMessage}
+          saveError={pageError}
+          onChangeWorkSummary={updateWorkSummary}
+          onContextPagesChange={setContextPages}
+          onTestLLM={testLLM}
+          onReloadModels={() => void reloadModels()}
+          onModelChange={changeModel}
+          onDetectCurrent={() => currentId && runOperation('detect', [currentId])}
+          onDetectAll={() =>
+            runOperation('detect', info.pages.map((item) => item.id), undefined, { skipExisting: true })
+          }
+          onTranslateCurrent={() => currentId && runOperation('translate', [currentId])}
+          onTranslateAll={() =>
+            runOperation('translate', info.pages.map((item) => item.id), undefined, { skipExisting: true })
+          }
+          canClearDetection={hasAiDetection}
+          canClearTranslation={hasTranslations}
+          onClearDetection={() =>
+            setConfirmAction({
+              title: 'Clear detection results?',
+              message:
+                'Removes AI-detected text regions, their translations and the detection metadata from this page. Regions you added or edited are kept, and so is a summary you edited.',
+              confirmLabel: 'Clear detection',
+              confirm: () => void clearPageArtifacts('detection'),
+            })
+          }
+          onClearTranslation={() =>
+            setConfirmAction({
+              title: 'Clear translations?',
+              message:
+                'Empties every translation on this page and unlocks the regions so they can be translated again. Text boxes and source text are kept.',
+              confirmLabel: 'Clear translations',
+              confirm: () => void clearPageArtifacts('translation'),
+            })
+          }
+          onChangeDocument={(patch) => updateDocument(currentId, patch)}
+        />
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="min-h-0 flex-1">
             {document ? (
@@ -560,41 +752,27 @@ export function TranslatePage() {
           <TranslateFilmstrip pages={info.pages} currentId={currentId} onSelect={selectPage} />
         </div>
         <TranslateInspector
-          page={page}
           document={document}
-          workSummary={workSummary}
-          workUsage={{
-            inputTokens: info.workContext.inputTokens,
-            outputTokens: info.workContext.outputTokens,
-          }}
-          llm={llm}
-          selectedModelId={selectedModelId}
-          job={job}
-          contextPages={contextPages}
-          testingLLM={testingLLM}
-          testMessage={testMessage}
           busyBubbleId={busyBubbleId}
           selectedId={selectedId}
-          saveError={pageError}
           onSelectBubble={setSelectedId}
-          onChangeWorkSummary={updateWorkSummary}
-          onContextPagesChange={setContextPages}
-          onTestLLM={testLLM}
-          onModelChange={changeModel}
-          onDetectCurrent={() => currentId && void runOperation('detect', [currentId])}
-          onDetectAll={() => void runOperation('detect', info.pages.map((item) => item.id))}
-          onTranslateCurrent={() => currentId && void runOperation('translate', [currentId])}
-          onTranslateAll={() => void runOperation('translate', info.pages.map((item) => item.id))}
-          onCancelJob={cancelJob}
-          onRetryJob={retryFailed}
           onReOCR={(bubbleId) => currentId && void runOperation('ocr', [currentId], bubbleId)}
-          onChangeDocument={(patch) => updateDocument(currentId, patch)}
           onChangeBubble={(id, patch) => updateBubble(currentId, id, patch)}
           onMoveBubble={moveBubble}
           onAddBubble={addBubbleAtCenter}
           onDeleteBubble={deleteSelected}
         />
       </div>
+      <Toasts />
+      {confirmAction ? (
+        <ConfirmAction
+          title={confirmAction.title}
+          message={confirmAction.message}
+          confirmLabel={confirmAction.confirmLabel}
+          onCancel={() => setConfirmAction(null)}
+          onConfirm={confirmAction.confirm}
+        />
+      ) : null}
     </div>
   )
 }

@@ -176,12 +176,14 @@ class TranslateWorkspaceInfo(BaseModel):
 class TranslateDetectRequest(BaseModel):
     pageIds: list[str] = Field(min_length=1)
     modelId: str = Field(min_length=1)
+    skipAnnotated: bool = False
 
 
 class TranslateRequest(BaseModel):
     pageIds: list[str] = Field(min_length=1)
     contextPages: int = Field(default=3, ge=0, le=50)
     modelId: str = Field(min_length=1)
+    skipTranslated: bool = False
 
 
 class LLMModelOption(BaseModel):

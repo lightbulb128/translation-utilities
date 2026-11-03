@@ -32,6 +32,13 @@ export type WorkspaceInfo = {
   settings: Settings
 }
 
+export type JobStream = {
+  chars: number
+  tokens: number
+  result: boolean
+  seconds: number
+}
+
 export type Job = {
   id: string
   kind: string
@@ -42,7 +49,10 @@ export type Job = {
   message: string
   errors: string[]
   result: Record<string, unknown> | null
+  stream?: JobStream | null
+  created: number
   updated: number
+  finished: number | null
   cancelRequested: boolean
 }
 
@@ -318,16 +328,26 @@ export const api = {
       body: JSON.stringify({ modelId }),
     }),
 
-  detectPages: (pageIds: string[], modelId: string) =>
+  detectPages: (pageIds: string[], modelId: string, skipAnnotated = false) =>
     request<Job>('/api/translate/detect', {
       method: 'POST',
-      body: JSON.stringify({ pageIds, modelId }),
+      body: JSON.stringify({ pageIds, modelId, skipAnnotated }),
     }),
 
-  runTranslation: (pageIds: string[], contextPages: number, modelId: string) =>
+  runTranslation: (pageIds: string[], contextPages: number, modelId: string, skipTranslated = false) =>
     request<Job>('/api/translate/run', {
       method: 'POST',
-      body: JSON.stringify({ pageIds, contextPages, modelId }),
+      body: JSON.stringify({ pageIds, contextPages, modelId, skipTranslated }),
+    }),
+
+  clearTranslateDetection: (pageId: string) =>
+    request<TranslatePageDoc>(`/api/translate/pages/${encodeURIComponent(pageId)}/clear-detection`, {
+      method: 'POST',
+    }),
+
+  clearTranslateTranslation: (pageId: string) =>
+    request<TranslatePageDoc>(`/api/translate/pages/${encodeURIComponent(pageId)}/clear-translation`, {
+      method: 'POST',
     }),
 
   reocrBubble: (pageId: string, bubbleId: string, modelId: string) =>

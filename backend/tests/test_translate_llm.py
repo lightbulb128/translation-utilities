@@ -8,9 +8,25 @@ import pytest
 from PIL import Image
 
 from app.jobs import Job, JobCancelled
-from app.llm import FakeProvider, LLMConfig, LLMReply, ResponsesProvider, available_models, load_config
+from app.llm import (
+    FakeProvider,
+    ImageInputConfig,
+    LLMConfig,
+    LLMReply,
+    ResponsesProvider,
+    available_models,
+    load_config,
+)
 from app.models import DETECT_PROMPT_VERSION, TRANSLATE_PROMPT_VERSION, TranslateBubble
-from app.translate import detect_page, detect_pages, ocr_bubble, translate_page
+from app.translate import (
+    clear_detection,
+    clear_translation,
+    detect_page,
+    detect_pages,
+    ocr_bubble,
+    translate_page,
+    translate_pages,
+)
 from app.translate_store import TranslateStore
 
 
@@ -37,8 +53,32 @@ class MutatingProvider:
         self.response = response
         self.mutate = mutate
 
-    def respond(self, content: list[dict], schema: dict | None = None) -> LLMReply:
+    def respond(
+        self,
+        content: list[dict],
+        schema: dict | None = None,
+        on_progress=None,
+    ) -> LLMReply:
         self.mutate()
+        return self.response
+
+
+class ConfigurableProvider:
+    """Fake provider that carries a model profile like ResponsesProvider."""
+
+    def __init__(self, response: LLMReply, config: LLMConfig) -> None:
+        self.response = response
+        self.config = config
+        self.model = config.model
+        self.content: list[dict] = []
+
+    def respond(
+        self,
+        content: list[dict],
+        schema: dict | None = None,
+        on_progress=None,
+    ) -> LLMReply:
+        self.content = content
         return self.response
 
 
@@ -112,6 +152,275 @@ def test_detection_scales_boxes_and_preserves_manual_annotations(tmp_path: Path)
     assert "Preserve all line breaks exactly as they appear" in detection_prompt
     assert "do not join lines, omit breaks, or reflow the text" in detection_prompt
     assert '"inside_bubble", "outside_bubble"' in json.dumps(provider.calls[0][1]["schema"])
+
+
+def test_detection_uses_configured_image_cap_and_quality(tmp_path: Path) -> None:
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    Image.new("RGB", (4000, 3000), "white").save(raw / "01.png")
+    store = TranslateStore(tmp_path)
+    config = LLMConfig(
+        endpoint="https://models.example/v1",
+        api_key="secret",
+        model="fake-model",
+        image=ImageInputConfig(max_side=1000, quality=60),
+    )
+    provider = ConfigurableProvider(reply({"summary": "page", "bubbles": []}), config)
+
+    detect_page(store, store.page("01"), "run-image", provider)
+
+    previews = list((tmp_path / ".cache" / "translate" / "preview").glob("*detect-1000-q60*.jpg"))
+    assert len(previews) == 1
+    with Image.open(previews[0]) as preview:
+        assert preview.size == (1000, 750)
+    data_url = provider.content[1]["image_url"]
+    assert data_url.startswith("data:image/jpeg;base64,")
+
+
+def test_detection_accepts_alternate_region_keys_and_box_shapes(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    provider = FakeProvider(
+        [
+            reply(
+                {
+                    "summary": "page",
+                    "regions": [
+                        {
+                            "bbox": {"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.4},
+                            "location": "outside_bubble",
+                            "speaker": "Sign",
+                            "text": "出口",
+                        }
+                    ],
+                }
+            )
+        ]
+    )
+
+    detect_page(store, store.page("01"), "run-alias", provider)
+
+    bubble = store.load_document("01").bubbles[0]
+    assert bubble.box.model_dump() == {"x": 12, "y": 36, "w": 36, "h": 72}
+    assert bubble.kind == "outside_bubble"
+    assert bubble.direction == "unknown"
+    assert bubble.speaker == "Sign"
+    assert bubble.text == "出口"
+
+
+def test_json_object_extraction_handles_fences_prose_and_duplicates() -> None:
+    from app.translate import _json_object
+
+    assert _json_object('```json\n{"ok": true}\n```') == {"ok": True}
+    assert _json_object('Here is the result: {"ok": true} — done') == {"ok": True}
+    assert _json_object('{"a": 1}{"a": 2}') == {"a": 2}
+    assert _json_object('{"text": "a } brace", "ok": true}') == {"text": "a } brace", "ok": True}
+    assert _json_object('thinking\n<result>\n{"ok": true}\n</result>\nmore prose') == {"ok": True}
+    assert _json_object("<result>```json\n{\"ok\": true}\n```</result>") == {"ok": True}
+    with pytest.raises(ValueError, match="not valid JSON"):
+        _json_object("no json here")
+
+
+def test_response_text_ignores_reasoning_items() -> None:
+    from app.llm import _response_text
+
+    raw = {
+        "output": [
+            {"type": "reasoning", "content": [{"type": "reasoning_text", "text": "thinking"}]},
+            {"type": "message", "content": [{"type": "output_text", "text": '{"ok": true}'}]},
+        ]
+    }
+    assert _response_text(raw) == '{"ok": true}'
+
+
+def test_schema_is_embedded_in_the_prompt() -> None:
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"output_text": "{}", "usage": {"input_tokens": 1, "output_tokens": 1}},
+        )
+
+    provider = ResponsesProvider(
+        LLMConfig("https://models.example/v1", "private-key", "test-model"),
+        transport=httpx.MockTransport(handler),
+    )
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    provider.respond(
+        [{"type": "input_text", "text": "hello"}],
+        {"name": "probe", "example": {"ok": True}, "schema": schema},
+    )
+    prompt = seen[0]["input"][0]["content"][0]["text"]
+    assert prompt.startswith("hello")
+    assert "<result>" in prompt
+    assert "Example:" in prompt
+    assert "JSON schema" in prompt
+    assert '"ok"' in prompt
+    assert seen[0]["text"]["format"]["type"] == "json_schema"
+
+    seen.clear()
+    provider.respond([{"type": "input_text", "text": "plain"}])
+    assert seen[0]["input"][0]["content"][0]["text"] == "plain"
+    assert "text" not in seen[0]
+
+
+def test_additional_parameters_are_parsed_and_sent_as_is() -> None:
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"output_text": '{"ok":true}', "usage": {"input_tokens": 1, "output_tokens": 1}},
+        )
+
+    config = LLMConfig(
+        "https://models.example/v1",
+        "private-key",
+        "test-model",
+        additional={
+            "reasoning_effort": "low",
+            "temperature": 0.2,
+            "model": "must-not-replace",
+            "input": "must-not-replace",
+            "text": {"verbosity": "low"},
+        },
+    )
+    provider = ResponsesProvider(config, transport=httpx.MockTransport(handler))
+    provider.respond(
+        [{"type": "input_text", "text": "hello"}],
+        {"name": "probe", "schema": {"type": "object"}},
+    )
+
+    payload = seen[0]
+    assert payload["reasoning_effort"] == "low"
+    assert payload["temperature"] == 0.2
+    assert payload["model"] == "test-model"
+    assert isinstance(payload["input"], list)
+    assert payload["text"]["verbosity"] == "low"
+    assert payload["text"]["format"]["type"] == "json_schema"
+    assert payload["stream"] is True
+
+
+def test_additional_parameters_can_disable_streaming() -> None:
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"output_text": '{"ok":true}', "usage": {"input_tokens": 1, "output_tokens": 1}},
+        )
+
+    provider = ResponsesProvider(
+        LLMConfig("https://models.example/v1", "private-key", "test-model", additional={"stream": False}),
+        transport=httpx.MockTransport(handler),
+    )
+    reply = provider.respond([{"type": "input_text", "text": "hello"}])
+
+    assert reply.text == '{"ok":true}'
+    assert len(calls) == 1
+    assert "stream" not in calls[0]
+
+
+def test_additional_parameters_must_be_an_object(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "models.json"
+    base = {
+        "model": "vision-model",
+        "endpoint": "https://models.example/v1",
+        "api_key": "hidden",
+    }
+    config_path.write_text(
+        json.dumps({"ok": {**base, "additional_parameters": {"reasoning_effort": "low"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("app.llm.MODELS_PATH", config_path)
+    assert load_config("ok").additional == {"reasoning_effort": "low"}
+
+    config_path.write_text(
+        json.dumps({"bad": {**base, "additional_parameters": "nope"}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="additional_parameters must be an object"):
+        load_config("bad")
+
+
+def test_streaming_reports_progress_and_result_tag() -> None:
+    schema = {
+        "name": "probe",
+        "example": {"ok": True},
+        "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}},
+    }
+    events = [
+        {"type": "response.output_text.delta", "delta": "<result>"},
+        {"type": "response.reasoning_text.delta", "delta": "thinking..."},
+        {"type": "response.output_text.delta", "delta": '\n{"ok": true}\n</result>'},
+        {
+            "type": "response.completed",
+            "response": {
+                "output_text": '<result>\n{"ok": true}\n</result>',
+                "usage": {"input_tokens": 5, "output_tokens": 3},
+            },
+        },
+    ]
+    body = "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content)["stream"] is True
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    provider = ResponsesProvider(
+        LLMConfig("https://models.example/v1", "private-key", "test-model"),
+        transport=httpx.MockTransport(handler),
+    )
+    updates: list[dict] = []
+    reply = provider.respond(
+        [{"type": "input_text", "text": "hi"}],
+        schema,
+        on_progress=updates.append,
+    )
+
+    assert reply.text == '<result>\n{"ok": true}\n</result>'
+    assert reply.input_tokens == 5
+    assert reply.output_tokens == 3
+    assert any(update["result"] for update in updates)
+    assert updates[-1]["tokens"] > 0
+
+
+def test_streaming_falls_back_when_provider_rejects_it() -> None:
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        if payload.get("stream"):
+            return httpx.Response(400, json={"error": "stream unsupported"})
+        return httpx.Response(
+            200,
+            json={"output_text": '{"ok":true}', "usage": {"input_tokens": 1, "output_tokens": 1}},
+        )
+
+    provider = ResponsesProvider(
+        LLMConfig("https://models.example/v1", "private-key", "test-model"),
+        transport=httpx.MockTransport(handler),
+    )
+    reply = provider.respond(
+        [{"type": "input_text", "text": "hi"}],
+        {"name": "probe", "schema": {"type": "object"}},
+    )
+
+    assert reply.text == '{"ok":true}'
+    assert [bool(payload.get("stream")) for payload in payloads] == [True, False]
+
+
+def test_job_snapshot_exposes_stream_progress() -> None:
+    job = Job("translate-detect")
+    job.report_stream({"chars": 40, "tokens": 10, "result": False, "seconds": 1.5})
+    assert job.snapshot()["stream"] == {"chars": 40, "tokens": 10, "result": False, "seconds": 1.5}
 
 
 def test_text_translation_uses_previous_pages_and_respects_locked_translation(tmp_path: Path) -> None:
@@ -388,6 +697,270 @@ def test_reread_does_not_overwrite_manual_edit_made_during_model_call(tmp_path: 
     saved = store.load_document("01").bubbles[0]
     assert saved.text == "human correction"
     assert saved.translation == "manual translation"
+
+
+def test_detect_all_skips_pages_that_already_have_annotations(tmp_path: Path) -> None:
+    store = make_store(tmp_path, ("01.png", "02.png", "03.png"))
+    annotated = store.load_document("01")
+    annotated.bubbles = [
+        TranslateBubble(
+            id="manual",
+            box={"x": 0, "y": 0, "w": 20, "h": 20},
+            order=0,
+            text="手書き",
+            origin="human",
+        )
+    ]
+    store.save_document("01", annotated)
+    summarized = store.load_document("02")
+    summarized.summary = "already described"
+    store.save_document("02", summarized)
+
+    provider = FakeProvider([reply({"summary": "page three", "bubbles": []})])
+    job = Job("detect")
+
+    result = detect_pages(store, ["01", "02", "03"], job, provider, skip_annotated=True)
+
+    assert result["pages"] == ["03"]
+    assert result["skippedPageIds"] == ["01", "02"]
+    assert len(provider.calls) == 1
+    assert store.load_document("03").detected
+    assert "skipped 2 page(s)" in job.message
+    assert store.load_document("01").bubbles[0].id == "manual"
+
+
+def test_translate_all_skips_pages_that_already_have_any_translation(tmp_path: Path) -> None:
+    store = make_store(tmp_path, ("01.png", "02.png", "03.png"))
+    translated = store.load_document("01")
+    translated.bubbles = [
+        TranslateBubble(
+            id="done",
+            box={"x": 0, "y": 0, "w": 20, "h": 20},
+            order=0,
+            text="一",
+            translation="一譯",
+            origin="human",
+        )
+    ]
+    store.save_document("01", translated)
+
+    partial = store.load_document("02")
+    partial.bubbles = [
+        TranslateBubble(
+            id="translated",
+            box={"x": 0, "y": 0, "w": 20, "h": 20},
+            order=0,
+            text="一",
+            translation="一譯",
+            origin="human",
+        ),
+        TranslateBubble(
+            id="untranslated",
+            box={"x": 20, "y": 0, "w": 20, "h": 20},
+            order=1,
+            text="二",
+            translationLocked=False,
+        ),
+    ]
+    store.save_document("02", partial)
+
+    pending = store.load_document("03")
+    pending.bubbles = [
+        TranslateBubble(
+            id="open",
+            box={"x": 0, "y": 0, "w": 20, "h": 20},
+            order=0,
+            text="こんにちは",
+            translationLocked=False,
+        )
+    ]
+    store.save_document("03", pending)
+
+    provider = FakeProvider([reply({"translations": [{"id": "open", "translation": "你好"}]})])
+    job = Job("translate")
+
+    result = translate_pages(
+        store,
+        ["01", "02", "03"],
+        0,
+        job,
+        provider,
+        skip_translated=True,
+    )
+
+    assert result["pages"] == ["03"]
+    assert result["skippedPageIds"] == ["01", "02"]
+    assert len(provider.calls) == 1
+    assert store.load_document("03").bubbles[0].translation == "你好"
+    assert store.load_document("02").bubbles[1].translation == ""
+    assert "skipped 2 page(s)" in job.message
+
+
+def test_clear_detection_removes_ai_regions_and_unedited_summary(tmp_path: Path) -> None:
+    store = make_store(tmp_path, ("01.png", "02.png"))
+    document = store.load_document("01")
+    document.detected = True
+    document.detectionModel = "fake-model"
+    document.detectionPromptVersion = DETECT_PROMPT_VERSION
+    document.summary = "AI generated summary"
+    document.bubbles = [
+        TranslateBubble(
+            id="manual",
+            box={"x": 0, "y": 0, "w": 20, "h": 20},
+            order=0,
+            text="手書き",
+            translation="手動訳",
+            origin="human",
+        ),
+        TranslateBubble(
+            id="ai",
+            box={"x": 20, "y": 0, "w": 20, "h": 20},
+            order=1,
+            text="モデル",
+            origin="ai",
+        ),
+        TranslateBubble(
+            id="edited",
+            box={"x": 40, "y": 0, "w": 20, "h": 20},
+            order=2,
+            text="修正済み",
+            origin="ai",
+            edited=True,
+        ),
+    ]
+    store.save_document("01", document)
+
+    cleared = clear_detection(store, "01")
+
+    assert [bubble.id for bubble in cleared.bubbles] == ["manual", "edited"]
+    assert cleared.bubbles[0].translation == "手動訳"
+    assert not cleared.detected
+    assert cleared.detectionModel is None
+    assert cleared.detectionPromptVersion is None
+    assert cleared.summary == ""
+    assert [bubble.id for bubble in store.load_document("01").bubbles] == ["manual", "edited"]
+
+    edited_summary = store.load_document("02")
+    edited_summary.summary = "Human summary"
+    edited_summary.summaryEdited = True
+    store.save_document("02", edited_summary)
+
+    assert clear_detection(store, "02").summary == "Human summary"
+
+
+def test_clear_translation_empties_text_and_unlocks_regions(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    document.translationModel = "fake-model"
+    document.translationPromptVersion = TRANSLATE_PROMPT_VERSION
+    document.bubbles = [
+        TranslateBubble(
+            id="first",
+            box={"x": 0, "y": 0, "w": 20, "h": 20},
+            order=0,
+            text="一",
+            translation="一譯",
+            translationLocked=True,
+        ),
+        TranslateBubble(
+            id="second",
+            box={"x": 20, "y": 0, "w": 20, "h": 20},
+            order=1,
+            text="二",
+            translation="二譯",
+            translationLocked=False,
+        ),
+    ]
+    store.save_document("01", document)
+
+    cleared = clear_translation(store, "01")
+
+    assert [bubble.translation for bubble in cleared.bubbles] == ["", ""]
+    assert not any(bubble.translationLocked for bubble in cleared.bubbles)
+    assert cleared.translationModel is None
+    assert cleared.translationPromptVersion is None
+    saved = store.load_document("01")
+    assert [bubble.text for bubble in saved.bubbles] == ["一", "二"]
+
+
+def test_llm_status_rereads_models_json_on_every_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "models.json"
+    base = {
+        "model": "vision-model",
+        "endpoint": "https://models.example/v1",
+        "api_key": "hidden",
+    }
+    monkeypatch.setattr("app.llm.MODELS_PATH", config_path)
+    from app.main import llm_status
+
+    config_path.write_text(json.dumps({"first": base}), encoding="utf-8")
+    assert [model["id"] for model in llm_status()["models"]] == ["first"]
+
+    config_path.write_text(
+        json.dumps({"first": base, "second": {**base, "model": "another-model"}}),
+        encoding="utf-8",
+    )
+    status = llm_status()
+    assert [model["id"] for model in status["models"]] == ["first", "second"]
+    assert status["models"][1]["model"] == "another-model"
+
+
+def test_image_input_settings_are_optional_and_validated(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "models.json"
+    base = {
+        "model": "vision-model",
+        "endpoint": "https://models.example/v1",
+        "api_key": "hidden",
+    }
+    config_path.write_text(
+        json.dumps(
+            {
+                "capped": {**base, "image": {"maxSide": 1536, "quality": 70}},
+                "default": base,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("app.llm.MODELS_PATH", config_path)
+
+    assert load_config("capped").image == ImageInputConfig(max_side=1536, quality=70)
+    assert load_config("default").image == ImageInputConfig()
+
+    monkeypatch.setattr("app.llm.DEFAULT_IMAGE_MAX_SIDE", 1600)
+    monkeypatch.setattr("app.llm.DEFAULT_IMAGE_QUALITY", 75)
+    assert load_config("default").image == ImageInputConfig(max_side=1600, quality=75)
+
+    config_path.write_text(json.dumps({"bad": {**base, "image": {"quality": 10}}}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="image.quality"):
+        load_config("bad")
+
+    config_path.write_text(json.dumps({"bad": {**base, "image": {"maxSide": 64}}}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="image.maxSide"):
+        load_config("bad")
+
+
+def test_env_image_settings_are_parsed_and_validated(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.llm import _env_int
+
+    monkeypatch.delenv("VISION_MAX_SIDE", raising=False)
+    assert _env_int("VISION_MAX_SIDE", 1920, 256, 8192) == 1920
+
+    monkeypatch.setenv("VISION_MAX_SIDE", "  1600 ")
+    assert _env_int("VISION_MAX_SIDE", 1920, 256, 8192) == 1600
+
+    monkeypatch.setenv("VISION_MAX_SIDE", "huge")
+    with pytest.raises(RuntimeError, match="VISION_MAX_SIDE"):
+        _env_int("VISION_MAX_SIDE", 1920, 256, 8192)
+
+    monkeypatch.setenv("VISION_JPEG_QUALITY", "99")
+    with pytest.raises(RuntimeError, match="between 40 and 95"):
+        _env_int("VISION_JPEG_QUALITY", 80, 40, 95)
 
 
 def test_page_info_reports_stale_prompt_versions(tmp_path: Path) -> None:

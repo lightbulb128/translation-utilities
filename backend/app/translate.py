@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from io import BytesIO
 
 from PIL import Image
 
 from .jobs import Job
-from .llm import Provider, ResponsesProvider, image_data_url
+from .llm import ProgressCallback, Provider, ResponsesProvider, default_image_config, image_data_url
 from .models import (
     DETECT_PROMPT_VERSION,
     OCR_PROMPT_VERSION,
@@ -22,6 +23,19 @@ from .translate_store import TranslatePage, TranslateStore
 
 DETECTION_SCHEMA = {
     "name": "manga_page_annotations",
+    "example": {
+        "summary": "Two characters talk in a classroom.",
+        "bubbles": [
+            {
+                "box": {"x": 0.12, "y": 0.08, "w": 0.2, "h": 0.12},
+                "kind": "inside_bubble",
+                "direction": "vertical",
+                "speaker": "Mio",
+                "text": "こんにちは",
+                "order": 0,
+            }
+        ],
+    },
     "schema": {
         "type": "object",
         "additionalProperties": False,
@@ -62,6 +76,7 @@ DETECTION_SCHEMA = {
 }
 TRANSLATION_SCHEMA = {
     "name": "manga_page_translation",
+    "example": {"translations": [{"id": "region-1", "translation": "你好"}]},
     "schema": {
         "type": "object",
         "additionalProperties": False,
@@ -84,6 +99,7 @@ TRANSLATION_SCHEMA = {
 }
 OCR_SCHEMA = {
     "name": "manga_bubble_ocr",
+    "example": {"text": "こんにちは", "direction": "vertical", "speaker": "Mio"},
     "schema": {
         "type": "object",
         "additionalProperties": False,
@@ -97,13 +113,36 @@ OCR_SCHEMA = {
 }
 
 
+def _has_annotations(document: TranslatePageDoc) -> bool:
+    return document.detected or bool(document.bubbles) or bool(document.summary.strip())
+
+
+def _batch_message(verb: str, done: int, total: int, skipped: list[str], reason: str) -> str:
+    if not total and skipped:
+        return f"skipped {len(skipped)} page(s) that already had {reason}"
+    message = f"{verb} {done} of {total} page(s)"
+    if skipped:
+        message += f"; skipped {len(skipped)} page(s) that already had {reason}"
+    return message
+
+
 def detect_pages(
     store: TranslateStore,
     page_ids: list[str],
     job: Job,
     provider: Provider | None = None,
+    skip_annotated: bool = False,
 ) -> dict:
     selected = _validated_pages(store, page_ids)
+    skipped: list[str] = []
+    if skip_annotated:
+        pending = []
+        for page in selected:
+            if _has_annotations(store.load_document(page.id)):
+                skipped.append(page.id)
+            else:
+                pending.append(page)
+        selected = pending
     llm = provider or ResponsesProvider()
     failed: list[str] = []
     completed: list[str] = []
@@ -112,23 +151,32 @@ def detect_pages(
         if job.cancel_requested:
             break
         job.progress(index - 1, len(selected), page.name)
+        job.stream = None
         try:
-            detect_page(store, page, job.id, llm)
+            detect_page(store, page, job.id, llm, on_progress=job.report_stream)
         except Exception as exc:
             failed.append(page.id)
             job.errors.append(f"{page.name}: {type(exc).__name__}: {exc}")
             _record_error(store, page.id, exc)
         completed.append(page.id)
         job.progress(index, len(selected), page.name)
-    job.message = f"detected {len(completed) - len(failed)} of {len(selected)} page(s)"
+    job.stream = None
+    job.message = _batch_message("detected", len(completed) - len(failed), len(selected), skipped, "annotations")
     if job.cancel_requested:
         job.message += " (cancelled)"
-    return {"pages": completed, "failedPageIds": failed}
+    return {"pages": completed, "failedPageIds": failed, "skippedPageIds": skipped}
 
 
-def detect_page(store: TranslateStore, page: TranslatePage, run_id: str, provider: Provider) -> None:
+def detect_page(
+    store: TranslateStore,
+    page: TranslatePage,
+    run_id: str,
+    provider: Provider,
+    on_progress: ProgressCallback | None = None,
+) -> None:
     source_version = _source_version(page)
-    preview = store.ensure_preview(page.id, "hi")
+    image = getattr(getattr(provider, "config", None), "image", None) or default_image_config()
+    preview = store.ensure_detection_preview(page.id, image.max_side, image.quality)
     with Path(preview).open("rb") as image_file:
         image_bytes = image_file.read()
     with Image.open(preview) as image:
@@ -162,31 +210,34 @@ def detect_page(store: TranslateStore, page: TranslatePage, run_id: str, provide
             {"type": "input_image", "image_url": image_data_url(image_bytes)},
         ],
         DETECTION_SCHEMA,
+        on_progress=on_progress,
     )
     store.archive_response(page.id, run_id, "detect", reply.raw)
     store.add_page_usage(page.id, reply.input_tokens, reply.output_tokens)
     if _source_version(page) != source_version:
         raise ValueError("source image changed while detection was running")
     result = _json_object(reply.text)
-    raw_bubbles = result.get("bubbles")
-    if not isinstance(raw_bubbles, list):
-        raise ValueError("vision response has no bubbles array")
+    raw_bubbles = _detection_bubbles(result)
 
     detected: list[TranslateBubble] = []
     for order, value in enumerate(sorted(raw_bubbles, key=_model_order)):
         if not isinstance(value, dict):
             raise ValueError("vision response contains an invalid bubble")
-        box = _normalized_box(value.get("box"), page.width, page.height)
-        text = value.get("text")
-        speaker = value.get("speaker")
+        box = _normalized_box(
+            _box_coordinates(_first_present(value, ("box", "bbox", "boundingBox", "bounds", "rect"))),
+            page.width,
+            page.height,
+        )
+        text = _first_present(value, ("text", "originalText", "original_text"))
+        speaker = _first_present(value, ("speaker", "character")) or ""
         if not isinstance(text, str) or not isinstance(speaker, str):
             raise ValueError("vision response contains invalid text or speaker data")
         detected.append(
             TranslateBubble(
                 id=uuid.uuid4().hex,
                 box=box,
-                kind=value["kind"],
-                direction=value["direction"],
+                kind=_bubble_kind(_first_present(value, ("kind", "location", "type", "bubbleType"))),
+                direction=_bubble_direction(value.get("direction")),
                 speaker=speaker,
                 order=order,
                 text=text,
@@ -208,6 +259,33 @@ def detect_page(store: TranslateStore, page: TranslatePage, run_id: str, provide
     store.save_document(page.id, document)
 
 
+def clear_detection(store: TranslateStore, page_id: str) -> TranslatePageDoc:
+    document = store.load_document(page_id)
+    document.bubbles = _reorder_bubbles(
+        [bubble for bubble in document.bubbles if bubble.origin == "human" or bubble.edited]
+    )
+    document.detected = False
+    document.detectionModel = None
+    document.detectionPromptVersion = None
+    document.lastError = None
+    if not document.summaryEdited:
+        document.summary = ""
+    store.save_document(page_id, document)
+    return document
+
+
+def clear_translation(store: TranslateStore, page_id: str) -> TranslatePageDoc:
+    document = store.load_document(page_id)
+    for bubble in document.bubbles:
+        bubble.translation = ""
+        bubble.translationLocked = False
+    document.translationModel = None
+    document.translationPromptVersion = None
+    document.lastError = None
+    store.save_document(page_id, document)
+    return document
+
+
 def translate_pages(
     store: TranslateStore,
     page_ids: list[str],
@@ -215,8 +293,18 @@ def translate_pages(
     job: Job,
     provider: Provider | None = None,
     bubble_ids: dict[str, list[str]] | None = None,
+    skip_translated: bool = False,
 ) -> dict:
     selected = _validated_pages(store, page_ids)
+    skipped: list[str] = []
+    if skip_translated:
+        pending = []
+        for page in selected:
+            if any(bubble.translation for bubble in store.load_document(page.id).bubbles):
+                skipped.append(page.id)
+            else:
+                pending.append(page)
+        selected = pending
     llm = provider or ResponsesProvider()
     failed: list[str] = []
     completed: list[str] = []
@@ -225,6 +313,7 @@ def translate_pages(
         if job.cancel_requested:
             break
         job.progress(index - 1, len(selected), page.name)
+        job.stream = None
         try:
             translate_page(
                 store,
@@ -233,6 +322,7 @@ def translate_pages(
                 job.id,
                 llm,
                 bubble_ids.get(page.id) if bubble_ids else None,
+                on_progress=job.report_stream,
             )
         except Exception as exc:
             failed.append(page.id)
@@ -240,10 +330,11 @@ def translate_pages(
             _record_error(store, page.id, exc)
         completed.append(page.id)
         job.progress(index, len(selected), page.name)
-    job.message = f"translated {len(completed) - len(failed)} of {len(selected)} page(s)"
+    job.stream = None
+    job.message = _batch_message("translated", len(completed) - len(failed), len(selected), skipped, "translations")
     if job.cancel_requested:
         job.message += " (cancelled)"
-    return {"pages": completed, "failedPageIds": failed}
+    return {"pages": completed, "failedPageIds": failed, "skippedPageIds": skipped}
 
 
 def translate_page(
@@ -253,6 +344,7 @@ def translate_page(
     run_id: str,
     provider: Provider,
     bubble_ids: list[str] | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> None:
     document = store.load_document(page.id)
     if not document.bubbles:
@@ -296,7 +388,11 @@ def translate_page(
         f"Target page: {page.name}\n"
         f"Target text regions:\n{json.dumps(target_data, ensure_ascii=False)}"
     )
-    reply = provider.respond([{"type": "input_text", "text": prompt}], TRANSLATION_SCHEMA)
+    reply = provider.respond(
+        [{"type": "input_text", "text": prompt}],
+        TRANSLATION_SCHEMA,
+        on_progress=on_progress,
+    )
     store.archive_response(page.id, run_id, "translate", reply.raw)
     store.add_page_usage(page.id, reply.input_tokens, reply.output_tokens)
     result = _json_object(reply.text)
@@ -345,6 +441,7 @@ def ocr_bubble(
     bubble_id: str,
     run_id: str,
     provider: Provider | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> dict:
     page = store.page(page_id)
     document = store.load_document(page_id)
@@ -382,6 +479,7 @@ def ocr_bubble(
             {"type": "input_image", "image_url": image_data_url(buffer.getvalue())},
         ],
         OCR_SCHEMA,
+        on_progress=on_progress,
     )
     store.archive_response(page.id, run_id, "ocr", reply.raw)
     store.add_page_usage(page_id, reply.input_tokens, reply.output_tokens)
@@ -453,13 +551,135 @@ def _validated_pages(store: TranslateStore, page_ids: list[str]) -> list[Transla
 
 
 def _json_object(text: str) -> dict:
+    block = _result_block(text)
+    if block is not None:
+        value = _parse_json_object(block.strip())
+        if value is not None:
+            return value
+        for candidate in _json_object_candidates(block):
+            value = candidate
+        if value is not None:
+            return value
+    value = _parse_json_object(text)
+    if value is not None:
+        return value
+    found: dict | None = None
+    for candidate in _json_object_candidates(text):
+        found = candidate
+    if found is None:
+        raise ValueError("model output was not valid JSON")
+    return found
+
+
+def _result_block(text: str) -> str | None:
+    """The body of the last ``<result>...</result>`` block, if the model used one."""
+    lowered = text.lower()
+    start = lowered.rfind("<result>")
+    if start < 0:
+        return None
+    body_start = start + len("<result>")
+    end = lowered.find("</result>", body_start)
+    return text[body_start : end if end >= 0 else len(text)]
+
+
+def _parse_json_object(text: str) -> dict | None:
     try:
         value = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError("model output was not valid JSON") from exc
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _json_object_candidates(text: str) -> Iterator[dict]:
+    """Yield every balanced top-level JSON object, ignoring fences and prose."""
+    depth = 0
+    start = -1
+    in_string = False
+    escaped = False
+    for index, char in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == "}" and depth:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                value = _parse_json_object(text[start : index + 1])
+                if value is not None:
+                    yield value
+                start = -1
+
+
+DETECTION_BUBBLE_KEYS = (
+    "bubbles",
+    "boxes",
+    "regions",
+    "textRegions",
+    "text_regions",
+    "textAreas",
+    "areas",
+)
+_OUTSIDE_KINDS = {
+    "outside_bubble",
+    "outside",
+    "outside bubble",
+    "narration",
+    "narrator",
+    "sfx",
+    "sound_effect",
+    "sign",
+    "caption",
+    "other",
+    "background",
+}
+
+
+def _detection_bubbles(result: dict) -> list:
+    for key in DETECTION_BUBBLE_KEYS:
+        value = result.get(key)
+        if isinstance(value, list):
+            return value
+    raise ValueError("vision response has no bubbles array")
+
+
+def _first_present(value: dict, keys: tuple[str, ...]) -> object:
+    for key in keys:
+        if value.get(key) is not None:
+            return value[key]
+    return None
+
+
+def _box_coordinates(value: object) -> object:
     if not isinstance(value, dict):
-        raise ValueError("model output must be a JSON object")
-    return value
+        return value
+    if "w" in value or "h" in value:
+        return value
+    return {
+        "x": value.get("x"),
+        "y": value.get("y"),
+        "w": value.get("width", value.get("w")),
+        "h": value.get("height", value.get("h")),
+    }
+
+
+def _bubble_kind(value: object) -> str:
+    text = str(value or "").strip().lower().replace("-", "_")
+    return "outside_bubble" if text in _OUTSIDE_KINDS else "inside_bubble"
+
+
+def _bubble_direction(value: object) -> str:
+    text = str(value or "").strip().lower()
+    return text if text in {"vertical", "horizontal", "unknown"} else "unknown"
 
 
 def _normalized_box(value: object, width: int, height: int) -> dict[str, int]:

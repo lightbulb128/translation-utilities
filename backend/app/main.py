@@ -227,6 +227,28 @@ def save_translate_page(page_id: str, document: TranslatePageDoc) -> dict:
     return {"ok": True}
 
 
+@app.post("/api/translate/pages/{page_id}/clear-detection")
+def clear_translate_detection(page_id: str) -> dict:
+    store = translate_store()
+    try:
+        return translate_ops.clear_detection(store, page_id).model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/translate/pages/{page_id}/clear-translation")
+def clear_translate_translation(page_id: str) -> dict:
+    store = translate_store()
+    try:
+        return translate_ops.clear_translation(store, page_id).model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.put("/api/translate/context")
 def save_translate_work_context(context: UpdateTranslateWorkContext) -> dict:
     try:
@@ -293,7 +315,13 @@ def translate_detect(request: TranslateDetectRequest) -> dict:
     provider = _llm_provider(request.modelId)
     job = _jobs.submit(
         "translate-detect",
-        lambda current: translate_ops.detect_pages(store, request.pageIds, current, provider),
+        lambda current: translate_ops.detect_pages(
+            store,
+            request.pageIds,
+            current,
+            provider,
+            skip_annotated=request.skipAnnotated,
+        ),
     )
     return job.snapshot()
 
@@ -315,6 +343,7 @@ def translate_run(request: TranslateRequest) -> dict:
             request.contextPages,
             current,
             provider,
+            skip_translated=request.skipTranslated,
         ),
     )
     return job.snapshot()
@@ -337,7 +366,16 @@ def translate_ocr(page_id: str, request: BubbleOCRRequest) -> dict:
 
 def _run_ocr(store, page_id: str, bubble_id: str, job, provider: ResponsesProvider) -> dict:
     job.progress(0, 1, page_id)
-    result = translate_ops.ocr_bubble(store, page_id, bubble_id, job.id, provider)
+    job.stream = None
+    result = translate_ops.ocr_bubble(
+        store,
+        page_id,
+        bubble_id,
+        job.id,
+        provider,
+        on_progress=job.report_stream,
+    )
+    job.stream = None
     job.progress(1, 1, page_id)
     job.message = "text region re-read"
     return {**result, "pages": [page_id]}

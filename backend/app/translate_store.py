@@ -282,22 +282,36 @@ class TranslateStore:
         with lock:
             self._atomic_write(target, content, encoding=encoding, newline=newline)
 
-    def preview_path(self, page_id: str, size: str) -> Path:
+    def _preview_target(self, page_id: str, tag: str) -> Path:
         page = self.page(page_id)
-        long_edge = PREVIEW_SIZES.get(size)
-        if long_edge is None:
-            raise ValueError(f"unknown preview size {size}")
         stat = page.path.stat()
         return (
             self.root
             / ".cache"
             / "translate"
             / "preview"
-            / f"{_safe_name(page_id)}-{long_edge}-{stat.st_mtime_ns}-{stat.st_size}.jpg"
+            / f"{_safe_name(page_id)}-{tag}-{stat.st_mtime_ns}-{stat.st_size}.jpg"
         )
 
+    def preview_path(self, page_id: str, size: str) -> Path:
+        long_edge = PREVIEW_SIZES.get(size)
+        if long_edge is None:
+            raise ValueError(f"unknown preview size {size}")
+        return self._preview_target(page_id, str(long_edge))
+
+    def detection_preview_path(self, page_id: str, max_side: int, quality: int) -> Path:
+        return self._preview_target(page_id, f"detect-{max_side}-q{quality}")
+
     def ensure_preview(self, page_id: str, size: str) -> Path:
-        target = self.preview_path(page_id, size)
+        if size not in PREVIEW_SIZES:
+            raise ValueError(f"unknown preview size {size}")
+        return self._ensure_jpeg(page_id, self.preview_path(page_id, size), PREVIEW_SIZES[size], 88)
+
+    def ensure_detection_preview(self, page_id: str, max_side: int, quality: int) -> Path:
+        target = self.detection_preview_path(page_id, max_side, quality)
+        return self._ensure_jpeg(page_id, target, max_side, quality)
+
+    def _ensure_jpeg(self, page_id: str, target: Path, long_edge: int, quality: int) -> Path:
         lock_key = str(target)
         with _write_locks_guard:
             lock = _write_locks.setdefault(lock_key, threading.Lock())
@@ -308,7 +322,7 @@ class TranslateStore:
             target.parent.mkdir(parents=True, exist_ok=True)
             with Image.open(page.path) as source:
                 image = source.convert("L" if source.mode in ("1", "L", "LA") else "RGB")
-                image.thumbnail((PREVIEW_SIZES[size], PREVIEW_SIZES[size]), Image.Resampling.LANCZOS)
+                image.thumbnail((long_edge, long_edge), Image.Resampling.LANCZOS)
                 temp_name = ""
                 try:
                     with tempfile.NamedTemporaryFile(
@@ -318,7 +332,7 @@ class TranslateStore:
                         delete=False,
                     ) as temp:
                         temp_name = temp.name
-                    image.save(temp_name, format="JPEG", quality=88)
+                    image.save(temp_name, format="JPEG", quality=quality)
                     Path(temp_name).replace(target)
                 finally:
                     if temp_name:

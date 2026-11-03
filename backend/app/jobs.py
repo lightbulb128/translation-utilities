@@ -30,6 +30,8 @@ class Job:
         self.cancel_requested = False
         self.created = time.time()
         self.updated = self.created
+        self.finished: float | None = None
+        self.stream: dict | None = None
 
     def check_cancelled(self) -> None:
         if self.cancel_requested:
@@ -40,6 +42,10 @@ class Job:
         if total is not None:
             self.total = total
         self.current = current
+        self.updated = time.time()
+
+    def report_stream(self, update: dict) -> None:
+        self.stream = update
         self.updated = time.time()
 
     def snapshot(self) -> dict:
@@ -53,7 +59,10 @@ class Job:
             "message": self.message,
             "errors": self.errors,
             "result": self.result,
+            "stream": self.stream,
+            "created": self.created,
             "updated": self.updated,
+            "finished": self.finished,
             "cancelRequested": self.cancel_requested,
         }
 
@@ -92,6 +101,7 @@ class Jobs:
             job.errors.append(traceback.format_exc(limit=3))
         finally:
             job.updated = time.time()
+            job.finished = job.updated
 
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
