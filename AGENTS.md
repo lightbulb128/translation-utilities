@@ -26,8 +26,8 @@ workflow is split into four independent pages, one per pipeline step:
 | Step | Route | Input → Output | State |
 | ---- | ----- | -------------- | ----- |
 | 2 Align & Crop | `/align` | `scan/` → `cut/` | implemented |
-| 3 Clean | `/clean` | `cut/` → `clean/` | not started |
-| 4 Translate | `/translate` | `clean/` → `translate/` | not started |
+| 3 Clean | `/clean` | `cut/` → `clean/` | out of scope |
+| 4 Translate | `/translate` | `raw/` → `translate/*.json` | manual annotation + Responses API assistance |
 | 5 Embed | `/embed` | `translate/` → `embed/` | not started |
 
 `/` is an index page linking to the steps. Tool pages never link to each other.
@@ -38,7 +38,7 @@ workflow is split into four independent pages, one per pipeline step:
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (14 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (35 today)
 cd frontend; npm run build                                # tsc -b && vite build
 cd frontend; npx oxlint src                               # lint
 ```
@@ -52,21 +52,27 @@ Node 22 / npm 10.
 backend/app/
   main.py      FastAPI routes + static SPA fallback (serves ../frontend/dist)
   models.py    pydantic request/response models (the API contract)
+  llm.py       models.json configuration and Responses API provider
+  translate.py vision detection, text translation, OCR and merge policies
   geometry.py  rotation/crop math — the single source of truth for frame sizes
   detect.py    sheet segmentation + edge-angle detection (returns a correction)
   imaging.py   decode / rotate+crop+scale / PNG encode
   workspace.py pages, project.json state, preview cache
+  translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
   jobs.py      in-process ThreadPoolExecutor job runner (polled by the UI)
 frontend/src/
-  App.tsx      route switch (/ and /align), sets document.title
-  pages/       HomePage (index), AlignPage (the tool)
+  App.tsx      route switch (/ and tool pages), sets document.title
+  pages/       HomePage (index), AlignPage and TranslatePage
   components/  CanvasEditor (Konva), Inspector (right panel), TopBar, Filmstrip…
+               TranslateControls (Step 4 AI actions)
   store.ts     zustand: workspace state, autosave, job polling, generate options
   api.ts       typed fetch wrappers — mirror changes here with models.py
 ```
 
-Workspace on disk: `scan/` (never modified), `cut/` (step 2 output + `_align.json`),
-`project.json` (per-page transforms, autosaved), `.cache/preview/` (JPEG proxies).
+Workspace on disk: `scan/` (never modified), `cut/` (step 2 output +
+`_align.json`), `raw/` (read-only Step 4 source), `translate/*.json` (manual
+annotation sidecars), `translate/_work-context.json` (work-wide summary),
+`project.json` (Step 2 transforms), `.cache/` (JPEG proxies).
 
 ## Conventions that are easy to get wrong
 
@@ -80,6 +86,18 @@ Workspace on disk: `scan/` (never modified), `cut/` (step 2 output + `_align.jso
   crop rects are expressed in that frame.
 - **Never send full-resolution scans to the browser.** Serve `/api/pages/{id}/preview`
   (320 / 1600 / 3200 px long edge). Full resolution is only decoded during export.
+- Step 4 reads **only** `<workspace>/raw/`; it has no fallback to `scan/` or
+  `cut/`. Source-empty returns a 409 with an empty detail. Its previews are
+  separately cached under `.cache/translate/`; annotation boxes use original
+  source-pixel coordinates and sidecars are atomically replaced.
+- Step 4 model settings come from the repo-root `models.json`, keyed by profile
+  id with `model`, `endpoint`, and `api_key` strings. Never log or expose
+  endpoints or secret values; status responses may expose only profile ids and
+  model names. Requests specify the selected profile id.
+- Step 4 LLM responses are archived under the workspace `.cache/llm/`; per-page
+  and work-wide usage totals count returned token usage, including invalid output.
+  Reload the page document after model calls before merging to preserve edits made
+  while the request was in flight.
 - **No silent overwrites.** `POST /api/align/export` refuses when targets exist unless
   `overwrite: true`, and the UI must confirm first (`ConfirmOverwrite`).
 - **Loopback only.** The backend holds filesystem access; keep it bound to
@@ -114,15 +132,21 @@ Workspace on disk: `scan/` (never modified), `cut/` (step 2 output + `_align.jso
 - Export to `cut/` as PNG preserving source DPI + mode, `_align.json` manifest,
   overwrite confirmation, ~0.5 s/page.
 - Index page at `/`, tool at `/align`, no cross-links between tools.
-- 14 backend tests (geometry invariants, detection on synthetic pages, generate
-  modes, export/overwrite guard).
+- Step 4 `/translate`: editable text-region boxes, source/translated text, type,
+  speaker, reading order, page and work summaries; Responses API detection,
+  context-aware translation, per-region OCR, model/source staleness, token
+  accounting, partial retries and cooperative cancellation. Human-edited regions,
+  translations and summaries are protected when AI operations merge results.
+- 44 backend tests (geometry, detection, generate/export, translation storage,
+  LLM output validation, edit preservation, staleness, retries, cancellation and
+  secret redaction); legacy text-region types normalize to Inside/Outside Bubble.
+  Frontend TypeScript build passes.
 
 ### TODO
 
-- **Step 3 `/clean`**: levels (percentile black/white point), background flattening,
-  speck removal; before/after split view reusing the editor shell.
-- **Step 4 `/translate`**: text/bubble detection, OCR (manga-oriented model),
-  LLM translation with glossary context, editable per-bubble list.
+- **Step 3 `/clean`**: deliberately out of scope — a Photoshop batch action does
+  levels, background flattening and speck removal better than a hand-rolled page.
+  The index page marks it "out of scope" rather than "soon".
 - **Step 5 `/embed`**: bubble fill for bubble text, inpainting for text over art,
   font fit/typeset with per-region styles.
 - **Perspective correction**: 4-point warp alongside angle+crop. `PageTransform` is
@@ -132,8 +156,8 @@ Workspace on disk: `scan/` (never modified), `cut/` (step 2 output + `_align.jso
   600 DPI as the archive.
 - **Review pass**: mark pages `reviewed`, filter the filmstrip by unprocessed /
   warned pages, keyboard-only page flipping.
-- **Robustness**: cancel/debounce jobs, per-page error reporting in the job result,
-  reject non-image inputs explicitly, cap concurrent previews per request.
+- **Robustness**: reject non-image inputs explicitly, cap concurrent previews per
+  request, and add safer workspace job lifecycle handling.
 
 ### Ideas / direction
 
@@ -141,9 +165,9 @@ Workspace on disk: `scan/` (never modified), `cut/` (step 2 output + `_align.jso
   each step stays runnable standalone.
 - Batch re-run after editing a shared setting (e.g. change the uniform size, rerun
   every page that used it) with a diff/preview before writing.
-- Translation memory + character/terminology glossary shared across a series;
-  the glossary feeds both the LLM prompt and the typesetting style.
-- Cost/token tracking per chapter if cloud LLMs are used; keep provider selection
-  behind one adapter so a local model can be swapped in.
+- Translation memory + terminology glossary shared across a series; feed it to
+  translation prompts and later typesetting.
+- Optional price estimates alongside the existing token totals; keep provider
+  selection behind one adapter so a local model can be swapped in.
 - Optional desktop packaging (Tauri/Electron) once the browser UX settles — not
   needed while localhost is enough.

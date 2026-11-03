@@ -12,6 +12,10 @@ from typing import Callable
 MAX_JOBS = 40
 
 
+class JobCancelled(Exception):
+    pass
+
+
 class Job:
     def __init__(self, kind: str) -> None:
         self.id = uuid.uuid4().hex[:12]
@@ -23,8 +27,13 @@ class Job:
         self.message = ""
         self.errors: list[str] = []
         self.result: dict | None = None
+        self.cancel_requested = False
         self.created = time.time()
         self.updated = self.created
+
+    def check_cancelled(self) -> None:
+        if self.cancel_requested:
+            raise JobCancelled()
 
     def progress(self, done: int, total: int | None = None, current: str | None = None) -> None:
         self.done = done
@@ -45,6 +54,7 @@ class Job:
             "errors": self.errors,
             "result": self.result,
             "updated": self.updated,
+            "cancelRequested": self.cancel_requested,
         }
 
 
@@ -69,9 +79,13 @@ class Jobs:
         job.status = "running"
         job.updated = time.time()
         try:
+            job.check_cancelled()
             result = work(job)
             job.result = result
-            job.status = "done"
+            job.status = "cancelled" if job.cancel_requested else "done"
+        except JobCancelled:
+            job.status = "cancelled"
+            job.message = "cancelled"
         except Exception as exc:  # noqa: BLE001 - surfaced to the UI
             job.status = "error"
             job.errors.append(f"{type(exc).__name__}: {exc}")
@@ -81,3 +95,10 @@ class Jobs:
 
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
+
+    def cancel(self, job_id: str) -> Job | None:
+        job = self.get(job_id)
+        if job is not None and job.status in {"queued", "running"}:
+            job.cancel_requested = True
+            job.updated = time.time()
+        return job

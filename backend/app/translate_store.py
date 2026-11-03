@@ -1,0 +1,328 @@
+"""Raw-page discovery, previews and per-page translation annotations."""
+
+from __future__ import annotations
+
+import json
+import re
+import tempfile
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image
+
+from . import imaging
+from .models import (
+    DETECT_PROMPT_VERSION,
+    TRANSLATE_PROMPT_VERSION,
+    TranslatePageDoc,
+    TranslatePageInfo,
+    TranslateWorkContext,
+    TranslateWorkspaceInfo,
+)
+from .workspace import IMAGE_EXTENSIONS, natural_key
+
+PREVIEW_SIZES = {"thumb": 320, "mid": 1600, "hi": 3200}
+_write_locks: dict[str, threading.Lock] = {}
+_write_locks_guard = threading.Lock()
+
+
+class EmptyRawDirectoryError(Exception):
+    """Raised when the required raw/ input directory has no usable images."""
+
+
+@dataclass(frozen=True)
+class TranslatePage:
+    id: str
+    name: str
+    path: Path
+    width: int
+    height: int
+    mode: str
+    dpi: float | None
+
+
+class TranslateStore:
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root).resolve()
+        self.input_dir = self.root / "raw"
+        self.output_dir = self.root / "translate"
+        self.pages = self._discover()
+        self.by_id = {page.id: page for page in self.pages}
+
+    def _discover(self) -> list[TranslatePage]:
+        if not self.input_dir.is_dir():
+            raise EmptyRawDirectoryError()
+        resolved_input = self.input_dir.resolve()
+        if not resolved_input.is_relative_to(self.root):
+            raise ValueError("raw directory must be inside the workspace")
+
+        pages: list[TranslatePage] = []
+        seen: set[str] = set()
+        files = sorted(
+            (
+                path
+                for path in self.input_dir.iterdir()
+                if path.suffix.lower() in IMAGE_EXTENSIONS and path.is_file() and not path.is_symlink()
+            ),
+            key=lambda path: natural_key(path.name),
+        )
+        for path in files:
+            page_id = path.stem
+            while page_id in seen:
+                page_id = f"{page_id}_"
+            seen.add(page_id)
+            try:
+                width, height, mode, dpi = imaging.probe(path)
+            except (OSError, ValueError):
+                continue
+            pages.append(TranslatePage(page_id, path.name, path, width, height, mode, dpi))
+
+        if not pages:
+            raise EmptyRawDirectoryError()
+        return pages
+
+    def info(self) -> TranslateWorkspaceInfo:
+        items = []
+        for page in self.pages:
+            document = self.document_path(page.id)
+            page_doc = self.load_document(page.id) if document.is_file() else None
+            stat = page.path.stat()
+            source_version = f"{stat.st_mtime_ns}-{stat.st_size}"
+            items.append(
+                TranslatePageInfo(
+                    id=page.id,
+                    name=page.name,
+                    width=page.width,
+                    height=page.height,
+                    dpi=page.dpi,
+                    mode=page.mode,
+                    sourceVersion=source_version,
+                    hasDocument=document.is_file(),
+                    bubbleCount=len(page_doc.bubbles) if page_doc else 0,
+                    detected=page_doc.detected if page_doc else False,
+                    translatedCount=(
+                        sum(bool(bubble.translation) for bubble in page_doc.bubbles)
+                        if page_doc
+                        else 0
+                    ),
+                    staleSource=bool(page_doc and page_doc.sourceVersion and page_doc.sourceVersion != source_version),
+                    staleDetection=bool(
+                        page_doc
+                        and page_doc.detected
+                        and page_doc.detectionPromptVersion != DETECT_PROMPT_VERSION
+                    ),
+                    staleTranslation=bool(
+                        page_doc
+                        and page_doc.translationModel
+                        and page_doc.translationPromptVersion != TRANSLATE_PROMPT_VERSION
+                        and any(bubble.translation for bubble in page_doc.bubbles)
+                    ),
+                    lastError=page_doc.lastError if page_doc else None,
+                )
+            )
+        return TranslateWorkspaceInfo(
+            root=str(self.root),
+            inputDir=str(self.input_dir),
+            outputDir=str(self.output_dir),
+            workContext=self.load_work_context(),
+            pages=items,
+        )
+
+    def page(self, page_id: str) -> TranslatePage:
+        page = self.by_id.get(page_id)
+        if page is None:
+            raise KeyError(page_id)
+        return page
+
+    def document_path(self, page_id: str) -> Path:
+        self.page(page_id)
+        target = self.output_dir / f"{page_id}.json"
+        if not target.resolve().is_relative_to(self.root):
+            raise ValueError("translate directory must be inside the workspace")
+        return target
+
+    def load_document(self, page_id: str) -> TranslatePageDoc:
+        page = self.page(page_id)
+        path = self.document_path(page_id)
+        stat = page.path.stat()
+        source_version = f"{stat.st_mtime_ns}-{stat.st_size}"
+        if not path.is_file():
+            return TranslatePageDoc(
+                pageId=page.id,
+                sourceFile=page.name,
+                sourceVersion=source_version,
+            )
+        document = TranslatePageDoc.model_validate_json(path.read_text(encoding="utf-8"))
+        if not document.sourceVersion:
+            document.sourceVersion = source_version
+        return document
+
+    @property
+    def work_context_path(self) -> Path:
+        target = self.output_dir / "_work-context.json"
+        if not target.resolve().is_relative_to(self.root):
+            raise ValueError("translate directory must be inside the workspace")
+        return target
+
+    def load_work_context(self) -> TranslateWorkContext:
+        path = self.work_context_path
+        if not path.is_file():
+            return TranslateWorkContext()
+        return TranslateWorkContext.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def save_work_context(self, context: TranslateWorkContext) -> None:
+        target = self.work_context_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lock_key = str(target.resolve())
+        with _write_locks_guard:
+            lock = _write_locks.setdefault(lock_key, threading.Lock())
+        with lock:
+            self._atomic_write(target, context.model_dump_json(indent=2))
+
+    def set_work_summary(self, summary: str) -> None:
+        target = self.work_context_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lock_key = str(target.resolve())
+        with _write_locks_guard:
+            lock = _write_locks.setdefault(lock_key, threading.Lock())
+        with lock:
+            context = self.load_work_context()
+            context.summary = summary
+            self._atomic_write(target, context.model_dump_json(indent=2))
+
+    def add_work_usage(self, input_tokens: int, output_tokens: int) -> None:
+        target = self.work_context_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lock_key = str(target.resolve())
+        with _write_locks_guard:
+            lock = _write_locks.setdefault(lock_key, threading.Lock())
+        with lock:
+            context = self.load_work_context()
+            context.inputTokens += input_tokens
+            context.outputTokens += output_tokens
+            self._atomic_write(target, context.model_dump_json(indent=2))
+
+    def add_page_usage(self, page_id: str, input_tokens: int, output_tokens: int) -> None:
+        target = self.document_path(page_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lock_key = str(target.resolve())
+        with _write_locks_guard:
+            lock = _write_locks.setdefault(lock_key, threading.Lock())
+        with lock:
+            document = self.load_document(page_id)
+            document.inputTokens += input_tokens
+            document.outputTokens += output_tokens
+            self._atomic_write(target, document.model_dump_json(indent=2))
+        self.add_work_usage(input_tokens, output_tokens)
+
+    def save_document(self, page_id: str, document: TranslatePageDoc) -> None:
+        page = self.page(page_id)
+        if document.pageId != page.id or document.sourceFile != page.name:
+            raise ValueError("annotation page and source file must match")
+        if not document.sourceVersion:
+            document.sourceVersion = self.load_document(page_id).sourceVersion
+
+        bubble_ids: set[str] = set()
+        orders: set[int] = set()
+        for bubble in document.bubbles:
+            if bubble.id in bubble_ids:
+                raise ValueError(f"duplicate bubble id: {bubble.id}")
+            if bubble.order in orders:
+                raise ValueError(f"duplicate bubble order: {bubble.order}")
+            if bubble.box.x + bubble.box.w > page.width or bubble.box.y + bubble.box.h > page.height:
+                raise ValueError(f"bubble {bubble.id} is outside the source image")
+            bubble_ids.add(bubble.id)
+            orders.add(bubble.order)
+
+        target = self.document_path(page_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lock_key = str(target.resolve())
+        with _write_locks_guard:
+            lock = _write_locks.setdefault(lock_key, threading.Lock())
+
+        with lock:
+            self._atomic_write(target, document.model_dump_json(indent=2))
+
+    def archive_response(self, page_id: str, run_id: str, operation: str, response: dict) -> Path:
+        self.page(page_id)
+        if operation not in {"detect", "translate", "ocr"}:
+            raise ValueError("unknown LLM operation")
+        safe_run_id = re.sub(r"[^A-Za-z0-9_-]+", "_", run_id) or "run"
+        target = self.root / ".cache" / "llm" / f"{_safe_name(page_id)}-{safe_run_id}-{operation}.json"
+        if not target.resolve().is_relative_to(self.root):
+            raise ValueError("LLM cache must be inside the workspace")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with _write_locks_guard:
+            lock = _write_locks.setdefault(str(target.resolve()), threading.Lock())
+        with lock:
+            self._atomic_write(target, json.dumps(response, ensure_ascii=False, indent=2))
+        return target
+
+    def preview_path(self, page_id: str, size: str) -> Path:
+        page = self.page(page_id)
+        long_edge = PREVIEW_SIZES.get(size)
+        if long_edge is None:
+            raise ValueError(f"unknown preview size {size}")
+        stat = page.path.stat()
+        return (
+            self.root
+            / ".cache"
+            / "translate"
+            / "preview"
+            / f"{_safe_name(page_id)}-{long_edge}-{stat.st_mtime_ns}-{stat.st_size}.jpg"
+        )
+
+    def ensure_preview(self, page_id: str, size: str) -> Path:
+        target = self.preview_path(page_id, size)
+        lock_key = str(target)
+        with _write_locks_guard:
+            lock = _write_locks.setdefault(lock_key, threading.Lock())
+        with lock:
+            if target.is_file():
+                return target
+            page = self.page(page_id)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with Image.open(page.path) as source:
+                image = source.convert("L" if source.mode in ("1", "L", "LA") else "RGB")
+                image.thumbnail((PREVIEW_SIZES[size], PREVIEW_SIZES[size]), Image.Resampling.LANCZOS)
+                temp_name = ""
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        dir=target.parent,
+                        prefix=f".{target.stem}.",
+                        suffix=".tmp.jpg",
+                        delete=False,
+                    ) as temp:
+                        temp_name = temp.name
+                    image.save(temp_name, format="JPEG", quality=88)
+                    Path(temp_name).replace(target)
+                finally:
+                    if temp_name:
+                        Path(temp_name).unlink(missing_ok=True)
+        return target
+
+    @staticmethod
+    def _atomic_write(target: Path, content: str) -> None:
+        temp_name = ""
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=target.parent,
+                prefix=f".{target.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temp:
+                temp_name = temp.name
+                temp.write(content)
+                temp.flush()
+            Path(temp_name).replace(target)
+        except Exception:
+            if temp_name:
+                Path(temp_name).unlink(missing_ok=True)
+            raise
+
+
+def _safe_name(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", value) or "page"

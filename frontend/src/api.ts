@@ -35,7 +35,7 @@ export type WorkspaceInfo = {
 export type Job = {
   id: string
   kind: string
-  status: 'queued' | 'running' | 'done' | 'error'
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled'
   total: number
   done: number
   current: string | null
@@ -43,11 +43,77 @@ export type Job = {
   errors: string[]
   result: Record<string, unknown> | null
   updated: number
+  cancelRequested: boolean
 }
 
 export type SizePolicy = 'individual' | 'interior' | 'uniform'
 export type SizeMode = 'any' | 'previous' | 'next' | 'custom'
 export type SizeSpec = { w: number; h: number }
+
+export type TranslateBox = { x: number; y: number; w: number; h: number }
+export type TranslateBubble = {
+  id: string
+  box: TranslateBox
+  kind: 'inside_bubble' | 'outside_bubble'
+  direction: 'vertical' | 'horizontal' | 'unknown'
+  speaker: string
+  order: number
+  text: string
+  translation: string
+  translationLocked: boolean
+  origin: 'human' | 'ai'
+  edited: boolean
+}
+export type TranslatePageDoc = {
+  version: 1
+  pageId: string
+  sourceFile: string
+  sourceVersion: string
+  summary: string
+  summaryEdited: boolean
+  bubbles: TranslateBubble[]
+  detected: boolean
+  detectionModel: string | null
+  translationModel: string | null
+  detectionPromptVersion: string | null
+  translationPromptVersion: string | null
+  ocrModel: string | null
+  ocrPromptVersion: string | null
+  inputTokens: number
+  outputTokens: number
+  lastError: string | null
+}
+export type TranslateWorkContext = { summary: string; inputTokens: number; outputTokens: number }
+export type TranslatePageInfo = {
+  id: string
+  name: string
+  width: number
+  height: number
+  dpi: number | null
+  mode: string
+  sourceVersion: string
+  hasDocument: boolean
+  bubbleCount: number
+  detected: boolean
+  translatedCount: number
+  staleSource: boolean
+  staleDetection: boolean
+  staleTranslation: boolean
+  lastError: string | null
+}
+export type TranslateWorkspaceInfo = {
+  root: string
+  inputDir: string
+  outputDir: string
+  workContext: TranslateWorkContext
+  pages: TranslatePageInfo[]
+}
+export type LLMModelOption = { id: string; model: string }
+export type LLMStatus = {
+  configured: boolean
+  models: LLMModelOption[]
+  defaultModelId: string | null
+}
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 
@@ -116,4 +182,52 @@ export const api = {
 
   previewUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi') =>
     `/api/pages/${encodeURIComponent(pageId)}/preview?size=${size}`,
+
+  translateWorkspace: () => request<TranslateWorkspaceInfo>('/api/translate/pages'),
+
+  translatePage: (pageId: string) =>
+    request<TranslatePageDoc>(`/api/translate/pages/${encodeURIComponent(pageId)}`),
+
+  saveTranslatePage: (document: TranslatePageDoc) =>
+    request<{ ok: boolean }>(`/api/translate/pages/${encodeURIComponent(document.pageId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(document),
+    }),
+
+  saveTranslateWorkContext: (context: Pick<TranslateWorkContext, 'summary'>) =>
+    request<{ ok: boolean }>('/api/translate/context', {
+      method: 'PUT',
+      body: JSON.stringify(context),
+    }),
+
+  llmStatus: () => request<LLMStatus>('/api/llm/status'),
+
+  testLLM: (modelId: string) =>
+    request<{ ok: boolean; model: string; inputTokens: number; outputTokens: number }>('/api/llm/test', {
+      method: 'POST',
+      body: JSON.stringify({ modelId }),
+    }),
+
+  detectPages: (pageIds: string[], modelId: string) =>
+    request<Job>('/api/translate/detect', {
+      method: 'POST',
+      body: JSON.stringify({ pageIds, modelId }),
+    }),
+
+  runTranslation: (pageIds: string[], contextPages: number, modelId: string) =>
+    request<Job>('/api/translate/run', {
+      method: 'POST',
+      body: JSON.stringify({ pageIds, contextPages, modelId }),
+    }),
+
+  reocrBubble: (pageId: string, bubbleId: string, modelId: string) =>
+    request<Job>(`/api/translate/pages/${encodeURIComponent(pageId)}/ocr`, {
+      method: 'POST',
+      body: JSON.stringify({ bubbleId, modelId }),
+    }),
+
+  cancelJob: (id: string) => request<Job>(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  translateImageUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version: string) =>
+    `/api/translate/pages/${encodeURIComponent(pageId)}/image?size=${size}&v=${encodeURIComponent(version)}`,
 }

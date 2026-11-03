@@ -14,8 +14,8 @@ artifact:
 | Step | Page | Input | Output | Status |
 | ---- | ---- | ----- | ------ | ------ |
 | 2 | **Align & Crop** (`/align`) | `scan/` | `cut/` | implemented |
-| 3 | Clean (`/clean`) | `cut/` | `clean/` | planned |
-| 4 | Translate (`/translate`) | `clean/` | `translate/` | planned |
+| 3 | Clean (`/clean`) | `cut/` | `clean/` | out of scope — use a Photoshop batch |
+| 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | manual annotation and Responses API assistance |
 | 5 | Embed (`/embed`) | `translate/` | `embed/` | planned |
 
 `http://127.0.0.1:8000/` is an index page that links to each step; the tool pages
@@ -40,8 +40,17 @@ Development (auto-reload API + Vite HMR on http://127.0.0.1:5173):
 .\dev.ps1
 ```
 
-Then open a workspace: choose the folder that contains `scan/` (or a folder of
-images directly). Pages are listed in natural filename order.
+Then open a workspace: choose the project folder. Step 2 reads `scan/` (or image
+files directly in the folder); Step 4 reads images only from `raw/`. Pages are
+listed in natural filename order.
+
+Step 4 AI assistance reads model profiles from a repository-root `models.json`.
+Each entry is keyed by a selectable profile name and contains `model`, `endpoint`,
+and `api_key` strings. The endpoint may be the API base URL or the full
+`/responses` URL. The AI panel lists the profile name and model identifier; select
+which profile to use for detection, translation, OCR, and connection tests. Keep
+`models.json` private; it is gitignored, and the API never returns endpoints or
+keys.
 
 ## Workspace layout
 
@@ -49,12 +58,73 @@ images directly). Pages are listed in natural filename order.
 <workspace>/
   scan/                 raw scans — never modified
   cut/                  step 2 output (+ _align.json manifest)
+  raw/                  step 4 source images — read only
+  translate/            per-page editable annotation JSON (created by step 4)
+  translate/_work-context.json
+                        work summary and aggregate token usage
   project.json          per-page transforms, autosaved
   .cache/preview/       downscaled JPEG proxies (regenerated as needed)
+  .cache/translate/     step 4 image proxies
+  .cache/llm/           raw Responses API results for inspection
 ```
 
 `project.json` is human-readable; deleting it simply resets every page to
 "unprocessed". Images stay plain PNG files, so any step can be run standalone.
+
+## Step 4: Translate (manual annotation and AI assistance)
+
+Step 4 reads source images exclusively from `<workspace>/raw/`; it does not fall
+back to `scan/` or `cut/`. If `raw/` is missing or contains no usable images, the
+page reports that no source pages are available. Original images are never
+modified. The canvas receives a cached proxy (up to 3200 px on the long edge),
+while box coordinates are stored in the original image's pixel space.
+
+On `/translate`, drag over the page to draw a text region, or choose **Add** to
+create a centered region. Drag a region to move it and use its handles to resize.
+Hover a region to see its type, speaker, **Original text**, and **Translated
+text** beside it. Select a region to edit those fields; use the list controls to
+change reading order or delete it. Work context holds a summary for the entire
+work, while page context holds a separate summary for the current page. Both
+autosave, with the work summary stored in `translate/_work-context.json` and page
+annotations in `translate/<page>.json`. `Q` / `E` navigate pages, and `Delete`
+removes the selected region. Space-drag or middle-mouse drag pans; the wheel zooms.
+Region type is limited to **Inside Bubble** and **Outside Bubble**. Use the
+free-form Speaker field for a character or a role such as Narrator, SFX, or Sign.
+Older sidecars using speech/thought/narration/SFX/sign/other types are migrated
+when loaded.
+
+The **AI assistance** panel can test the configured provider, detect regions and
+summarize the current page or every page, translate the current page or every
+page, and re-read the selected region with vision OCR. Choose a model profile
+from the selector at the top of the panel. Detection sends the cached
+high-resolution proxy (up to 3200 px); translation sends text only. Responses use
+the Responses API structured-output format.
+
+Detection boxes are instructed to tightly enclose the text glyphs, not the
+balloon. Distinct text areas remain separate boxes even when neighboring balloon
+shapes touch. The selected-region OCR action preserves visible line breaks.
+
+Re-detection replaces prior unedited AI regions but preserves human-created or
+human-edited regions and a manually edited page summary. Editing a region's
+original text, type, speaker, direction, or box marks it as human-edited.
+Translation fills empty/unlocked translations; changing a translation locks it
+against later AI runs. Use the lock control to opt an existing translation back
+into translation. Re-reading original text updates source fields but preserves
+the translation.
+
+For **Translate this page**, set the previous-page context count (0–50). Those
+pages contribute their summaries and original/translated region text, whether
+translated or not; only the selected page is modified. **Translate all** applies
+that same context rule to each page in order. The work summary is included in
+vision and translation prompts; each page has its own optional summary too.
+
+Batch jobs report progress and page-level errors, can be cancelled between model
+calls, and allow retrying failed pages. Per-page and work-wide input/output token
+totals are saved with annotations; dollar cost is not estimated. The filmstrip
+marks source-image and prompt-version changes so stale AI output can be reviewed
+and regenerated. Raw provider responses are kept in `<workspace>/.cache/llm/`.
+Annotations remain editable JSON sidecars; Step 5 image bundling remains
+undecided.
 
 ## Step 2: Align & Crop
 
@@ -139,7 +209,15 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/align/generate` | `{scope, pageIds, sizePolicy, sizeMode, customSize}` |
 | GET | `/api/output/status?pageIds=` | how many targets already exist |
 | POST | `/api/align/export` | `{pageIds, overwrite}` |
-| GET | `/api/jobs/{id}` | job progress |
+| GET | `/api/translate/pages` | Step 4 page list and annotation status (requires `raw/`) |
+| GET / PUT | `/api/translate/pages/{id}` | load or atomically save one page's annotations |
+| GET | `/api/translate/pages/{id}/image?size=thumb\|mid\|hi` | cached `raw/` preview |
+| GET | `/api/llm/status` | configured state and model name (never the key) |
+| POST | `/api/llm/test` | verify the Responses API connection |
+| POST | `/api/translate/detect` | queue vision detection and page summaries |
+| POST | `/api/translate/run` | queue text-only translation with previous-page context |
+| POST | `/api/translate/pages/{id}/ocr` | re-read one text region |
+| GET / DELETE | `/api/jobs/{id}` | poll or cancel a job |
 
 ## Tests
 
@@ -149,8 +227,10 @@ cd backend
 ```
 
 Covers rotation-sign conventions (the detector must return the *correction*, not
-the tilt), crop clamping, and the generate/export pipeline including the
-overwrite guard.
+the tilt), crop clamping, generate/export and overwrite behavior, plus Step 4
+source discovery, sidecar round-trips, preview caching, annotation validation,
+model-output validation, merge/edit preservation, prompt staleness, retries,
+cancellation, token accounting and secret redaction.
 
 ## Known limitations
 
@@ -160,4 +240,9 @@ overwrite guard.
 - No perspective (corner) correction yet — the transform model is angle + crop +
   stretch. A 4-point warp can be added without breaking saved state.
 - Undo/redo is not implemented; `Reset` restores the current page to the raw scan.
-- Only step 2 exists; the rail shows steps 3–5 as placeholders.
+- Responses API compatibility depends on the configured service supporting the
+  Responses API structured-output format and image input. No live provider calls
+  are part of the automated test suite.
+- Cancellation is cooperative between model calls; an in-flight HTTP request is
+  allowed to finish. Pricing is not estimated from token counts.
+- Step 5 is not implemented.

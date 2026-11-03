@@ -3,10 +3,12 @@ import { Link } from './components/Link'
 import { useRoute } from './lib/router'
 import { AlignPage } from './pages/AlignPage'
 import { HomePage } from './pages/HomePage'
+import { TranslatePage } from './pages/TranslatePage'
 
 const TITLES: Record<string, string> = {
   '/': 'Manga Translation',
   '/align': 'Manga Translation · Align & Crop',
+  '/translate': 'Manga Translation · Translate',
 }
 
 export default function App() {
@@ -18,6 +20,7 @@ export default function App() {
 
   if (path === '/') return <HomePage />
   if (path === '/align') return <AlignPage />
+  if (path === '/translate') return <TranslatePage />
   return <NotFound path={path} />
 }
 

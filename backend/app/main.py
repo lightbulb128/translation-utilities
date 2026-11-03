@@ -10,14 +10,25 @@ from fastapi.staticfiles import StaticFiles
 
 from . import align
 from .jobs import Jobs
+from .llm import ResponsesProvider, available_models
 from .models import (
+    BubbleOCRRequest,
     ExportRequest,
     GenerateRequest,
+    LLMStatus,
+    LLMTestRequest,
     OpenRequest,
     PageTransform,
     Settings,
+    TranslateDetectRequest,
+    TranslatePageDoc,
+    TranslateRequest,
+    TranslateWorkContext,
+    UpdateTranslateWorkContext,
     UpdatePagesRequest,
 )
+from . import translate as translate_ops
+from .translate_store import EmptyRawDirectoryError, TranslateStore
 from .workspace import Workspace
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -175,9 +186,156 @@ def output_status(pageIds: str = "") -> dict:
     }
 
 
+def translate_store() -> TranslateStore:
+    ws = workspace()
+    try:
+        return TranslateStore(ws.root)
+    except EmptyRawDirectoryError as exc:
+        raise HTTPException(status_code=409, detail="") from exc
+
+
+@app.get("/api/translate/pages")
+def translate_pages() -> dict:
+    return translate_store().info().model_dump()
+
+
+@app.get("/api/translate/pages/{page_id}")
+def translate_page(page_id: str) -> dict:
+    return translate_store().load_document(page_id).model_dump()
+
+
+@app.put("/api/translate/pages/{page_id}")
+def save_translate_page(page_id: str, document: TranslatePageDoc) -> dict:
+    store = translate_store()
+    try:
+        store.save_document(page_id, document)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.put("/api/translate/context")
+def save_translate_work_context(context: UpdateTranslateWorkContext) -> dict:
+    try:
+        translate_store().set_work_summary(context.summary)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@app.get("/api/llm/status", response_model=LLMStatus)
+def llm_status() -> dict:
+    try:
+        models = available_models()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {
+        "configured": bool(models),
+        "models": [model.__dict__ for model in models],
+        "defaultModelId": models[0].id if models else None,
+    }
+
+
+@app.post("/api/llm/test")
+def llm_test(request: LLMTestRequest) -> dict:
+    try:
+        return translate_ops.test_connection(_llm_provider(request.modelId))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+def _llm_provider(model_id: str) -> ResponsesProvider:
+    try:
+        return ResponsesProvider(model_id=model_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/translate/detect")
+def translate_detect(request: TranslateDetectRequest) -> dict:
+    store = translate_store()
+    try:
+        for page_id in request.pageIds:
+            store.page(page_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    provider = _llm_provider(request.modelId)
+    job = _jobs.submit(
+        "translate-detect",
+        lambda current: translate_ops.detect_pages(store, request.pageIds, current, provider),
+    )
+    return job.snapshot()
+
+
+@app.post("/api/translate/run")
+def translate_run(request: TranslateRequest) -> dict:
+    store = translate_store()
+    try:
+        for page_id in request.pageIds:
+            store.page(page_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    provider = _llm_provider(request.modelId)
+    job = _jobs.submit(
+        "translate",
+        lambda current: translate_ops.translate_pages(
+            store,
+            request.pageIds,
+            request.contextPages,
+            current,
+            provider,
+        ),
+    )
+    return job.snapshot()
+
+
+@app.post("/api/translate/pages/{page_id}/ocr")
+def translate_ocr(page_id: str, request: BubbleOCRRequest) -> dict:
+    store = translate_store()
+    try:
+        store.page(page_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    provider = _llm_provider(request.modelId)
+    job = _jobs.submit(
+        "translate-ocr",
+        lambda current: _run_ocr(store, page_id, request.bubbleId, current, provider),
+    )
+    return job.snapshot()
+
+
+def _run_ocr(store, page_id: str, bubble_id: str, job, provider: ResponsesProvider) -> dict:
+    job.progress(0, 1, page_id)
+    result = translate_ops.ocr_bubble(store, page_id, bubble_id, job.id, provider)
+    job.progress(1, 1, page_id)
+    job.message = "text region re-read"
+    return {**result, "pages": [page_id]}
+
+
+@app.get("/api/translate/pages/{page_id}/image")
+def translate_page_image(
+    page_id: str,
+    size: str = Query("mid", pattern="^(thumb|mid|hi)$"),
+) -> FileResponse:
+    store = translate_store()
+    try:
+        path = store.ensure_preview(page_id, size)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000"})
+
+
 @app.get("/api/jobs/{job_id}")
 def job_status(job_id: str) -> dict:
     job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown job")
+    return job.snapshot()
+
+
+@app.delete("/api/jobs/{job_id}")
+def cancel_job(job_id: str) -> dict:
+    job = _jobs.cancel(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="unknown job")
     return job.snapshot()

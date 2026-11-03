@@ -8,7 +8,7 @@ type Entry = {
   title: string
   description: string
   icon: ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
-  ready: boolean
+  status: 'ready' | 'soon' | 'out-of-scope'
 }
 
 const ENTRIES: Entry[] = [
@@ -18,23 +18,23 @@ const ENTRIES: Entry[] = [
     title: 'Align & Crop',
     description: 'Rotate, crop and stretch raw scans into clean page images.',
     icon: Crop,
-    ready: true,
+    status: 'ready',
   },
   {
     path: '/clean',
     step: 'Step 3',
     title: 'Clean',
-    description: 'Remove noise and adjust levels for screen reading.',
+    description: 'Out of scope: levels and noise removal are better done with a Photoshop batch.',
     icon: Sparkles,
-    ready: false,
+    status: 'out-of-scope',
   },
   {
     path: '/translate',
     step: 'Step 4',
     title: 'Translate',
-    description: 'Detect text, run OCR and translate the dialogue.',
+    description: 'Mark text regions, annotate Japanese dialogue and enter translations.',
     icon: Languages,
-    ready: false,
+    status: 'ready',
   },
   {
     path: '/embed',
@@ -42,7 +42,7 @@ const ENTRIES: Entry[] = [
     title: 'Embed',
     description: 'Wipe the source text and typeset the translation.',
     icon: Layers,
-    ready: false,
+    status: 'soon',
   },
 ]
 
@@ -78,12 +78,15 @@ export function HomePage() {
 
 function EntryCard({ entry }: { entry: Entry }) {
   const Icon = entry.icon
+  const isReady = entry.status === 'ready'
+  const outOfScope = entry.status === 'out-of-scope'
+  const badge = outOfScope ? 'out of scope' : 'soon'
   const body = (
     <>
       <div className="flex items-start justify-between">
         <span
           className={`grid h-9 w-9 place-items-center rounded-lg ${
-            entry.ready ? 'bg-accent-500/15 text-accent-400' : 'bg-ink-800 text-ink-600'
+            isReady ? 'bg-accent-500/15 text-accent-400' : 'bg-ink-800 text-ink-600'
           }`}
         >
           <Icon size={17} strokeWidth={1.8} />
@@ -91,17 +94,21 @@ function EntryCard({ entry }: { entry: Entry }) {
         <span className="text-[10px] uppercase tracking-wide text-ink-600">{entry.step}</span>
       </div>
       <div className="mt-3 flex items-center gap-1.5">
-        <span className={`text-[13px] font-semibold ${entry.ready ? 'text-white' : 'text-ink-400'}`}>
+        <span className={`text-[13px] font-semibold ${isReady ? 'text-white' : 'text-ink-400'}`}>
           {entry.title}
         </span>
-        {entry.ready ? (
+        {isReady ? (
           <ArrowRight
             size={13}
             className="text-ink-600 transition group-hover:translate-x-0.5 group-hover:text-accent-400"
           />
         ) : (
-          <span className="rounded bg-ink-800 px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-ink-600">
-            soon
+          <span
+            className={`rounded px-1.5 py-0.5 text-[9px] uppercase tracking-wide ${
+              outOfScope ? 'border border-ink-700 text-ink-500' : 'bg-ink-800 text-ink-600'
+            }`}
+          >
+            {badge}
           </span>
         )}
       </div>
@@ -111,7 +118,7 @@ function EntryCard({ entry }: { entry: Entry }) {
 
   const base =
     'group block rounded-xl border p-4 transition'
-  if (!entry.ready) {
+  if (!isReady) {
     return (
       <div className={`${base} cursor-default border-ink-850 bg-ink-900/40 opacity-70`} aria-disabled="true">
         {body}
