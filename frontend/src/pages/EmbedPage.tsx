@@ -496,14 +496,14 @@ export function EmbedPage() {
               onTextMetrics={handleTextMetrics}
             />
             {(error || pageError) && (
-              <div className="absolute left-3 right-3 top-3 rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-200">
+              <div className="absolute left-3 right-3 top-3 rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-200 light:text-red-700">
                 <button
                   type="button"
                   onClick={() => {
                     setError(null)
                     setPageError(null)
                   }}
-                  className="float-right text-red-300 hover:text-white"
+                  className="float-right text-red-300 light:text-red-700 hover:text-ink-0"
                 >
                   ×
                 </button>

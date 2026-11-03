@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, Eraser, FolderOpen, MousePointer2, Scan, Sparkles } from 'lucide-react'
 import type { EmbedPageInfo, EmbedWorkspaceInfo, Job } from '../api'
 import type { EmbedTool } from './EmbedCanvas'
+import { ThemeToggle } from './ThemeToggle'
 
 type Props = {
   info: EmbedWorkspaceInfo
@@ -60,7 +61,7 @@ export function EmbedTopBar({
             <span className="text-[13px] font-black">M</span>
           </div>
           <div className="leading-tight">
-            <div className="text-[13px] font-semibold text-white">Manga Translation</div>
+            <div className="text-[13px] font-semibold text-ink-0">Manga Translation</div>
             <div className="max-w-[190px] truncate text-[10px] uppercase tracking-wide text-ink-400">
               Step 5 · Embed · {page.name}
             </div>
@@ -73,7 +74,7 @@ export function EmbedTopBar({
           type="button"
           onClick={onOpenFolder}
           title={info.root}
-          className="flex min-w-0 items-center gap-2 rounded-md border border-ink-700 bg-ink-850 px-2 py-1 text-[11px] text-ink-300 transition hover:border-ink-500 hover:text-white"
+          className="flex min-w-0 items-center gap-2 rounded-md border border-ink-700 bg-ink-850 px-2 py-1 text-[11px] text-ink-300 transition hover:border-ink-500 hover:text-ink-0"
         >
           <FolderOpen size={13} className="shrink-0" />
           <span className="truncate font-mono">{shortPath(info.root)}</span>
@@ -92,7 +93,7 @@ export function EmbedTopBar({
                 onClick={() => onTool(entry.id)}
                 title={entry.label}
                 className={`grid h-7 w-7 place-items-center rounded transition ${
-                  tool === entry.id ? 'bg-accent-500/20 text-accent-300' : 'text-ink-400 hover:bg-ink-800 hover:text-white'
+                  tool === entry.id ? 'bg-accent-500/20 text-accent-300' : 'text-ink-400 hover:bg-ink-800 hover:text-ink-0'
                 }`}
               >
                 <Icon size={15} />
@@ -122,8 +123,8 @@ export function EmbedTopBar({
           onClick={onToggleTint}
           className={`rounded-md border px-2 py-1 text-[10px] uppercase tracking-wide transition ${
             tint
-              ? 'border-rose-500/50 bg-rose-500/10 text-rose-300'
-              : 'border-ink-700 text-ink-400 hover:border-ink-500 hover:text-white'
+              ? 'border-rose-500/50 bg-rose-500/10 text-rose-300 light:text-rose-700'
+              : 'border-ink-700 text-ink-400 hover:border-ink-500 hover:text-ink-0'
           }`}
           title="Tint the selected patch warm and the layers below cool"
         >
@@ -153,14 +154,14 @@ export function EmbedTopBar({
             <button
               type="button"
               onClick={onRemoveRegions}
-              className="flex items-center gap-1 rounded-md bg-accent-500 px-2 py-1 text-[11px] font-semibold text-ink-950 hover:bg-accent-400"
+              className="flex items-center gap-1 rounded-md bg-accent-500 px-2 py-1 text-[11px] font-semibold text-on-accent hover:bg-accent-400"
             >
               <Sparkles size={12} /> Remove text
             </button>
             <button
               type="button"
               onClick={onClearRegions}
-              className="rounded-md border border-ink-700 px-2 py-1 text-[11px] text-ink-300 hover:border-ink-500 hover:text-white"
+              className="rounded-md border border-ink-700 px-2 py-1 text-[11px] text-ink-300 hover:border-ink-500 hover:text-ink-0"
             >
               Clear
             </button>
@@ -170,12 +171,14 @@ export function EmbedTopBar({
         )}
 
         <div className="ml-auto flex items-center gap-1">
+          <ThemeToggle />
+          <div className="mx-1 h-5 w-px bg-ink-800" />
           <button
             type="button"
             onClick={onPrev}
             disabled={index <= 0}
             aria-label="Previous page"
-            className="grid h-7 w-7 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-white disabled:opacity-30"
+            className="grid h-7 w-7 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-ink-0 disabled:opacity-30"
           >
             <ChevronLeft size={16} />
           </button>
@@ -187,7 +190,7 @@ export function EmbedTopBar({
             onClick={onNext}
             disabled={index >= info.pages.length - 1}
             aria-label="Next page"
-            className="grid h-7 w-7 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-white disabled:opacity-30"
+            className="grid h-7 w-7 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-ink-0 disabled:opacity-30"
           >
             <ChevronRight size={16} />
           </button>

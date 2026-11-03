@@ -9,7 +9,7 @@ type Props = {
 }
 
 const fieldClass =
-  'w-full rounded-md border border-ink-700 bg-ink-850 px-2.5 py-2 text-[11px] text-white outline-none placeholder:text-ink-600 focus:border-accent-500'
+  'w-full rounded-md border border-ink-700 bg-ink-850 px-2.5 py-2 text-[11px] text-ink-0 outline-none placeholder:text-ink-600 focus:border-accent-500'
 
 export function BubbleEditor({ bubble, busy = false, onChange, onReOCR }: Props) {
   if (!bubble) {
@@ -35,7 +35,7 @@ export function BubbleEditor({ bubble, busy = false, onChange, onReOCR }: Props)
           type="button"
           onClick={onReOCR}
           disabled={busy}
-          className="flex w-full items-center justify-center gap-1.5 rounded border border-ink-700 px-2 py-1.5 text-[10px] text-ink-300 hover:border-accent-500 hover:text-white disabled:opacity-40"
+          className="flex w-full items-center justify-center gap-1.5 rounded border border-ink-700 px-2 py-1.5 text-[10px] text-ink-300 hover:border-accent-500 hover:text-ink-0 disabled:opacity-40"
         >
           {busy ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
           Re-read original text

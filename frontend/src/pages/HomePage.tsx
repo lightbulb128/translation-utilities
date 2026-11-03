@@ -1,6 +1,7 @@
 import { ArrowRight, Crop, Languages, Layers, Sparkles } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { Link } from '../components/Link'
+import { ThemeToggle } from '../components/ThemeToggle'
 
 type Entry = {
   path: string
@@ -55,10 +56,13 @@ export function HomePage() {
             M
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-white">Manga Translation Utilities</h1>
+            <h1 className="text-lg font-semibold text-ink-0">Manga Translation Utilities</h1>
             <p className="text-[12px] text-ink-400">
               Local workspace tooling for scanned manga. Pick a page to start.
             </p>
+          </div>
+          <div className="ml-auto">
+            <ThemeToggle />
           </div>
         </header>
 
@@ -94,7 +98,7 @@ function EntryCard({ entry }: { entry: Entry }) {
         <span className="text-[10px] uppercase tracking-wide text-ink-600">{entry.step}</span>
       </div>
       <div className="mt-3 flex items-center gap-1.5">
-        <span className={`text-[13px] font-semibold ${isReady ? 'text-white' : 'text-ink-400'}`}>
+        <span className={`text-[13px] font-semibold ${isReady ? 'text-ink-0' : 'text-ink-400'}`}>
           {entry.title}
         </span>
         {isReady ? (

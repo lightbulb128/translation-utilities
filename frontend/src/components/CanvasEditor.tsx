@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Transformer } from 'react-konva'
 import { api, type Crop, type PageInfo, type PageTransform } from '../api'
 import { clampCrop, recenterCrop, rotatedSize, roundAngle } from '../lib/geometry'
+import { useCanvasPalette } from '../lib/theme'
 
 type Props = {
   page: PageInfo
@@ -34,6 +35,7 @@ function lineCorrection(a: Point, b: Point) {
 }
 
 export function CanvasEditor({ page, onChange }: Props) {
+  const palette = useCanvasPalette()
   const containerRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage>(null)
   const rectRef = useRef<Konva.Rect>(null)
@@ -285,7 +287,11 @@ export function CanvasEditor({ page, onChange }: Props) {
   const pixelated = !!image && (page.width * view.scale) / image.naturalWidth > 1
 
   return (
-    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-ink-950">
+    <div
+      ref={containerRef}
+      className="relative h-full w-full overflow-hidden"
+      style={{ backgroundColor: palette.bg }}
+    >
       <Stage
         ref={stageRef}
         width={box.w}
@@ -310,7 +316,7 @@ export function CanvasEditor({ page, onChange }: Props) {
             y={0}
             width={frame.w}
             height={frame.h}
-            stroke="#222936"
+            stroke={palette.frame}
             {...hairline}
           />
           {image ? (
@@ -326,7 +332,7 @@ export function CanvasEditor({ page, onChange }: Props) {
             />
           ) : null}
           {masks.map((mask, index) => (
-            <Rect key={index} {...mask} fill="#05070b" opacity={0.66} />
+            <Rect key={index} {...mask} fill={palette.mask} opacity={0.66} />
           ))}
         </Layer>
 
@@ -337,9 +343,9 @@ export function CanvasEditor({ page, onChange }: Props) {
             y={crop.y}
             width={crop.w}
             height={crop.h}
-            stroke="#56b8ff"
+            stroke={palette.accent}
             {...hairline}
-            fill="rgba(86,184,255,0.04)"
+            fill={palette.accentFaint}
             listening={false}
             onTransformEnd={onTransformEnd}
           />
@@ -347,7 +353,7 @@ export function CanvasEditor({ page, onChange }: Props) {
             <Line
               key={`v${ratio}`}
               points={[crop.x + crop.w * ratio, crop.y, crop.x + crop.w * ratio, crop.y + crop.h]}
-              stroke="#56b8ff"
+              stroke={palette.accent}
               {...hairline}
               opacity={0.24}
               listening={false}
@@ -357,7 +363,7 @@ export function CanvasEditor({ page, onChange }: Props) {
             <Line
               key={`h${ratio}`}
               points={[crop.x, crop.y + crop.h * ratio, crop.x + crop.w, crop.y + crop.h * ratio]}
-              stroke="#56b8ff"
+              stroke={palette.accent}
               {...hairline}
               opacity={0.24}
               listening={false}
@@ -368,11 +374,11 @@ export function CanvasEditor({ page, onChange }: Props) {
             rotateEnabled={false}
             keepRatio={false}
             flipEnabled={false}
-            borderStroke="#56b8ff"
+            borderStroke={palette.accent}
             borderStrokeWidth={1}
-            anchorStroke="#56b8ff"
+            anchorStroke={palette.accent}
             anchorStrokeWidth={1}
-            anchorFill="#0e1116"
+            anchorFill={palette.anchor}
             anchorSize={9}
             anchorCornerRadius={2}
             boundBoxFunc={(oldBox, newBox) =>
@@ -386,10 +392,10 @@ export function CanvasEditor({ page, onChange }: Props) {
             <Group>
               <Line
                 points={[line.a.x, line.a.y, line.b.x, line.b.y]}
-                stroke="#ffb020"
+                stroke={palette.warn}
                 strokeWidth={1.5}
                 strokeScaleEnabled={false}
-                shadowColor="#000"
+                shadowColor={palette.halo}
                 shadowBlur={2}
                 opacity={0.95}
               />
@@ -397,16 +403,16 @@ export function CanvasEditor({ page, onChange }: Props) {
                 x={line.a.x}
                 y={line.a.y}
                 radius={3 / view.scale}
-                fill="#ffb020"
-                stroke="#0e1116"
+                fill={palette.warn}
+                stroke={palette.anchor}
                 strokeWidth={1 / view.scale}
               />
               <Circle
                 x={line.b.x}
                 y={line.b.y}
                 radius={3 / view.scale}
-                fill="#ffb020"
-                stroke="#0e1116"
+                fill={palette.warn}
+                stroke={palette.anchor}
                 strokeWidth={1 / view.scale}
               />
             </Group>
@@ -425,7 +431,7 @@ export function CanvasEditor({ page, onChange }: Props) {
 
       {line && lineInfo ? (
         <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-ink-700 bg-ink-900/95 px-2 py-1.5 text-[11px] shadow-lg backdrop-blur">
-          <span className="font-mono text-amber-300">
+          <span className="font-mono text-amber-300 light:text-amber-700">
             {lineInfo.delta >= 0 ? '+' : '−'}
             {Math.abs(lineInfo.delta).toFixed(2)}°
           </span>
@@ -433,14 +439,14 @@ export function CanvasEditor({ page, onChange }: Props) {
           <button
             type="button"
             onClick={alignToLine}
-            className="rounded bg-accent-500 px-2 py-1 font-semibold text-ink-950 transition hover:bg-accent-400"
+            className="rounded bg-accent-500 px-2 py-1 font-semibold text-on-accent transition hover:bg-accent-400"
           >
             Align
           </button>
           <button
             type="button"
             onClick={() => setLine(null)}
-            className="rounded border border-ink-700 px-2 py-1 text-ink-300 transition hover:border-ink-500 hover:text-white"
+            className="rounded border border-ink-700 px-2 py-1 text-ink-300 transition hover:border-ink-500 hover:text-ink-0"
           >
             Clear
           </button>
@@ -456,7 +462,7 @@ export function CanvasEditor({ page, onChange }: Props) {
         <button
           type="button"
           onClick={fit}
-          className="rounded px-2 py-1 text-[11px] font-medium text-ink-300 hover:bg-ink-800 hover:text-white"
+          className="rounded px-2 py-1 text-[11px] font-medium text-ink-300 hover:bg-ink-800 hover:text-ink-0"
         >
           Fit
         </button>
@@ -471,7 +477,7 @@ function ZoomButton({ label, onClick }: { label: string; onClick: () => void }) 
     <button
       type="button"
       onClick={onClick}
-      className="h-7 w-7 rounded text-sm font-medium text-ink-300 hover:bg-ink-800 hover:text-white"
+      className="h-7 w-7 rounded text-sm font-medium text-ink-300 hover:bg-ink-800 hover:text-ink-0"
     >
       {label}
     </button>

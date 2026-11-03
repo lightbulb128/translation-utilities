@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, FolderOpen } from 'lucide-react'
 import type { TranslatePageInfo, TranslateWorkspaceInfo } from '../api'
+import { ThemeToggle } from './ThemeToggle'
 
 type Props = {
   info: TranslateWorkspaceInfo
@@ -30,7 +31,7 @@ export function TranslateTopBar({
             <span className="text-[13px] font-black">M</span>
           </div>
           <div className="leading-tight">
-            <div className="text-[13px] font-semibold text-white">Manga Translation</div>
+            <div className="text-[13px] font-semibold text-ink-0">Manga Translation</div>
             <div className="max-w-[180px] truncate text-[10px] uppercase tracking-wide text-ink-400">
               Step 4 · Translate · {page.name}
             </div>
@@ -43,7 +44,7 @@ export function TranslateTopBar({
           type="button"
           onClick={onOpenFolder}
           title={info.root}
-          className="flex min-w-0 items-center gap-2 rounded-md border border-ink-700 bg-ink-850 px-2 py-1 text-[11px] text-ink-300 transition hover:border-ink-500 hover:text-white"
+          className="flex min-w-0 items-center gap-2 rounded-md border border-ink-700 bg-ink-850 px-2 py-1 text-[11px] text-ink-300 transition hover:border-ink-500 hover:text-ink-0"
         >
           <FolderOpen size={13} className="shrink-0" />
           <span className="truncate font-mono">{shortPath(info.root)}</span>
@@ -51,12 +52,14 @@ export function TranslateTopBar({
         </button>
 
         <div className="ml-auto flex items-center gap-1">
+          <ThemeToggle />
+          <div className="mx-1 h-5 w-px bg-ink-800" />
           <button
             type="button"
             onClick={onPrev}
             disabled={index <= 0}
             aria-label="Previous page"
-            className="grid h-7 w-7 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-white disabled:opacity-30"
+            className="grid h-7 w-7 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-ink-0 disabled:opacity-30"
           >
             <ChevronLeft size={16} />
           </button>
@@ -68,7 +71,7 @@ export function TranslateTopBar({
             onClick={onNext}
             disabled={index >= info.pages.length - 1}
             aria-label="Next page"
-            className="grid h-7 w-7 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-white disabled:opacity-30"
+            className="grid h-7 w-7 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-ink-0 disabled:opacity-30"
           >
             <ChevronRight size={16} />
           </button>

@@ -24,7 +24,7 @@ export function BubbleList({ bubbles, selectedId, onSelect, onMove, onAdd, onDel
           <button
             type="button"
             onClick={onAdd}
-            className="flex items-center gap-1 rounded border border-ink-700 px-2 py-1 text-[10px] text-ink-300 hover:border-accent-500 hover:text-white"
+            className="flex items-center gap-1 rounded border border-ink-700 px-2 py-1 text-[10px] text-ink-300 hover:border-accent-500 hover:text-ink-0"
           >
             <Plus size={12} /> Add
           </button>
@@ -33,7 +33,7 @@ export function BubbleList({ bubbles, selectedId, onSelect, onMove, onAdd, onDel
             onClick={onDelete}
             disabled={selectedIndex < 0}
             aria-label="Delete selected region"
-            className="grid h-6 w-6 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-red-300 disabled:opacity-30"
+            className="grid h-6 w-6 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-red-300 light:hover:text-red-700 disabled:opacity-30"
           >
             <Trash2 size={12} />
           </button>
@@ -61,7 +61,7 @@ export function BubbleList({ bubbles, selectedId, onSelect, onMove, onAdd, onDel
                   onClick={() => onMove(bubble.id, -1)}
                   disabled={index === 0}
                   aria-label={`Move region ${index + 1} earlier`}
-                  className="grid h-5 w-5 shrink-0 place-items-center rounded text-ink-500 hover:bg-ink-700 hover:text-white disabled:opacity-20"
+                  className="grid h-5 w-5 shrink-0 place-items-center rounded text-ink-500 hover:bg-ink-700 hover:text-ink-0 disabled:opacity-20"
                 >
                   <ArrowUp size={11} />
                 </button>
@@ -70,7 +70,7 @@ export function BubbleList({ bubbles, selectedId, onSelect, onMove, onAdd, onDel
                   onClick={() => onMove(bubble.id, 1)}
                   disabled={index === ordered.length - 1}
                   aria-label={`Move region ${index + 1} later`}
-                  className="grid h-5 w-5 shrink-0 place-items-center rounded text-ink-500 hover:bg-ink-700 hover:text-white disabled:opacity-20"
+                  className="grid h-5 w-5 shrink-0 place-items-center rounded text-ink-500 hover:bg-ink-700 hover:text-ink-0 disabled:opacity-20"
                 >
                   <ArrowDown size={11} />
                 </button>

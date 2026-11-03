@@ -2,6 +2,7 @@ import type Konva from 'konva'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Group, Image as KonvaImage, Layer, Rect, Stage, Text, Transformer } from 'react-konva'
 import { api, type TranslateBubble, type TranslatePageInfo } from '../api'
+import { useCanvasPalette } from '../lib/theme'
 
 type Props = {
   page: TranslatePageInfo
@@ -17,12 +18,9 @@ type Point = { x: number; y: number }
 const MIN_BOX_SIZE = 12
 const MIN_SCALE = 0.02
 const MAX_SCALE = 4
-const KIND_COLORS: Record<TranslateBubble['kind'], string> = {
-  inside_bubble: '#56b8ff',
-  outside_bubble: '#fbbf24',
-}
 
 export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onChange }: Props) {
+  const palette = useCanvasPalette()
   const containerRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage>(null)
   const selectedRectRef = useRef<Konva.Rect>(null)
@@ -272,7 +270,11 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
   const cursor = panning ? 'grabbing' : spaceDown ? 'grab' : 'crosshair'
 
   return (
-    <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-ink-950">
+    <div
+      ref={containerRef}
+      className="relative h-full w-full overflow-hidden"
+      style={{ backgroundColor: palette.bg }}
+    >
       <Stage
         ref={stageRef}
         width={size.w}
@@ -297,7 +299,11 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
         <Layer>
           {orderedBubbles.map((bubble) => {
             const selected = bubble.id === selectedId
-            const color = selected ? '#56b8ff' : KIND_COLORS[bubble.kind]
+            const color = selected
+              ? palette.accent
+              : bubble.kind === 'inside_bubble'
+                ? palette.accent
+                : palette.warn
             return (
               <Group key={bubble.id}>
                 <Rect
@@ -309,7 +315,7 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
                   stroke={color}
                   strokeWidth={2}
                   strokeScaleEnabled={false}
-                  fill={selected ? 'rgba(86,184,255,0.12)' : 'rgba(14,17,22,0.12)'}
+                  fill={selected ? palette.accentSoft : 'rgba(14,17,22,0.12)'}
                   draggable={!spaceDown}
                   onClick={(event) => {
                     event.cancelBubble = true
@@ -334,7 +340,7 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
                   fontSize={24 / view.scale}
                   fontStyle="bold"
                   fill={color}
-                  shadowColor="#0a0c10"
+                  shadowColor={palette.halo}
                   shadowBlur={3 / view.scale}
                   listening={false}
                 />
@@ -344,11 +350,11 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
           {drawBox ? (
             <Rect
               {...{ x: drawBox.x, y: drawBox.y, width: drawBox.w, height: drawBox.h }}
-              stroke="#56b8ff"
+              stroke={palette.accent}
               strokeWidth={2}
               strokeScaleEnabled={false}
               dash={[7 / view.scale, 5 / view.scale]}
-              fill="rgba(86,184,255,0.12)"
+              fill={palette.accentSoft}
               listening={false}
             />
           ) : null}
@@ -357,11 +363,11 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
             rotateEnabled={false}
             keepRatio={false}
             flipEnabled={false}
-            borderStroke="#56b8ff"
+            borderStroke={palette.accent}
             borderStrokeWidth={1}
-            anchorStroke="#56b8ff"
+            anchorStroke={palette.accent}
             anchorStrokeWidth={1}
-            anchorFill="#0e1116"
+            anchorFill={palette.anchor}
             anchorSize={9}
             boundBoxFunc={(oldBox, nextBox) =>
               nextBox.width < MIN_BOX_SIZE || nextBox.height < MIN_BOX_SIZE ? oldBox : nextBox
@@ -399,7 +405,7 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
         >
           <div className="mb-2 flex items-center justify-between gap-3">
             <span className="text-[9px] font-semibold uppercase tracking-wide text-accent-400">Type</span>
-            <span className="text-right font-medium text-white">{bubbleKindLabel(hoveredBubble.kind)}</span>
+            <span className="text-right font-medium text-ink-0">{bubbleKindLabel(hoveredBubble.kind)}</span>
           </div>
           <div className="mb-3 flex items-center justify-between gap-3 border-b border-ink-700 pb-2">
             <span className="text-[9px] font-semibold uppercase tracking-wide text-ink-400">Speaker</span>
@@ -410,7 +416,7 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
         </div>
       ) : null}
       {imageError ? (
-        <div role="alert" className="absolute inset-0 grid place-items-center bg-ink-950/85 text-[12px] text-red-300">
+        <div role="alert" className="absolute inset-0 grid place-items-center bg-ink-950/85 text-[12px] text-red-300 light:text-red-700">
           Could not load this page image.
         </div>
       ) : null}
@@ -443,7 +449,7 @@ function HoverText({ label, value }: { label: string; value: string }) {
   return (
     <div className="mb-3 last:mb-0">
       <div className="mb-1 text-[9px] font-semibold uppercase tracking-wide text-ink-400">{label}</div>
-      <p className="whitespace-pre-wrap break-words leading-relaxed text-white">{value || '—'}</p>
+      <p className="whitespace-pre-wrap break-words leading-relaxed text-ink-0">{value || '—'}</p>
     </div>
   )
 }

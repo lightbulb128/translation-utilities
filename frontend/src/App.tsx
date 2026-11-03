@@ -32,10 +32,10 @@ function NotFound({ path }: { path: string }) {
     <div className="grid h-full place-items-center bg-ink-950 p-8">
       <div className="text-center">
         <p className="font-mono text-[12px] text-ink-600">{path}</p>
-        <h1 className="mt-2 text-sm font-semibold text-white">No page at this address</h1>
+        <h1 className="mt-2 text-sm font-semibold text-ink-0">No page at this address</h1>
         <Link
           to="/"
-          className="mt-4 inline-block rounded-md border border-ink-700 px-3 py-1.5 text-[12px] text-ink-300 transition hover:border-ink-500 hover:text-white"
+          className="mt-4 inline-block rounded-md border border-ink-700 px-3 py-1.5 text-[12px] text-ink-300 transition hover:border-ink-500 hover:text-ink-0"
         >
           Back to the index
         </Link>

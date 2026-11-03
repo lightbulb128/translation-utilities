@@ -1,17 +1,80 @@
 @import "tailwindcss";
 
 @theme {
+  --color-ink-0: #f4f7fb;
+  --color-ink-200: #d6dde8;
   --color-ink-950: #0a0c10;
   --color-ink-900: #0e1116;
   --color-ink-850: #12161d;
   --color-ink-800: #171c25;
   --color-ink-700: #222936;
   --color-ink-600: #313a4b;
+  --color-ink-500: #4a5568;
   --color-ink-400: #7d8aa2;
   --color-ink-300: #a4b0c6;
+  --color-accent-300: #7cc6ff;
   --color-accent-400: #56b8ff;
   --color-accent-500: #2f9df4;
+  --color-on-accent: #0a0c10;
   --font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
+}
+
+/* Matches any element inside <html data-theme="light">. */
+@custom-variant light (&:where([data-theme="light"] *));
+
+:root {
+  color-scheme: dark;
+
+  /* Konva canvases read these through lib/theme.ts. */
+  --canvas-bg: #0a0c10;
+  --canvas-page: #ffffff;
+  --canvas-frame: #222936;
+  --canvas-mask: #05070b;
+  --canvas-accent: #56b8ff;
+  --canvas-accent-soft: rgba(86, 184, 255, 0.12);
+  --canvas-accent-faint: rgba(86, 184, 255, 0.05);
+  --canvas-anchor: #0e1116;
+  --canvas-warn: #ffb020;
+  --canvas-danger: #ff6b6b;
+  --canvas-cursor: #ffffff;
+  --canvas-halo: #05070b;
+}
+
+/*
+ * Light theme. The ink scale inverts: ink-950 is the page background and ink-0
+ * is the strongest text, so utilities written for the dark theme keep working.
+ */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --color-ink-0: #0d1219;
+  --color-ink-200: #1c2533;
+  --color-ink-300: #333d4b;
+  --color-ink-400: #5f6a7a;
+  --color-ink-500: #7d8898;
+  --color-ink-600: #98a3b3;
+  --color-ink-700: #d5dbe5;
+  --color-ink-800: #e8ecf3;
+  --color-ink-850: #f7f8fb;
+  --color-ink-900: #ffffff;
+  --color-ink-950: #f1f3f8;
+  --color-accent-300: #0d5496;
+  --color-accent-400: #1a6fc4;
+  --color-accent-500: #1261ad;
+  --color-on-accent: #ffffff;
+
+  --canvas-bg: #dfe4ec;
+  --canvas-page: #ffffff;
+  --canvas-frame: #aeb9cb;
+  --canvas-mask: #8e9aad;
+  --canvas-accent: #1a6fc4;
+  --canvas-accent-soft: rgba(26, 111, 196, 0.12);
+  --canvas-accent-faint: rgba(26, 111, 196, 0.06);
+  --canvas-anchor: #ffffff;
+  --canvas-warn: #b26a00;
+  --canvas-danger: #c62828;
+  --canvas-cursor: #1a2230;
+  --canvas-halo: #ffffff;
 }
 
 html,

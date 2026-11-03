@@ -34,7 +34,7 @@ type Props = {
 }
 
 const fieldClass =
-  'w-full rounded-md border border-ink-700 bg-ink-850 px-2.5 py-2 text-[11px] text-white outline-none placeholder:text-ink-600 focus:border-accent-500'
+  'w-full rounded-md border border-ink-700 bg-ink-850 px-2.5 py-2 text-[11px] text-ink-0 outline-none placeholder:text-ink-600 focus:border-accent-500'
 const labelClass = 'text-[10px] uppercase tracking-wide text-ink-500'
 
 export function EmbedSidebar(props: Props) {
@@ -46,7 +46,7 @@ export function EmbedSidebar(props: Props) {
     <aside className="flex h-full w-[336px] shrink-0 flex-col border-l border-ink-800 bg-ink-900">
       <div className="border-b border-ink-800 px-4 py-3">
         <div className="flex items-baseline justify-between">
-          <h2 className="text-[12px] font-semibold text-white">Layers</h2>
+          <h2 className="text-[12px] font-semibold text-ink-0">Layers</h2>
           <span className="font-mono text-[10px] text-ink-500">
             {props.page.width}×{props.page.height}
             {props.page.dpi ? ` · ${Math.round(props.page.dpi)} dpi` : ''}
@@ -56,7 +56,7 @@ export function EmbedSidebar(props: Props) {
           <button
             type="button"
             onClick={props.onAddText}
-            className="flex flex-1 items-center justify-center gap-1 rounded-md border border-ink-700 bg-ink-850 px-2 py-1.5 text-[11px] text-ink-300 hover:border-ink-500 hover:text-white"
+            className="flex flex-1 items-center justify-center gap-1 rounded-md border border-ink-700 bg-ink-850 px-2 py-1.5 text-[11px] text-ink-300 hover:border-ink-500 hover:text-ink-0"
           >
             <Plus size={12} /> Text
           </button>
@@ -65,7 +65,7 @@ export function EmbedSidebar(props: Props) {
             onClick={props.onSync}
             disabled={props.syncing}
             title="Add a text layer for every translated bubble that has none yet"
-            className="flex flex-1 items-center justify-center gap-1 rounded-md border border-ink-700 bg-ink-850 px-2 py-1.5 text-[11px] text-ink-300 hover:border-ink-500 hover:text-white disabled:opacity-50"
+            className="flex flex-1 items-center justify-center gap-1 rounded-md border border-ink-700 bg-ink-850 px-2 py-1.5 text-[11px] text-ink-300 hover:border-ink-500 hover:text-ink-0 disabled:opacity-50"
           >
             <RefreshCw size={12} className={props.syncing ? 'animate-spin' : ''} /> Sync text
           </button>
@@ -95,8 +95,8 @@ export function EmbedSidebar(props: Props) {
                   onClick={() => props.onSelect(layer.id)}
                   className="flex min-w-0 flex-1 items-center gap-2 text-left"
                 >
-                  <Icon size={13} className={layer.kind === 'text' ? 'text-accent-400' : 'text-emerald-400'} />
-                  <span className={`truncate text-[11px] ${active ? 'text-white' : 'text-ink-300'}`}>
+                  <Icon size={13} className={layer.kind === 'text' ? 'text-accent-400' : 'text-emerald-400 light:text-emerald-600'} />
+                  <span className={`truncate text-[11px] ${active ? 'text-ink-0' : 'text-ink-300'}`}>
                     {layer.name || (layer.kind === 'text' ? layer.text.split('\n')[0] || 'Text' : 'Patch')}
                   </span>
                   <span className="ml-auto shrink-0 font-mono text-[9px] text-ink-600">
@@ -107,7 +107,7 @@ export function EmbedSidebar(props: Props) {
                   type="button"
                   title={layer.visible ? 'Hide layer' : 'Show layer'}
                   onClick={() => props.onChangeLayer(layer.id, { visible: !layer.visible })}
-                  className="text-ink-500 hover:text-white"
+                  className="text-ink-500 hover:text-ink-0"
                 >
                   {layer.visible ? <Eye size={13} /> : <EyeOff size={13} />}
                 </button>
@@ -117,7 +117,7 @@ export function EmbedSidebar(props: Props) {
                     title="Move up"
                     disabled={index === layers.length - 1}
                     onClick={() => props.onMoveLayer(layer.id, 1)}
-                    className="text-[8px] leading-none text-ink-600 hover:text-white disabled:opacity-20"
+                    className="text-[8px] leading-none text-ink-600 hover:text-ink-0 disabled:opacity-20"
                   >
                     ▲
                   </button>
@@ -126,7 +126,7 @@ export function EmbedSidebar(props: Props) {
                     title="Move down"
                     disabled={index === 0}
                     onClick={() => props.onMoveLayer(layer.id, -1)}
-                    className="text-[8px] leading-none text-ink-600 hover:text-white disabled:opacity-20"
+                    className="text-[8px] leading-none text-ink-600 hover:text-ink-0 disabled:opacity-20"
                   >
                     ▼
                   </button>
@@ -139,7 +139,7 @@ export function EmbedSidebar(props: Props) {
         {selected && (
           <div className="border-t border-ink-800 px-4 py-3">
             <div className="flex items-center justify-between">
-              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-white">
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-0">
                 <Layers size={12} className="text-ink-400" />
                 {selected.kind === 'text' ? 'Text layer' : 'Patch layer'}
               </span>
@@ -147,7 +147,7 @@ export function EmbedSidebar(props: Props) {
                 type="button"
                 onClick={props.onDelete}
                 title="Delete layer"
-                className="text-ink-500 hover:text-rose-400"
+                className="text-ink-500 hover:text-rose-400 light:hover:text-rose-600"
               >
                 <Trash2 size={13} />
               </button>
@@ -207,7 +207,7 @@ export function EmbedSidebar(props: Props) {
 
       <div className="border-t border-ink-800 px-4 py-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-[11px] font-semibold text-white">Export</h3>
+          <h3 className="text-[11px] font-semibold text-ink-0">Export</h3>
           <span className="font-mono text-[9px] text-ink-500">
             {props.exportStatus ? `${props.exportStatus.existing}/${props.exportStatus.total} on disk` : ''}
           </span>
@@ -234,7 +234,7 @@ export function EmbedSidebar(props: Props) {
           type="button"
           onClick={props.onExport}
           disabled={props.saving || props.dirty}
-          className="mt-2 w-full rounded-md bg-accent-500 px-3 py-2 text-[11px] font-semibold text-ink-950 hover:bg-accent-400 disabled:opacity-40"
+          className="mt-2 w-full rounded-md bg-accent-500 px-3 py-2 text-[11px] font-semibold text-on-accent hover:bg-accent-400 disabled:opacity-40"
         >
           {props.exportFormat === 'psd' ? 'Export PSD' : 'Export PNG'}
         </button>
@@ -322,7 +322,7 @@ function RasterFields({
       <button
         type="button"
         onClick={onUseEraser}
-        className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-300 hover:border-rose-400 hover:bg-rose-500/15"
+        className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md border border-rose-500/40 bg-rose-500/10 px-2 py-1.5 text-[11px] text-rose-300 light:text-rose-700 hover:border-rose-400 hover:bg-rose-500/15"
       >
         <Eraser size={12} /> Erase pixels
       </button>
@@ -370,7 +370,7 @@ function ServiceStatusLine({ status }: { status: EmbedServiceStatus | null }) {
   ].filter(Boolean) as string[]
   return (
     <div className="mt-2 space-y-1 text-[10px]">
-      <p className={problems.length ? 'text-amber-400' : 'text-emerald-400'}>
+      <p className={problems.length ? 'text-amber-400 light:text-amber-600' : 'text-emerald-400 light:text-emerald-600'}>
         {problems.length ? problems.join(' · ') : `ComfyUI ready · ${status.fontName}`}
       </p>
       {problems.length > 0 && status.message && <p className="text-ink-500">{status.message}</p>}

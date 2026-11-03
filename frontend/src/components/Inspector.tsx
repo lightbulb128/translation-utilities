@@ -60,7 +60,7 @@ export function Inspector({
     <aside className="flex h-full w-[300px] shrink-0 flex-col border-l border-ink-800 bg-ink-900">
       <div className="border-b border-ink-800 px-4 py-3">
         <div className="flex items-baseline justify-between">
-          <h2 className="text-sm font-semibold text-white">{page.name}</h2>
+          <h2 className="text-sm font-semibold text-ink-0">{page.name}</h2>
           <span className="text-[11px] text-ink-400">
             {index + 1} / {total}
           </span>
@@ -78,7 +78,7 @@ export function Inspector({
           <StatusChip status={status} warning={warning} />
         </div>
         {warning ? (
-          <p className="mt-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] leading-snug text-amber-300">
+          <p className="mt-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] leading-snug text-amber-300 light:text-amber-700">
             {warning}
           </p>
         ) : null}
@@ -190,7 +190,7 @@ export function Inspector({
             Keep X and Y equal
           </label>
           <div className="mt-2 rounded border border-ink-700 bg-ink-850 px-2 py-1.5 text-[11px] text-ink-300">
-            Output <span className="font-mono text-white">{outputW} × {outputH}</span>
+            Output <span className="font-mono text-ink-0">{outputW} × {outputH}</span>
             <span className="text-ink-400"> px</span>
           </div>
         </Section>
@@ -240,7 +240,7 @@ export function Inspector({
               <button
                 type="button"
                 onClick={() => onGenSizeChange({ w: crop.w, h: crop.h })}
-                className="mt-2 w-full rounded border border-ink-700 px-2 py-1 text-[11px] text-ink-300 transition hover:border-ink-500 hover:text-white"
+                className="mt-2 w-full rounded border border-ink-700 px-2 py-1 text-[11px] text-ink-300 transition hover:border-ink-500 hover:text-ink-0"
               >
                 Use current page size
               </button>
@@ -254,7 +254,7 @@ export function Inspector({
             type="button"
             disabled={busy || customSizeInvalid}
             onClick={onDetectPage}
-            className="mt-3 w-full rounded-md bg-accent-500 px-3 py-2 text-xs font-semibold text-ink-950 transition hover:bg-accent-400 disabled:opacity-40"
+            className="mt-3 w-full rounded-md bg-accent-500 px-3 py-2 text-xs font-semibold text-on-accent transition hover:bg-accent-400 disabled:opacity-40"
           >
             Generate this page
           </button>
@@ -287,7 +287,7 @@ export function Inspector({
               type="button"
               disabled={busy}
               onClick={() => onDetectAll(policy)}
-              className="mt-2 w-full rounded-md border border-ink-600 bg-ink-800 px-3 py-2 text-xs font-semibold text-ink-300 transition hover:border-ink-400 hover:text-white disabled:opacity-40"
+              className="mt-2 w-full rounded-md border border-ink-600 bg-ink-800 px-3 py-2 text-xs font-semibold text-ink-300 transition hover:border-ink-400 hover:text-ink-0 disabled:opacity-40"
             >
               Generate all pages
             </button>
@@ -300,14 +300,14 @@ export function Inspector({
               type="button"
               disabled={busy}
               onClick={onExportPage}
-              className="flex-1 rounded-md border border-ink-600 bg-ink-800 px-2 py-2 text-[11px] font-semibold text-ink-300 hover:border-ink-400 hover:text-white disabled:opacity-40"
+              className="flex-1 rounded-md border border-ink-600 bg-ink-800 px-2 py-2 text-[11px] font-semibold text-ink-300 hover:border-ink-400 hover:text-ink-0 disabled:opacity-40"
             >
               Export this page
             </button>
             <button
               type="button"
               onClick={onReset}
-              className="rounded-md border border-ink-700 px-2 py-2 text-[11px] text-ink-400 hover:text-white"
+              className="rounded-md border border-ink-700 px-2 py-2 text-[11px] text-ink-400 hover:text-ink-0"
             >
               Reset
             </button>
@@ -355,10 +355,10 @@ function Labeled({ label, children }: { label: string; children: React.ReactNode
 
 function StatusChip({ status, warning }: { status: string; warning: string | null }) {
   const tone = warning
-    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 light:text-amber-700'
     : status === 'raw'
       ? 'border-ink-600 bg-ink-800 text-ink-400'
-      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 light:text-emerald-700'
   const label = status === 'raw' ? 'not processed' : status
   return (
     <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${tone}`}>{label}</span>
@@ -370,7 +370,7 @@ function MiniButton({ children, onClick }: { children: React.ReactNode; onClick:
     <button
       type="button"
       onClick={onClick}
-      className="flex-1 rounded border border-ink-700 px-2 py-1 text-[11px] text-ink-300 transition hover:border-ink-500 hover:text-white"
+      className="flex-1 rounded border border-ink-700 px-2 py-1 text-[11px] text-ink-300 transition hover:border-ink-500 hover:text-ink-0"
     >
       {children}
     </button>
@@ -418,7 +418,7 @@ function NumberInput({ value, onChange, min, max, digits = 0, className }: Numbe
           ;(event.target as HTMLInputElement).blur()
         }
       }}
-      className={`rounded border border-ink-700 bg-ink-850 px-2 py-1 font-mono text-[12px] text-white outline-none focus:border-accent-500 ${className ?? 'w-full'}`}
+      className={`rounded border border-ink-700 bg-ink-850 px-2 py-1 font-mono text-[12px] text-ink-0 outline-none focus:border-accent-500 ${className ?? 'w-full'}`}
     />
   )
 }

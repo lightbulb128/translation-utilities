@@ -43,7 +43,7 @@ export function Filmstrip({ pages, currentId, onSelect }: Props) {
               />
             </div>
             <span
-              className={`text-[10px] font-medium ${active ? 'text-white' : 'text-ink-400 group-hover:text-ink-300'}`}
+              className={`text-[10px] font-medium ${active ? 'text-ink-0' : 'text-ink-400 group-hover:text-ink-300'}`}
             >
               {index + 1}
             </span>

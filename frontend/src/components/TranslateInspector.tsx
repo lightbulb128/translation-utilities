@@ -38,7 +38,7 @@ type Props = {
 }
 
 const fieldClass =
-  'w-full rounded-md border border-ink-700 bg-ink-850 px-2.5 py-2 text-[11px] text-white outline-none placeholder:text-ink-600 focus:border-accent-500'
+  'w-full rounded-md border border-ink-700 bg-ink-850 px-2.5 py-2 text-[11px] text-ink-0 outline-none placeholder:text-ink-600 focus:border-accent-500'
 
 export function TranslateInspector({
   page,
@@ -78,21 +78,21 @@ export function TranslateInspector({
     <aside className="flex h-full w-[330px] shrink-0 flex-col border-l border-ink-800 bg-ink-900">
       <div className="border-b border-ink-800 px-4 py-3">
         <div className="flex items-baseline justify-between gap-2">
-          <h2 className="truncate text-sm font-semibold text-white">{page.name}</h2>
+          <h2 className="truncate text-sm font-semibold text-ink-0">{page.name}</h2>
           <span className="shrink-0 text-[10px] text-ink-500">{page.dpi ? `${Math.round(page.dpi)} DPI` : page.mode}</span>
         </div>
         <p className="mt-1 font-mono text-[10px] text-ink-500">
           {page.width} × {page.height} · source: raw/
         </p>
         {page.staleSource || page.staleDetection || page.staleTranslation ? (
-          <p role="status" className="mt-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300">
+          <p role="status" className="mt-2 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300 light:text-amber-700">
             {page.staleSource ? 'Source image changed since these annotations were saved. ' : ''}
             {page.staleDetection ? 'Vision results use an older prompt. ' : ''}
             {page.staleTranslation ? 'Translation uses an older prompt.' : ''}
           </p>
         ) : null}
         {document?.lastError ? (
-          <p role="alert" className="mt-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[10px] text-red-300">
+          <p role="alert" className="mt-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[10px] text-red-300 light:text-red-700">
             Last AI error: {document.lastError}
           </p>
         ) : null}
@@ -107,7 +107,7 @@ export function TranslateInspector({
           Manual annotation is ready. Image detection and automatic translation will be added in a later phase.
         </p>
         {saveError ? (
-          <p role="alert" className="mt-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[10px] text-red-300">
+          <p role="alert" className="mt-2 rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[10px] text-red-300 light:text-red-700">
             Page operation failed: {saveError}
           </p>
         ) : null}

@@ -45,7 +45,7 @@ export function EmbedFilmstrip({ pages, currentId, onSelect }: Props) {
                 className="h-full w-full object-cover"
               />
             </div>
-            <span className={`text-[10px] font-medium ${active ? 'text-white' : 'text-ink-400 group-hover:text-ink-300'}`}>
+            <span className={`text-[10px] font-medium ${active ? 'text-ink-0' : 'text-ink-400 group-hover:text-ink-300'}`}>
               {index + 1}
             </span>
             <span className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${status}`} />

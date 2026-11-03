@@ -55,7 +55,7 @@ export function TranslateControls({
           type="button"
           onClick={onTest}
           disabled={!llm?.configured || !selectedModelId || testing || busy}
-          className="flex shrink-0 items-center gap-1 rounded border border-ink-700 px-2 py-1 text-[10px] text-ink-300 hover:border-accent-500 hover:text-white disabled:opacity-40"
+          className="flex shrink-0 items-center gap-1 rounded border border-ink-700 px-2 py-1 text-[10px] text-ink-300 hover:border-accent-500 hover:text-ink-0 disabled:opacity-40"
         >
           {testing ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
           Test
@@ -67,7 +67,7 @@ export function TranslateControls({
           value={selectedModelId}
           onChange={(event) => onModelChange(event.target.value)}
           disabled={!llm?.models.length || busy || testing}
-          className="w-full rounded border border-ink-700 bg-ink-850 px-2 py-1.5 text-[10px] text-white outline-none focus:border-accent-500 disabled:opacity-40"
+          className="w-full rounded border border-ink-700 bg-ink-850 px-2 py-1.5 text-[10px] text-ink-0 outline-none focus:border-accent-500 disabled:opacity-40"
         >
           {!llm?.models.length ? <option value="">No models found in models.json</option> : null}
           {llm?.models.map((model) => (
@@ -82,7 +82,7 @@ export function TranslateControls({
           type="button"
           onClick={onDetectCurrent}
           disabled={!llm?.configured || !selectedModelId || busy || testing}
-          className="flex items-center justify-center gap-1.5 rounded-md border border-ink-700 px-2 py-2 text-[10px] font-medium text-ink-300 hover:border-accent-500 hover:text-white disabled:opacity-40"
+          className="flex items-center justify-center gap-1.5 rounded-md border border-ink-700 px-2 py-2 text-[10px] font-medium text-ink-300 hover:border-accent-500 hover:text-ink-0 disabled:opacity-40"
         >
           <Eye size={12} /> Detect this page
         </button>
@@ -90,7 +90,7 @@ export function TranslateControls({
           type="button"
           onClick={onDetectAll}
           disabled={!llm?.configured || !selectedModelId || busy || testing}
-          className="flex items-center justify-center gap-1.5 rounded-md border border-ink-700 px-2 py-2 text-[10px] font-medium text-ink-300 hover:border-accent-500 hover:text-white disabled:opacity-40"
+          className="flex items-center justify-center gap-1.5 rounded-md border border-ink-700 px-2 py-2 text-[10px] font-medium text-ink-300 hover:border-accent-500 hover:text-ink-0 disabled:opacity-40"
         >
           <Eye size={12} /> Detect all
         </button>
@@ -98,7 +98,7 @@ export function TranslateControls({
           type="button"
           onClick={onTranslateCurrent}
           disabled={!llm?.configured || !selectedModelId || busy || testing}
-          className="flex items-center justify-center gap-1.5 rounded-md bg-accent-500 px-2 py-2 text-[10px] font-semibold text-ink-950 hover:bg-accent-400 disabled:opacity-40"
+          className="flex items-center justify-center gap-1.5 rounded-md bg-accent-500 px-2 py-2 text-[10px] font-semibold text-on-accent hover:bg-accent-400 disabled:opacity-40"
         >
           <Languages size={12} /> Translate this page
         </button>
@@ -106,7 +106,7 @@ export function TranslateControls({
           type="button"
           onClick={onTranslateAll}
           disabled={!llm?.configured || !selectedModelId || busy || testing}
-          className="flex items-center justify-center gap-1.5 rounded-md bg-accent-500 px-2 py-2 text-[10px] font-semibold text-ink-950 hover:bg-accent-400 disabled:opacity-40"
+          className="flex items-center justify-center gap-1.5 rounded-md bg-accent-500 px-2 py-2 text-[10px] font-semibold text-on-accent hover:bg-accent-400 disabled:opacity-40"
         >
           <Languages size={12} /> Translate all
         </button>
@@ -119,7 +119,7 @@ export function TranslateControls({
           max={50}
           value={contextPages}
           onChange={(event) => onContextPagesChange(Math.max(0, Math.min(50, Number(event.target.value) || 0)))}
-          className="w-14 rounded border border-ink-700 bg-ink-850 px-2 py-1 text-right font-mono text-[11px] text-white outline-none focus:border-accent-500"
+          className="w-14 rounded border border-ink-700 bg-ink-850 px-2 py-1 text-right font-mono text-[11px] text-ink-0 outline-none focus:border-accent-500"
         />
       </label>
 
@@ -135,7 +135,7 @@ export function TranslateControls({
                 type="button"
                 onClick={onCancel}
                 aria-label="Cancel AI job"
-                className="grid h-5 w-5 shrink-0 place-items-center rounded text-ink-400 hover:bg-ink-700 hover:text-white"
+                className="grid h-5 w-5 shrink-0 place-items-center rounded text-ink-400 hover:bg-ink-700 hover:text-ink-0"
               >
                 <X size={12} />
               </button>
@@ -147,13 +147,13 @@ export function TranslateControls({
             </div>
           ) : null}
           {errors.length ? (
-            <ul className="mt-2 max-h-20 space-y-1 overflow-y-auto text-[9px] text-red-300">
+            <ul className="mt-2 max-h-20 space-y-1 overflow-y-auto text-[9px] text-red-300 light:text-red-700">
               {errors.slice(0, 5).map((error, index) => <li key={`${index}-${error}`}>{error}</li>)}
               {errors.length > 5 ? <li>and {errors.length - 5} more error(s)</li> : null}
             </ul>
           ) : null}
           {canRetry && !busy ? (
-            <button type="button" onClick={onRetry} className="mt-2 text-[10px] font-medium text-accent-400 hover:text-white">
+            <button type="button" onClick={onRetry} className="mt-2 text-[10px] font-medium text-accent-400 hover:text-ink-0">
               Retry failed pages
             </button>
           ) : null}

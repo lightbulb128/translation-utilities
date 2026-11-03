@@ -9,6 +9,7 @@ import {
   type EmbedRasterLayer,
   type EmbedTextLayer,
 } from '../api'
+import { useCanvasPalette } from '../lib/theme'
 
 export type EmbedTool = 'select' | 'erase' | 'region'
 
@@ -116,6 +117,7 @@ export function EmbedCanvas(props: Props) {
     onTextMetrics,
   } = props
 
+  const palette = useCanvasPalette()
   const containerRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage>(null)
   const transformerRef = useRef<Konva.Transformer>(null)
@@ -373,8 +375,8 @@ export function EmbedCanvas(props: Props) {
   return (
     <div
       ref={containerRef}
-      className="relative h-full w-full overflow-hidden bg-[#131313]"
-      style={{ cursor: tool === 'select' ? 'default' : 'crosshair' }}
+      className="relative h-full w-full overflow-hidden"
+      style={{ backgroundColor: palette.bg, cursor: tool === 'select' ? 'default' : 'crosshair' }}
     >
       <Stage
         ref={stageRef}
@@ -412,7 +414,7 @@ export function EmbedCanvas(props: Props) {
         }}
       >
         <Layer listening={tool === 'select'} imageSmoothingEnabled={!pixelated}>
-          <Rect x={0} y={0} width={page.width} height={page.height} fill="#ffffff" />
+          <Rect x={0} y={0} width={page.width} height={page.height} fill={palette.page} />
           {baseImage && <KonvaImage image={baseImage} x={0} y={0} width={page.width} height={page.height} />}
           {tint && selectedRaster && (
             <Rect x={0} y={0} width={page.width} height={page.height} fill="rgba(70,130,255,0.16)" listening={false} />
@@ -455,7 +457,7 @@ export function EmbedCanvas(props: Props) {
                       h: height,
                     })
                   }}
-                  stroke={layer.id === selectedId ? '#ff6b6b' : undefined}
+                  stroke={layer.id === selectedId ? palette.danger : undefined}
                   strokeWidth={layer.id === selectedId ? 1 : 0}
                   strokeScaleEnabled={false}
                 />
@@ -486,7 +488,7 @@ export function EmbedCanvas(props: Props) {
               y={region.y}
               width={region.w}
               height={region.h}
-              stroke="#ff6b6b"
+              stroke={palette.danger}
               strokeWidth={2}
               dash={[10, 6]}
               strokeScaleEnabled={false}
@@ -499,7 +501,7 @@ export function EmbedCanvas(props: Props) {
               y={drawing.y}
               width={drawing.w}
               height={drawing.h}
-              stroke="#ffd166"
+              stroke={palette.warn}
               strokeWidth={2}
               dash={[8, 5]}
               strokeScaleEnabled={false}
@@ -514,7 +516,7 @@ export function EmbedCanvas(props: Props) {
               x={brushAt.x}
               y={brushAt.y}
               radius={brushRadius}
-              stroke="#ffffff"
+              stroke={palette.cursor}
               strokeWidth={1}
               strokeScaleEnabled={false}
             />
@@ -559,6 +561,7 @@ type TextNodeProps = {
 }
 
 function TextNode({ page, layer, selected, interactive, register, onSelect, onChange, onMetrics }: TextNodeProps) {
+  const palette = useCanvasPalette()
   const url = api.embedTextUrl(page.id, layer, 0)
   const [image, setImage] = useState<HTMLImageElement | null>(null)
   const [failed, setFailed] = useState(false)
@@ -592,7 +595,7 @@ function TextNode({ page, layer, selected, interactive, register, onSelect, onCh
         y={layer.y}
         width={Math.max(1, layer.w)}
         height={Math.max(1, layer.h)}
-        stroke="#fbbf24"
+        stroke={palette.warn}
         dash={[4, 4]}
         strokeWidth={1}
         strokeScaleEnabled={false}
@@ -613,7 +616,7 @@ function TextNode({ page, layer, selected, interactive, register, onSelect, onCh
       onClick={onSelect}
       onTap={onSelect}
       onDragEnd={(event) => onChange({ x: Math.round(event.target.x()), y: Math.round(event.target.y()) })}
-      stroke={selected ? '#56b8ff' : undefined}
+      stroke={selected ? palette.accent : undefined}
       strokeWidth={selected ? 1 : 0}
       strokeScaleEnabled={false}
     />

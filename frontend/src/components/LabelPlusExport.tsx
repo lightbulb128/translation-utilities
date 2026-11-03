@@ -50,7 +50,7 @@ export function LabelPlusExport() {
         type="button"
         onClick={() => void request()}
         disabled={busy}
-        className="flex w-full items-center justify-center gap-1.5 rounded-md border border-ink-700 px-2 py-2 text-[10px] font-medium text-ink-300 hover:border-accent-500 hover:text-white disabled:opacity-40"
+        className="flex w-full items-center justify-center gap-1.5 rounded-md border border-ink-700 px-2 py-2 text-[10px] font-medium text-ink-300 hover:border-accent-500 hover:text-ink-0 disabled:opacity-40"
       >
         {busy ? <Loader2 size={12} className="animate-spin" /> : <FileText size={12} />}
         LabelPlus .txt
@@ -60,7 +60,7 @@ export function LabelPlusExport() {
         1 for inside bubble, 2 for outside bubble, then the translated text.
       </p>
       {pendingPath ? (
-        <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[10px] text-amber-300">
+        <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[10px] text-amber-300 light:text-amber-700">
           <p className="break-all font-mono">{pendingPath}</p>
           <p className="mt-1">already exists. Replace it?</p>
           <div className="mt-2 flex gap-2">
@@ -68,14 +68,14 @@ export function LabelPlusExport() {
               type="button"
               onClick={() => void exportTo(true)}
               disabled={busy}
-              className="rounded bg-amber-500 px-2 py-1 text-[10px] font-semibold text-ink-950 hover:bg-amber-400 disabled:opacity-40"
+              className="rounded bg-amber-500 px-2 py-1 text-[10px] font-semibold text-amber-950 hover:bg-amber-400 disabled:opacity-40"
             >
               Replace
             </button>
             <button
               type="button"
               onClick={() => setPendingPath(null)}
-              className="rounded border border-ink-700 px-2 py-1 text-[10px] text-ink-300 hover:border-ink-500 hover:text-white"
+              className="rounded border border-ink-700 px-2 py-1 text-[10px] text-ink-300 hover:border-ink-500 hover:text-ink-0"
             >
               Cancel
             </button>
@@ -83,7 +83,7 @@ export function LabelPlusExport() {
         </div>
       ) : null}
       {message ? <p role="status" className="break-all text-[10px] text-ink-400">{message}</p> : null}
-      {error ? <p role="alert" className="break-words text-[10px] text-red-300">{error}</p> : null}
+      {error ? <p role="alert" className="break-words text-[10px] text-red-300 light:text-red-700">{error}</p> : null}
     </section>
   )
 }

@@ -497,17 +497,17 @@ export function TranslatePage() {
       return (
         <div className="grid h-full place-items-center bg-ink-950 p-8">
           <div className="max-w-[520px] rounded-xl border border-ink-800 bg-ink-900 p-6 text-center">
-            <h1 className="text-sm font-semibold text-white">No source pages</h1>
+            <h1 className="text-sm font-semibold text-ink-0">No source pages</h1>
             <p className="mt-2 text-[12px] leading-relaxed text-ink-400">
               No usable page images were found. This step requires at least one supported image in raw/.
             </p>
             {workspaceRoot ? <p className="mt-2 break-all font-mono text-[10px] text-ink-600">{workspaceRoot}\\raw</p> : null}
-            {pageError ? <p role="alert" className="mt-2 text-[10px] text-red-300">{pageError}</p> : null}
+            {pageError ? <p role="alert" className="mt-2 text-[10px] text-red-300 light:text-red-700">{pageError}</p> : null}
             <button
               type="button"
               onClick={pickFolder}
               disabled={opening}
-              className="mt-4 rounded-md bg-accent-500 px-3 py-2 text-[11px] font-semibold text-ink-950 hover:bg-accent-400 disabled:opacity-40"
+              className="mt-4 rounded-md bg-accent-500 px-3 py-2 text-[11px] font-semibold text-on-accent hover:bg-accent-400 disabled:opacity-40"
             >
               {opening ? 'Opening…' : 'Choose another workspace'}
             </button>

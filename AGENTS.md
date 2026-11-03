@@ -177,6 +177,13 @@ proxies, rendered text).
 - **Routing** is a ~40-line `pushState` helper (`lib/router.ts` + `components/Link.tsx`).
   Add a route in `App.tsx` and a card in `pages/HomePage.tsx`; the backend's SPA
   fallback already serves any path.
+- **Themes.** Dark is the default; `ThemeToggle` sets `<html data-theme="light">`
+  and stores the choice in `localStorage` (`lib/theme.ts`). The light theme
+  overrides the `--color-ink-*` scale so `ink-950` is the page background and
+  `ink-0` the strongest text — write chrome with those utilities instead of
+  `text-white`, and use `text-on-accent` for text on accent fills. Konva colors
+  live in `--canvas-*` and are read through `useCanvasPalette()`; add `light:`
+  variants for fixed status colors (amber/red/rose/emerald) tuned for dark.
 - **UI laws learned the hard way.** Konva transformer chrome is drawn in screen
   pixels  Epass plain `1` for `borderStrokeWidth`; our own shapes use
   `{ strokeWidth: 1, strokeScaleEnabled: false }` so they stay 1 px at any zoom.
@@ -205,6 +212,8 @@ proxies, rendered text).
 - Export to `cut/` as PNG preserving source DPI + mode, `_align.json` manifest,
   overwrite confirmation, ~0.5 s/page.
 - Index page at `/`, tool at `/align`, no cross-links between tools.
+- Theme: dark (default) and light, toggled from every top bar and landing page,
+  remembered per browser; Konva canvas chrome follows the theme via `--canvas-*`.
 - Step 4 `/translate`: editable text-region boxes, source/translated text, type,
   speaker, reading order, page and work summaries; Responses API detection,
   context-aware translation, per-region OCR, model/source staleness, token
@@ -228,7 +237,7 @@ proxies, rendered text).
   padding, single-pass string escaping), patch/text layers export with readable
   names, and the document-level `Txt2` cache is no longer written (it made the
   file fail to open).
-- 70 backend tests (geometry, detection, generate/export, translation storage,
+- 71 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`).
