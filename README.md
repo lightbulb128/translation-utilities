@@ -16,7 +16,7 @@ artifact:
 | 2 | **Align & Crop** (`/align`) | `scan/` | `cut/` | implemented |
 | 3 | Clean (`/clean`) | `cut/` | `clean/` | out of scope — use a Photoshop batch |
 | 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | manual annotation and Responses API assistance |
-| 5 | Embed (`/embed`) | `translate/` | `embed/` | planned |
+| 5 | Embed (`/embed`) | `raw/` + `translate/` | `embed/` (PSD/PNG) | layered editor, ComfyUI patches |
 
 `http://127.0.0.1:8000/` is an index page that links to each step; the tool pages
 have no cross-links, so each one stands on its own. Routing is a small
@@ -62,9 +62,13 @@ keys.
   translate/            per-page editable annotation JSON (created by step 4)
   translate/_work-context.json
                         work summary and aggregate token usage
+  embed/<page>.json     step 5 layer stack (bottom -> top)
+  embed/layers/<page>/  patch pixels and erase masks (PNG)
+  embed/export/         exported .psd / .png files
   project.json          per-page transforms, autosaved
   .cache/preview/       downscaled JPEG proxies (regenerated as needed)
   .cache/translate/     step 4 image proxies
+  .cache/embed/         step 5 proxies and rendered text
   .cache/llm/           raw Responses API results for inspection
 ```
 
@@ -133,8 +137,88 @@ including ones whose translation is still empty, and the result is written as
 UTF-8 with BOM and CRLF like the reference project file. An existing file is only
 replaced after confirmation.
 
-Annotations remain editable JSON sidecars; Step 5 image bundling remains
-undecided.
+Annotations remain editable JSON sidecars; Step 5 typesets them.
+
+## Step 5: Embed (layers, patches and PSD export)
+
+Step 5 also reads `<workspace>/raw/` only, and writes `embed/`. It is a small
+layered editor: the page is the bottom layer, patches and vertical text stack on
+top. Layer order is stored bottom → top in `embed/<page>.json`; pixel data lives
+in `embed/layers/<page>/` so every layer stays inspectable on disk.
+
+- **Text layers** are seeded from translated bubbles (`Sync text`): one vertical
+  block per translated bubble. Each line of the text field becomes a column, and
+  columns run right to left; editing text keeps the block's right edge fixed.
+  Font, weight and rotation stay out of the UI — set them in Photoshop after
+  export. Bubbles without a translation are skipped. Every seeded block starts at
+  `text.defaultFontSize` (document pixels, default `12`; set it to `0` to size
+  each block to fill its bubble instead). Remember the number is in scan pixels:
+  on a 600 DPI page `12` is ~1.4 pt, and `12 pt` is `100`.
+- **Patch layers** come from the text-removal service: box any area with the scan
+  tool, queue one or more regions, then run them in one job. The region is padded
+  to the nearest Flux Kontext aspect bucket before it goes out and cropped back
+  afterwards, so the returned pixels land exactly on the box you drew. Nothing is
+  processed automatically; bubble interiors are usually cleaned in Photoshop.
+- **Erasing** paints into a layer mask (white = visible). Masks are uploaded per
+  stroke, survive reloads, and become native Photoshop layer masks. While the
+  eraser is active the selected patch is tinted warm and the layers beneath cool,
+  so erased holes are obvious.
+- **Export** writes `embed/export/<page>.psd` (8-bit RGB, or grayscale when the
+  scan has no colour — text is desaturated to match) with a `Background` pixel
+  layer, one pixel layer + mask per patch, and one **editable vertical type
+  layer** per text block. `Export PNG` flattens the same stack. Existing files
+  need confirmation before they are replaced. The PSD font name is read from the
+  font file's PostScript name (name table ID 6), so it resolves in Photoshop even
+  when the family name differs; each type layer also carries the frame box, the
+  text-manager enum and font size in document pixels, which is what Photoshop
+  stores. The document-level text-engine block (`Txt2`) is **not** written by
+  default: Photoshop rebuilds it on open (other PSD writers omit it too) and a
+  hand-built payload makes the whole file fail to open. Set
+  `"includeTextEngine": true` to emit one from the Photoshop-authored template in
+  `backend/app/psd_templates/`.
+
+The removal service is ComfyUI. Configure it in the repo-root `embed.json`
+(gitignored; see [embed.example.json](embed.example.json)):
+
+```json
+{
+  "comfy": {
+    "url": "http://127.0.0.1:8188",
+    "workflow": "backend/app/workflows/remove_text.api.json",
+    "timeout": 600,
+    "padding": 0.08,
+    "prompt": ""
+  },
+  "text": {
+    "font": "C:/Windows/Fonts/msyh.ttc",
+    "psdFontName": "MicrosoftYaHei",
+    "psdFontType": 1,
+    "psdFontScript": 3,
+    "includeTextEngine": false,
+    "defaultFontSize": 12
+  }
+}
+```
+
+Only `font` really has to be set: the PostScript name, outline type and script
+class are read from the font file, and `psdFontName`/`psdFontType`/
+`psdFontScript` are overrides for cases where the file cannot be read. To see
+what a font resolves to (and get a ready-to-paste block), run
+
+```powershell
+cd backend; ..\.venv\Scripts\python.exe -m app.font_info "C:\path\to\font.ttf"
+```
+
+The font must also be **installed** for Photoshop to render the text with it —
+otherwise the type layers stay editable but fall back to a substitute face. The
+command warns when the file is outside the system font folders.
+
+`workflow` accepts either an API-format graph or the UI-format JSON exported from
+ComfyUI (it is converted on the fly, and the image loader is swapped for an
+upload-capable one), so sampler or prompt tweaks made in the ComfyUI editor keep
+working. A missing `embed.json` falls back to the bundled workflow and the first
+CJK font found in the system font folder. The sidebar reports whether ComfyUI and
+the font are usable.
 
 ## Step 2: Align & Crop
 
@@ -242,7 +326,10 @@ Covers rotation-sign conventions (the detector must return the *correction*, not
 the tilt), crop clamping, generate/export and overwrite behavior, plus Step 4
 source discovery, sidecar round-trips, preview caching, annotation validation,
 model-output validation, merge/edit preservation, prompt staleness, retries,
-cancellation, token accounting and secret redaction.
+cancellation, token accounting and secret redaction. Step 5 adds layer sidecar
+and mask round-trips, text seeding and right-edge anchoring, Kontext crop
+planning, UI-graph workflow conversion, and a PSD round-trip parsed back with
+`psd-tools` (a dev dependency) to prove the type layers and masks are readable.
 
 ## Known limitations
 
@@ -257,4 +344,6 @@ cancellation, token accounting and secret redaction.
   are part of the automated test suite.
 - Cancellation is cooperative between model calls; an in-flight HTTP request is
   allowed to finish. Pricing is not estimated from token counts.
-- Step 5 is not implemented.
+- Step 5 requires a running ComfyUI instance for text removal (no fallback
+  inpainter); type layers rely on the configured font being installed so
+  Photoshop can re-render them.

@@ -114,11 +114,106 @@ export type LabelPlusExport = {
   labels: number
   untranslated: number
 }
+
 export type LLMModelOption = { id: string; model: string }
 export type LLMStatus = {
   configured: boolean
   models: LLMModelOption[]
   defaultModelId: string | null
+}
+
+export type EmbedBox = { x: number; y: number; w: number; h: number }
+
+export type EmbedRasterLayer = {
+  kind: 'raster'
+  id: string
+  name: string
+  visible: boolean
+  opacity: number
+  x: number
+  y: number
+  w: number
+  h: number
+  image: string
+  mask: string | null
+  bubbleId: string | null
+}
+
+export type EmbedTextLayer = {
+  kind: 'text'
+  id: string
+  name: string
+  visible: boolean
+  opacity: number
+  x: number
+  y: number
+  w: number
+  h: number
+  text: string
+  fontSize: number
+  lineHeight: number
+  columnGap: number
+  color: string
+  bubbleId: string | null
+}
+
+export type EmbedLayer = EmbedRasterLayer | EmbedTextLayer
+
+export type EmbedPageDoc = {
+  version: 1
+  pageId: string
+  sourceFile: string
+  sourceVersion: string
+  layers: EmbedLayer[]
+}
+
+export type EmbedPageInfo = {
+  id: string
+  name: string
+  width: number
+  height: number
+  dpi: number | null
+  mode: string
+  sourceVersion: string
+  hasDocument: boolean
+  layerCount: number
+  textCount: number
+  patchCount: number
+  translatedCount: number
+  staleSource: boolean
+  lastError: string | null
+}
+
+export type EmbedWorkspaceInfo = {
+  root: string
+  inputDir: string
+  outputDir: string
+  pages: EmbedPageInfo[]
+}
+
+export type EmbedServiceStatus = {
+  comfyReachable: boolean
+  workflow: string | null
+  workflowError: string | null
+  fontReady: boolean
+  fontName: string
+  message: string
+}
+
+export type EmbedExportInfo = {
+  path: string
+  filename: string
+  width: number
+  height: number
+  mode: 'gray' | 'rgb'
+  layers: number
+}
+
+export type EmbedExportStatus = {
+  dir: string
+  total: number
+  existing: number
+  samples: string[]
 }
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
@@ -245,4 +340,68 @@ export const api = {
 
   translateImageUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version: string) =>
     `/api/translate/pages/${encodeURIComponent(pageId)}/image?size=${size}&v=${encodeURIComponent(version)}`,
+
+  embedWorkspace: () => request<EmbedWorkspaceInfo>('/api/embed/pages'),
+
+  embedStatus: () => request<EmbedServiceStatus>('/api/embed/status'),
+
+  embedPage: (pageId: string) =>
+    request<EmbedPageDoc>(`/api/embed/pages/${encodeURIComponent(pageId)}`),
+
+  saveEmbedPage: (document: EmbedPageDoc) =>
+    request<EmbedPageDoc>(`/api/embed/pages/${encodeURIComponent(document.pageId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(document),
+    }),
+
+  syncEmbedPage: (pageId: string) =>
+    request<{ created: number; layers: string[] }>(
+      `/api/embed/pages/${encodeURIComponent(pageId)}/sync`,
+      { method: 'POST' },
+    ),
+
+  saveEmbedMask: async (pageId: string, layerId: string, blob: Blob) => {
+    const response = await fetch(
+      `/api/embed/pages/${encodeURIComponent(pageId)}/layers/${encodeURIComponent(layerId)}/mask`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/png' },
+        body: blob,
+      },
+    )
+    if (!response.ok) throw new Error(`mask upload failed (${response.status})`)
+    return (await response.json()) as { ok: boolean; mask: string }
+  },
+
+  removeEmbedRegions: (pageId: string, regions: EmbedBox[], prompt?: string) =>
+    request<Job>(`/api/embed/pages/${encodeURIComponent(pageId)}/remove`, {
+      method: 'POST',
+      body: JSON.stringify({ regions, prompt: prompt ?? null }),
+    }),
+
+  exportEmbed: (pageIds: string[], format: 'psd' | 'png', overwrite = false) =>
+    request<Job>('/api/embed/export', {
+      method: 'POST',
+      body: JSON.stringify({ pageIds, format, overwrite }),
+    }),
+
+  embedExportStatus: (pageIds: string[], format: 'psd' | 'png') =>
+    request<EmbedExportStatus>(
+      `/api/embed/export/status?format=${format}&pageIds=${encodeURIComponent(pageIds.join(','))}`,
+    ),
+
+  embedImageUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi') =>
+    `/api/embed/pages/${encodeURIComponent(pageId)}/image?size=${size}`,
+
+  embedLayerImageUrl: (pageId: string, layerId: string, version: number) =>
+    `/api/embed/pages/${encodeURIComponent(pageId)}/layers/${encodeURIComponent(layerId)}/image?v=${version}`,
+
+  embedLayerMaskUrl: (pageId: string, layerId: string, version: number) =>
+    `/api/embed/pages/${encodeURIComponent(pageId)}/layers/${encodeURIComponent(layerId)}/mask?v=${version}`,
+
+  embedTextUrl: (pageId: string, layer: EmbedTextLayer, version: number) => {
+    const key = [layer.text, layer.fontSize, layer.lineHeight, layer.columnGap, layer.color, version]
+      .join('|')
+    return `/api/embed/pages/${encodeURIComponent(pageId)}/layers/${encodeURIComponent(layer.id)}/text?v=${encodeURIComponent(key)}`
+  },
 }

@@ -282,6 +282,7 @@ export function CanvasEditor({ page, onChange }: Props) {
   ]
 
   const thirds = [1 / 3, 2 / 3]
+  const pixelated = !!image && (page.width * view.scale) / image.naturalWidth > 1
 
   return (
     <div ref={containerRef} className="relative h-full w-full overflow-hidden bg-ink-950">
@@ -303,7 +304,7 @@ export function CanvasEditor({ page, onChange }: Props) {
         }}
         style={{ cursor: panning ? 'grabbing' : spaceDown ? 'grab' : 'crosshair' }}
       >
-        <Layer listening={false}>
+        <Layer listening={false} imageSmoothingEnabled={!pixelated}>
           <Rect
             x={0}
             y={0}

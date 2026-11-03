@@ -1,34 +1,34 @@
 # AGENTS.md
 
 Guidance for coding agents working in this repository. Human-facing docs live in
-[README.md](README.md) — do not duplicate them here; this file carries what an
+[README.md](README.md)  Edo not duplicate them here; this file carries what an
 agent needs to act correctly and the project's living status.
 
 **Keep this file current.** Whenever you finish (or start) meaningful work, update
 [Status](#status): move items from TODO to Done, add new TODOs or ideas, and touch
 the "Last updated" line. Before reporting a task as finished:
 
-- [ ] `pytest -q` (backend) and `npm run build` (frontend) pass — or say why not
+- [ ] `pytest -q` (backend) and `npm run build` (frontend) pass  Eor say why not
 - [ ] Status reflects the change (Done / TODO), including anything deliberately deferred
 - [ ] `Last updated` date refreshed
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-03
+Last updated: 2026-11-04
 
 ## What this is
 
-Local-only manga translation tooling (Japanese → Chinese, scan → translated page).
+Local-only manga translation tooling (Japanese ↁEChinese, scan ↁEtranslated page).
 A browser UI served from `http://127.0.0.1:8000` talks to a local Python service that
 owns the pixel work and the filesystem, so saving writes straight to disk. The
 workflow is split into four independent pages, one per pipeline step:
 
-| Step | Route | Input → Output | State |
+| Step | Route | Input ↁEOutput | State |
 | ---- | ----- | -------------- | ----- |
-| 2 Align & Crop | `/align` | `scan/` → `cut/` | implemented |
-| 3 Clean | `/clean` | `cut/` → `clean/` | out of scope |
-| 4 Translate | `/translate` | `raw/` → `translate/*.json` | manual annotation + Responses API assistance |
-| 5 Embed | `/embed` | `translate/` → `embed/` | not started |
+| 2 Align & Crop | `/align` | `scan/` ↁE`cut/` | implemented |
+| 3 Clean | `/clean` | `cut/` ↁE`clean/` | out of scope |
+| 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | manual annotation + Responses API assistance |
+| 5 Embed | `/embed` | `raw/` + `translate/` ↁE`embed/` | implemented (ComfyUI patches, PSD export) |
 
 `/` is an index page linking to the steps. Tool pages never link to each other.
 
@@ -38,7 +38,7 @@ workflow is split into four independent pages, one per pipeline step:
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (35 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (64 today)
 cd frontend; npm run build                                # tsc -b && vite build
 cd frontend; npx oxlint src                               # lint
 ```
@@ -55,30 +55,42 @@ backend/app/
   llm.py       models.json configuration and Responses API provider
   translate.py vision detection, text translation, OCR and merge policies
   labelplus.py LabelPlus .txt export (relative coordinates, label groups)
-  geometry.py  rotation/crop math — the single source of truth for frame sizes
+  geometry.py  rotation/crop math  Ethe single source of truth for frame sizes
   detect.py    sheet segmentation + edge-angle detection (returns a correction)
   imaging.py   decode / rotate+crop+scale / PNG encode
   workspace.py pages, project.json state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
+  embed_store.py  step 5 pages, embed/<page>.json layer stack, patch/mask assets
+  embed_render.py step 5 compositing, text rendering, PSD/PNG export
+  embed_text.py   vertical CJK layout + rasterisation (editor and PSD agree)
+  embed_config.py embed.json (ComfyUI url/workflow, font, text size) defaults
+  font_info.py    CLI: resolved PostScript name + font type/script for a font
+  comfy.py     ComfyUI adapter: UI->API workflow conversion, queue, poll, crop plan
+  psd.py       minimal PSD writer: pixel layers + masks + editable vertical text
+  psd_templates/txt2_template.bin   Photoshop Txt2 payload (opt-in text engine)
+  workflows/remove_text.api.json  default Flux Kontext removal workflow (API format)
   jobs.py      in-process ThreadPoolExecutor job runner (polled by the UI)
 frontend/src/
   App.tsx      route switch (/ and tool pages), sets document.title
-  pages/       HomePage (index), AlignPage and TranslatePage
+  pages/       HomePage (index), AlignPage, TranslatePage and EmbedPage
   components/  CanvasEditor (Konva), Inspector (right panel), TopBar, Filmstrip…
                TranslateControls (Step 4 AI actions)
+               EmbedCanvas (layers, eraser, tint), EmbedSidebar, EmbedTopBar…
   store.ts     zustand: workspace state, autosave, job polling, generate options
-  api.ts       typed fetch wrappers — mirror changes here with models.py
+  api.ts       typed fetch wrappers  Emirror changes here with models.py
 ```
 
 Workspace on disk: `scan/` (never modified), `cut/` (step 2 output +
-`_align.json`), `raw/` (read-only Step 4 source), `translate/*.json` (manual
+`_align.json`), `raw/` (read-only Step 4/5 source), `translate/*.json` (manual
 annotation sidecars), `translate/_work-context.json` (work-wide summary),
-`project.json` (Step 2 transforms), `.cache/` (JPEG proxies).
+`embed/<page>.json` + `embed/layers/<page>/` (step 5 layers, patches, masks),
+`embed/export/` (PSD/PNG), `project.json` (Step 2 transforms), `.cache/` (JPEG
+proxies, rendered text).
 
 ## Conventions that are easy to get wrong
 
 - **Angle convention.** `PageTransform.angle` is the *correction* applied by
-  `cv2.getRotationMatrix2D` — positive rotates content counter-clockwise. The
+  `cv2.getRotationMatrix2D`  Epositive rotates content counter-clockwise. The
   detector returns the correction, not the observed tilt (a regression test guards
   this). The canvas draws the page with Konva `rotation={-angle}` because Konva's
   positive angle is clockwise.
@@ -101,6 +113,63 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
   while the request was in flight.
 - **No silent overwrites.** `POST /api/align/export` refuses when targets exist unless
   `overwrite: true`, and the UI must confirm first (`ConfirmOverwrite`).
+- **Step 5 reads `raw/` only.** Like Step 4 it has no `cut/` or `clean/` fallback.
+  Text removal is *manual*: the user boxes regions; nothing is derived from the
+  translate boxes. `Sync text` only adds missing text layers and never moves or
+  rewrites existing ones.
+- **Masks are files, not client state.** An erase writes
+  `embed/layers/<page>/<layer>.mask.png` (white visible, black erased) and
+  `save_document` re-derives `layer.mask` from the file, so a stale autosave can
+  never clear an erase. Mask size is the *image's* pixel size; resizing the layer
+  rect is applied at export time.
+- **Text is always vertical** (columns run right to left, one per newline) and is
+  anchored on its right edge: when a text edit changes the block width, the
+  server shifts `x` so `x + w` stays put (unless the client also moved the layer).
+  Glyph layout lives in `embed_text.py` so the editor preview and the PSD pixels
+  agree. PSD font size is stored in document pixels (Photoshop's own unit) and
+  the PSD font name is the font file's PostScript name.
+- **Text seeding** uses `text.defaultFontSize` (document pixels, default 12) so
+  every imported bubble arrives at the same size; `0` restores the auto-fit that
+  fills the annotation box. `python -m app.font_info <font>` prints the resolved
+  PostScript name, outline type and script class plus a pasteable `text` block.
+- **PSD writing is hand-rolled** (`psd.py`). `psd-tools` cannot create type
+  layers, so `TySh` + EngineData are emitted directly; `tests/test_embed_psd.py`
+  reads files back with `psd-tools` (dev dependency) to guard the format. Any
+  change there needs that round-trip test to pass.
+- **Photoshop text conventions** (learned from a Photoshop-authored sample):
+  - the type's font name must be the font's **PostScript name** (name table ID 6),
+    not the family name; `embed_config.font_names()` reads it with fontTools and
+    `psdFontName` is only a fallback;
+  - EngineData `FontSize` is in **document pixels**, not points;
+  - `FillColor` is `Type 0` (gray) in grayscale documents and `Type 1` (RGB)
+    otherwise;
+  - the text descriptor carries `TxMg`, `bounds` and `boundingBox`, and its
+    trailing 4 values are float32 zeros;
+  - nested `Objc` descriptors have **no** version field, unlike the top-level
+    `TxLr`/`warp` descriptors — mixing that up makes Photoshop rasterize the layer;
+  - `bounds`/`boundingBox` values are `UntF` (unit float: `#Pxl` + float64), not
+    `doub`;
+  - 4-character class IDs *and* keys are written as `u32(0)` followed by the raw
+    signature (`0,0,0,0,'T','x','L','r'`), not as a length-prefixed string; the
+    only exceptions are `warp`, `time`, `hold`, `list` and `json`;
+  - EngineData strings escape `(`, `)` and `\` **byte-wise, once** — an escaping
+    pass that runs `(`→`\(` and then `\`→`\\` corrupts every kinsoku string and
+    Photoshop then refuses to read the type data;
+  - EngineData numbers keep Photoshop's float formatting (`1.0`, `.5`), the
+    document style sheet is named `Normal Grayscale`/`Normal RGB` and carries the
+    outline flags (`FillFlag`, `StrokeFlag`, `FillFirst`, `OutlineWidth`,
+    `CharacterDirection`, `DiacriticPos`), and text ends with a paragraph `\r`;
+  - the document-level `Txt2` (TEXT_ENGINE_DATA) block is **optional** — Photoshop
+    only writes it for documents that contain type and rebuilds it on open
+    (ag-psd, used by Photopea, omits it for new text). A hand-built payload made
+    the file fail to open, so `text.includeTextEngine` defaults to false; the
+    Photoshop-authored template behind it is kept for experiments.
+- **ComfyUI workflow conversion** is widget-order based: a UI graph is mapped to
+  the `/prompt` API shape, `LoadImageOutput` becomes an upload-capable
+  `LoadImage`, and `SaveImage.filename_prefix` is set per job. `ImageStitch`
+  without `image2` is a passthrough. Flux Kontext snaps inputs to ~1 MP
+  buckets, so crops are padded to the nearest bucket aspect before queuing and
+  cropped back afterwards; never resize the model output straight onto the box.
 - **Loopback only.** The backend holds filesystem access; keep it bound to
   127.0.0.1 and treat the opened workspace root as the security boundary.
 - **One shared type surface.** Changing a request/response means editing both
@@ -109,10 +178,10 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
   Add a route in `App.tsx` and a card in `pages/HomePage.tsx`; the backend's SPA
   fallback already serves any path.
 - **UI laws learned the hard way.** Konva transformer chrome is drawn in screen
-  pixels — pass plain `1` for `borderStrokeWidth`; our own shapes use
+  pixels  Epass plain `1` for `borderStrokeWidth`; our own shapes use
   `{ strokeWidth: 1, strokeScaleEnabled: false }` so they stay 1 px at any zoom.
 - `workspace_example/` is gitignored (copyrighted scans). Its `cut/` folder is
-  **generated output**, not ground truth — it was overwritten during development.
+  **generated output**, not ground truth  Eit was overwritten during development.
   Do not treat it as a reference fixture.
 
 ## Status
@@ -124,10 +193,13 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
 - Step 2 page: Konva viewer (wheel zoom, Space or middle-drag pan, 1 px strokes),
   crop box with resize handles (moved by arrow keys or X/Y fields), independent
   X/Y stretch, ±15° slider.
+- Both canvases (`/align`, `/translate`) disable image smoothing once the preview
+  is magnified past 1:1, so zoomed pixels render as hard squares; downscaled views
+  stay smoothly interpolated.
 - Reference-line tool: left-drag draws a line, toolbar reports the deviation and
   **Align** rotates to horizontal/vertical according to the line's orientation.
 - Detection: tone + flood segmentation, robust edge fits, warnings for border
-  contact / irregular outline / low confidence. ~0.4 s/page on 5100×7020 scans.
+  contact / irregular outline / low confidence. ~0.4 s/page on 5100ÁE020 scans.
 - Generation scopes: single page with `any` / `previous` / `next` / `custom` size;
   all pages with `individual` / `interior (2..n-1)` / `uniform` size policies.
 - Export to `cut/` as PNG preserving source DPI + mode, `_align.json` manifest,
@@ -141,18 +213,39 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
 - Step 4 export: `translate/labelplus.txt` with one heading per page and one label
   block per region (index, relative top-center, 1 = inside / 2 = outside bubble,
   translated text). UTF-8 BOM + CRLF; overwrite needs confirmation.
-- 48 backend tests (geometry, detection, generate/export, translation storage,
+- Step 5 `/embed`: layer stack per page (bottom ↁEtop) with raster patches and
+  vertical text, seeded from translated bubbles; box-select regions and run them
+  through the ComfyUI Flux Kontext removal workflow in one job (per-region
+  progress, cancel); non-destructive eraser writing layer masks; warm/cool tint
+  for the selected patch vs the layers beneath; move/resize/opacity/visibility;
+  PSD export with a Background pixel layer, masked patch layers and editable
+  vertical type layers, plus flattened PNG; overwrite confirmation.
+- Step 5 text seeding can use one uniform font size (`text.defaultFontSize`)
+  instead of fitting each bubble, and `python -m app.font_info` explains the
+  `text` block for any font file.
+- Step 5 PSD text compatibility: `TySh`/EngineData now match Photoshop's own
+  encoding byte for byte (class-ID form, float formatting, style sheets, `luni`
+  padding, single-pass string escaping), patch/text layers export with readable
+  names, and the document-level `Txt2` cache is no longer written (it made the
+  file fail to open).
+- 70 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
-  LabelPlus rendering and secret redaction); legacy text-region types normalize
-  to Inside/Outside Bubble. Frontend TypeScript build passes.
+  LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
+  crop planning, workflow conversion, PSD round-trip through `psd-tools`).
+  Frontend TypeScript build passes.
 
 ### TODO
 
-- **Step 3 `/clean`**: deliberately out of scope — a Photoshop batch action does
+- **Step 3 `/clean`**: deliberately out of scope  Ea Photoshop batch action does
   levels, background flattening and speck removal better than a hand-rolled page.
   The index page marks it "out of scope" rather than "soon".
-- **Step 5 `/embed`**: bubble fill for bubble text, inpainting for text over art,
-  font fit/typeset with per-region styles.
+- **Step 5 follow-ups**: per-text-block font/size presets, a "hide text" toggle for
+  comparing against the scan, undo/redo for layer and mask edits, and batch
+  removal across pages.
+- **PSD fidelity**: the type layers carry Photoshop's own structures and open as
+  editable text; glyph positions still come from our own layout, so Photoshop's
+  re-render can shift slightly. Re-check the file in Photoshop after any change to
+  `psd.py` — `psd-tools` accepts payloads Photoshop rejects.
 - **Perspective correction**: 4-point warp alongside angle+crop. `PageTransform` is
   versioned via `project.json`; add fields with defaults so saved state still loads.
 - **Undo/redo** in the editor (currently only per-page Reset).
@@ -173,5 +266,5 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
   translation prompts and later typesetting.
 - Optional price estimates alongside the existing token totals; keep provider
   selection behind one adapter so a local model can be swapped in.
-- Optional desktop packaging (Tauri/Electron) once the browser UX settles — not
+- Optional desktop packaging (Tauri/Electron) once the browser UX settles  Enot
   needed while localhost is enough.

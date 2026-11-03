@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { Link } from './components/Link'
 import { useRoute } from './lib/router'
 import { AlignPage } from './pages/AlignPage'
+import { EmbedPage } from './pages/EmbedPage'
 import { HomePage } from './pages/HomePage'
 import { TranslatePage } from './pages/TranslatePage'
 
@@ -9,6 +10,7 @@ const TITLES: Record<string, string> = {
   '/': 'Manga Translation',
   '/align': 'Manga Translation · Align & Crop',
   '/translate': 'Manga Translation · Translate',
+  '/embed': 'Manga Translation · Embed',
 }
 
 export default function App() {
@@ -21,6 +23,7 @@ export default function App() {
   if (path === '/') return <HomePage />
   if (path === '/align') return <AlignPage />
   if (path === '/translate') return <TranslatePage />
+  if (path === '/embed') return <EmbedPage />
   return <NotFound path={path} />
 }
 

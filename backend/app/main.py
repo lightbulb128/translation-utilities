@@ -1,18 +1,29 @@
 from __future__ import annotations
 
+import io
 import threading
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 
 from . import align
+from . import embed_render
+from .comfy import ComfyClient, plan_crop
+from .embed_config import load_config
+from .embed_store import EmptyRawDirectoryError as EmbedEmptyRawError
+from .embed_store import EmbedStore, new_layer_id
 from .jobs import Jobs
 from .llm import ResponsesProvider, available_models
 from .models import (
     BubbleOCRRequest,
+    EmbedExportRequest,
+    EmbedPageDoc,
+    EmbedRasterLayer,
+    EmbedRemoveRequest,
     ExportRequest,
     GenerateRequest,
     LabelPlusExportRequest,
@@ -343,6 +354,253 @@ def translate_page_image(
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="unknown page") from exc
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000"})
+
+
+def embed_store() -> EmbedStore:
+    try:
+        return EmbedStore(workspace().root)
+    except EmbedEmptyRawError as exc:
+        raise HTTPException(status_code=409, detail="") from exc
+
+
+def _embed_layer(store: EmbedStore, page_id: str, layer_id: str):
+    document = store.load_document(page_id)
+    for layer in document.layers:
+        if layer.id == layer_id:
+            return document, layer
+    raise HTTPException(status_code=404, detail="unknown layer")
+
+
+@app.get("/api/embed/pages")
+def embed_pages() -> dict:
+    return embed_store().info().model_dump()
+
+
+@app.get("/api/embed/status")
+def embed_status() -> dict:
+    config = load_config()
+    reachable, workflow_error, message = ComfyClient(config.comfy).probe()
+    font_ready = bool(config.text.font and config.text.font.is_file())
+    if not font_ready:
+        message = f"{message} No CJK font configured; text layers cannot render.".strip()
+    return {
+        "comfyReachable": reachable,
+        "workflow": str(config.comfy.workflow),
+        "workflowError": workflow_error,
+        "fontReady": font_ready,
+        "fontName": config.text.psd_font_name,
+        "message": message,
+    }
+
+
+@app.get("/api/embed/pages/{page_id}")
+def embed_page(page_id: str) -> dict:
+    return embed_store().load_document(page_id).model_dump()
+
+
+@app.put("/api/embed/pages/{page_id}")
+def embed_save_page(page_id: str, document: EmbedPageDoc) -> dict:
+    store = embed_store()
+    try:
+        store.save_document(page_id, document)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return store.load_document(page_id).model_dump()
+
+
+@app.get("/api/embed/pages/{page_id}/image")
+def embed_page_image(
+    page_id: str,
+    size: str = Query("mid", pattern="^(thumb|mid|hi)$"),
+) -> FileResponse:
+    store = embed_store()
+    try:
+        path = store.ensure_preview(page_id, size)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000"})
+
+
+@app.get("/api/embed/pages/{page_id}/layers/{layer_id}/image")
+def embed_layer_image(page_id: str, layer_id: str) -> FileResponse:
+    store = embed_store()
+    _, layer = _embed_layer(store, page_id, layer_id)
+    if layer.kind != "raster":
+        raise HTTPException(status_code=404, detail="not a raster layer")
+    path = store.raster_path(page_id, layer)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="layer pixels are missing")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=31536000"})
+
+
+@app.get("/api/embed/pages/{page_id}/layers/{layer_id}/mask")
+def embed_layer_mask(page_id: str, layer_id: str) -> FileResponse:
+    store = embed_store()
+    _, layer = _embed_layer(store, page_id, layer_id)
+    if layer.kind != "raster" or not layer.mask:
+        raise HTTPException(status_code=404, detail="layer has no mask")
+    path = store.layer_path(page_id, layer.mask)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="mask is missing")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=31536000"})
+
+
+@app.put("/api/embed/pages/{page_id}/layers/{layer_id}/mask")
+async def embed_save_mask(page_id: str, layer_id: str, request: Request) -> dict:
+    store = embed_store()
+    _, layer = _embed_layer(store, page_id, layer_id)
+    if layer.kind != "raster":
+        raise HTTPException(status_code=400, detail="only raster layers have masks")
+    data = await request.body()
+    if not data or len(data) > 96 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="mask payload is empty or too large")
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            size = image.size
+    except Exception as exc:  # noqa: BLE001 - any decode failure is a 422
+        raise HTTPException(status_code=422, detail=f"cannot decode mask: {exc}") from exc
+    try:
+        with Image.open(store.raster_path(page_id, layer)) as source:
+            natural = source.size
+    except OSError as exc:
+        raise HTTPException(status_code=404, detail="layer pixels are missing") from exc
+    if size != natural:
+        raise HTTPException(
+            status_code=422,
+            detail=f"mask is {size[0]}x{size[1]}, layer pixels are {natural[0]}x{natural[1]}",
+        )
+    name = store.write_mask(page_id, layer_id, data)
+    document = store.load_document(page_id)
+    for item in document.layers:
+        if item.id == layer_id and item.kind == "raster":
+            item.mask = name
+    store.save_document(page_id, document)
+    return {"ok": True, "mask": name}
+
+
+@app.get("/api/embed/pages/{page_id}/layers/{layer_id}/text")
+def embed_layer_text(page_id: str, layer_id: str) -> Response:
+    store = embed_store()
+    _, layer = _embed_layer(store, page_id, layer_id)
+    if layer.kind != "text":
+        raise HTTPException(status_code=404, detail="not a text layer")
+    config = load_config()
+    try:
+        data, _ = embed_render.render_text(layer, config, store.text_cache_dir())
+    except (RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/embed/pages/{page_id}/sync")
+def embed_sync(page_id: str) -> dict:
+    store = embed_store()
+    config = load_config()
+    try:
+        created = store.seed_text_layers(page_id, font_size=config.text.default_font_size)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"created": len(created), "layers": [layer.id for layer in created]}
+
+
+def _run_remove(store: EmbedStore, page_id: str, request: EmbedRemoveRequest, job, config) -> dict:
+    page = store.page(page_id)
+    client = ComfyClient(config.comfy)
+    created: list[EmbedRasterLayer] = []
+    with Image.open(page.path) as source:
+        image = source.convert("RGB")
+        counter = sum(1 for layer in store.load_document(page_id).layers if layer.kind == "raster")
+        job.progress(0, len(request.regions), "starting")
+        for index, region in enumerate(request.regions, start=1):
+            job.check_cancelled()
+            plan = plan_crop(
+                (region.x, region.y, region.w, region.h),
+                page.width,
+                page.height,
+                config.comfy.padding,
+            )
+            patch = client.remove_text(
+                image,
+                plan,
+                job_id=f"{job.id}-{index}",
+                check_cancel=job.check_cancelled,
+                prompt=request.prompt,
+            )
+            layer_id = new_layer_id("patch")
+            buffer = io.BytesIO()
+            patch.save(buffer, format="PNG")
+            image_name = store.write_patch(page_id, layer_id, buffer.getvalue())
+            counter += 1
+            created.append(
+                EmbedRasterLayer(
+                    id=layer_id,
+                    name=f"Patch {counter}",
+                    x=region.x,
+                    y=region.y,
+                    w=region.w,
+                    h=region.h,
+                    image=image_name,
+                )
+            )
+            job.progress(index, len(request.regions), f"region {index}")
+
+    document = store.load_document(page_id)
+    document.layers.extend(created)
+    document.sourceVersion = store.source_version(page_id)
+    store.save_document(page_id, document)
+    return {"page": page_id, "layers": [layer.id for layer in created]}
+
+
+@app.post("/api/embed/pages/{page_id}/remove")
+def embed_remove(page_id: str, request: EmbedRemoveRequest) -> dict:
+    store = embed_store()
+    try:
+        store.page(page_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    config = load_config()
+    job = _jobs.submit(
+        "embed-remove",
+        lambda current: _run_remove(store, page_id, request, current, config),
+    )
+    return job.snapshot()
+
+
+def _run_export(store: EmbedStore, page_ids: list[str], fmt: str, job, config) -> dict:
+    job.progress(0, len(page_ids))
+    files: list[str] = []
+    for index, page_id in enumerate(page_ids, start=1):
+        job.check_cancelled()
+        result = embed_render.export_page(store, page_id, config, fmt, overwrite=True)
+        files.append(result["filename"])
+        job.progress(index, len(page_ids), result["filename"])
+    return {"files": files, "dir": str(store.export_dir), "format": fmt}
+
+
+@app.post("/api/embed/export")
+def embed_export(request: EmbedExportRequest) -> dict:
+    store = embed_store()
+    page_ids = [pid for pid in request.pageIds if pid in store.by_id] or [page.id for page in store.pages]
+    suffix = "psd" if request.format == "psd" else "png"
+    existing = [store.export_path(pid, suffix).name for pid in page_ids if store.export_path(pid, suffix).exists()]
+    if existing and not request.overwrite:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{len(existing)} {suffix.upper()} file(s) already exist in {store.export_dir}",
+        )
+    config = load_config()
+    job = _jobs.submit(
+        "embed-export",
+        lambda current: _run_export(store, page_ids, request.format, current, config),
+    )
+    return job.snapshot()
+
+
+@app.get("/api/embed/export/status")
+def embed_export_status(pageIds: str = "", format: str = Query("psd", pattern="^(psd|png)$")) -> dict:
+    return embed_render.export_status(embed_store(), [pid for pid in pageIds.split(",") if pid], format)
 
 
 @app.get("/api/jobs/{job_id}")

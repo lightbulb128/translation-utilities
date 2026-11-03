@@ -44,6 +44,7 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
   const imageUrl = api.translateImageUrl(page.id, 'hi', page.sourceVersion)
   const image = imageResult.url === imageUrl ? imageResult.image : null
   const imageError = imageResult.url === imageUrl && imageResult.error
+  const pixelated = !!image && (page.width * view.scale) / image.naturalWidth > 1
   const selectedBubble = bubbles.find((bubble) => bubble.id === selectedId)
   const hoveredBubble = bubbles.find((bubble) => bubble.id === hoveredId)
 
@@ -290,7 +291,7 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
         }}
         style={{ cursor }}
       >
-        <Layer listening={false}>
+        <Layer listening={false} imageSmoothingEnabled={!pixelated}>
           {image ? <KonvaImage image={image} width={page.width} height={page.height} /> : null}
         </Layer>
         <Layer>

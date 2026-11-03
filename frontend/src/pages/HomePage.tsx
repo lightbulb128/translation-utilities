@@ -40,9 +40,9 @@ const ENTRIES: Entry[] = [
     path: '/embed',
     step: 'Step 5',
     title: 'Embed',
-    description: 'Wipe the source text and typeset the translation.',
+    description: 'Wipe background text with patches, typeset the translation, export layered PSDs.',
     icon: Layers,
-    status: 'soon',
+    status: 'ready',
   },
 ]
 
