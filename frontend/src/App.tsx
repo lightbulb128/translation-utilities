@@ -1,0 +1,39 @@
+import { useEffect } from 'react'
+import { Link } from './components/Link'
+import { useRoute } from './lib/router'
+import { AlignPage } from './pages/AlignPage'
+import { HomePage } from './pages/HomePage'
+
+const TITLES: Record<string, string> = {
+  '/': 'Manga Translation',
+  '/align': 'Manga Translation · Align & Crop',
+}
+
+export default function App() {
+  const path = useRoute()
+
+  useEffect(() => {
+    document.title = TITLES[path] ?? 'Manga Translation'
+  }, [path])
+
+  if (path === '/') return <HomePage />
+  if (path === '/align') return <AlignPage />
+  return <NotFound path={path} />
+}
+
+function NotFound({ path }: { path: string }) {
+  return (
+    <div className="grid h-full place-items-center bg-ink-950 p-8">
+      <div className="text-center">
+        <p className="font-mono text-[12px] text-ink-600">{path}</p>
+        <h1 className="mt-2 text-sm font-semibold text-white">No page at this address</h1>
+        <Link
+          to="/"
+          className="mt-4 inline-block rounded-md border border-ink-700 px-3 py-1.5 text-[12px] text-ink-300 transition hover:border-ink-500 hover:text-white"
+        >
+          Back to the index
+        </Link>
+      </div>
+    </div>
+  )
+}

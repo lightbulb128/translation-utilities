@@ -1,0 +1,21 @@
+# sample workspace with copyrighted scans
+workspace_example
+
+# python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# app-generated data inside a workspace
+.cache/
+
+# editor
+.vscode/
+.idea/
+Thumbs.db

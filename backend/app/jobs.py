@@ -1,0 +1,83 @@
+"""Minimal in-process job runner with progress polling."""
+
+from __future__ import annotations
+
+import threading
+import time
+import traceback
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from typing import Callable
+
+MAX_JOBS = 40
+
+
+class Job:
+    def __init__(self, kind: str) -> None:
+        self.id = uuid.uuid4().hex[:12]
+        self.kind = kind
+        self.status = "queued"
+        self.total = 0
+        self.done = 0
+        self.current: str | None = None
+        self.message = ""
+        self.errors: list[str] = []
+        self.result: dict | None = None
+        self.created = time.time()
+        self.updated = self.created
+
+    def progress(self, done: int, total: int | None = None, current: str | None = None) -> None:
+        self.done = done
+        if total is not None:
+            self.total = total
+        self.current = current
+        self.updated = time.time()
+
+    def snapshot(self) -> dict:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "status": self.status,
+            "total": self.total,
+            "done": self.done,
+            "current": self.current,
+            "message": self.message,
+            "errors": self.errors,
+            "result": self.result,
+            "updated": self.updated,
+        }
+
+
+class Jobs:
+    def __init__(self, workers: int = 2) -> None:
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="job")
+        self._jobs: dict[str, Job] = {}
+        self._order: list[str] = []
+        self._lock = threading.Lock()
+
+    def submit(self, kind: str, work: Callable[[Job], dict | None]) -> Job:
+        job = Job(kind)
+        with self._lock:
+            self._jobs[job.id] = job
+            self._order.append(job.id)
+            while len(self._order) > MAX_JOBS:
+                self._jobs.pop(self._order.pop(0), None)
+        self._pool.submit(self._run, job, work)
+        return job
+
+    def _run(self, job: Job, work: Callable[[Job], dict | None]) -> None:
+        job.status = "running"
+        job.updated = time.time()
+        try:
+            result = work(job)
+            job.result = result
+            job.status = "done"
+        except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+            job.status = "error"
+            job.errors.append(f"{type(exc).__name__}: {exc}")
+            job.errors.append(traceback.format_exc(limit=3))
+        finally:
+            job.updated = time.time()
+
+    def get(self, job_id: str) -> Job | None:
+        return self._jobs.get(job_id)
