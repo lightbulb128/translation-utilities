@@ -41,6 +41,7 @@ from .models import (
 )
 from . import labelplus
 from . import translate as translate_ops
+from .patch_api import router as patch_router
 from .translate_store import EmptyRawDirectoryError, TranslateStore
 from .workspace import Workspace
 
@@ -51,9 +52,13 @@ app = FastAPI(title="Manga Translation Utilities", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    # The Photoshop plugin (and anything else on this machine) talks to the
+    # patch routes from a UXP panel, which sends no browser Origin.
+    allow_origin_regex=r"^(https?://(127\.0\.0\.1|localhost)(:\d+)?|null)$",
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(patch_router)
 
 _state: dict[str, object] = {"workspace": None}
 _jobs = Jobs(workers=2)

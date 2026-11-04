@@ -190,6 +190,41 @@ def _find_nodes(api: dict, class_type: str) -> list[str]:
     return [node_id for node_id, node in api.items() if node.get("class_type") == class_type]
 
 
+def _resolve_prompt(api: dict, value: object, depth: int = 0) -> str:
+    """Follow a conditioning link until the CLIPTextEncode that produced it."""
+    while depth < 8:
+        if not isinstance(value, list) or not value:
+            return ""
+        node = api.get(str(value[0]))
+        if not isinstance(node, dict):
+            return ""
+        if node.get("class_type") == "CLIPTextEncode":
+            text = (node.get("inputs") or {}).get("text")
+            return text if isinstance(text, str) else ""
+        inputs = node.get("inputs") or {}
+        link = next((inputs[key] for key in ("conditioning", "positive", "negative") if key in inputs), None)
+        if link is None:
+            return ""
+        value = link
+        depth += 1
+    return ""
+
+
+def workflow_prompt(api: dict) -> str:
+    """The positive prompt a graph would send, used to pre-fill the plugin dialog."""
+    for node in api.values():
+        if isinstance(node, dict) and node.get("class_type") == "KSampler":
+            text = _resolve_prompt(api, (node.get("inputs") or {}).get("positive"))
+            if text:
+                return text
+    for node in api.values():
+        if isinstance(node, dict) and node.get("class_type") == "CLIPTextEncode":
+            text = (node.get("inputs") or {}).get("text")
+            if isinstance(text, str) and text:
+                return text
+    return ""
+
+
 class ComfyClient:
     def __init__(self, config: ComfyConfig) -> None:
         self.config = config

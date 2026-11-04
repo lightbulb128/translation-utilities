@@ -1,0 +1,50 @@
+{
+  "manifestVersion": 5,
+  "id": "com.local.translation-utilities.comfypatch",
+  "name": "ComfyUI Text Removal",
+  "version": "0.1.0",
+  "main": "index.html",
+  "host": {
+    "app": "PS",
+    "minVersion": "25.0.0"
+  },
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "comfyPatchPanel",
+      "label": {
+        "default": "ComfyUI Text Removal"
+      },
+      "minimumSize": { "width": 320, "height": 380 },
+      "maximumSize": { "width": 1400, "height": 1600 },
+      "preferredDockedSize": { "width": 360, "height": 560 },
+      "preferredFloatingSize": { "width": 360, "height": 560 },
+      "icons": [
+        { "width": 23, "height": 23, "path": "icons/icon_D.png", "scale": [1, 2], "theme": ["darkest", "dark", "medium"] },
+        { "width": 23, "height": 23, "path": "icons/icon_N.png", "scale": [1, 2], "theme": ["lightest", "light"] }
+      ]
+    }
+  ],
+  "requiredPermissions": {
+    "network": {
+      "domains": [
+        "localhost",
+        "127.0.0.1",
+        "localhost:8010",
+        "127.0.0.1:8010",
+        "localhost:8000",
+        "127.0.0.1:8000",
+        "http://localhost",
+        "http://127.0.0.1",
+        "http://localhost:8010",
+        "http://127.0.0.1:8010",
+        "http://localhost:8010/api/",
+        "http://127.0.0.1:8010/api/",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "http://localhost:8000/api/",
+        "http://127.0.0.1:8000/api/"
+      ]
+    }
+  }
+}

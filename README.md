@@ -270,6 +270,15 @@ working. A missing `embed.json` falls back to the bundled workflow and the first
 CJK font found in the system font folder. The sidebar reports whether ComfyUI and
 the font are usable.
 
+### The same patches inside Photoshop
+
+`ps-plugin/` is a small UXP panel (Photoshop 25+) that drives the same workflow
+without the gallery: select a region on any layer, confirm padding/feather/prompt
+in a dialog, and the patch arrives as a new pixel layer over the selection. It
+asks the local sidecar for both the crop plan and the removal
+(`.\ps-plugin\start-server.ps1`, `127.0.0.1:8010`), so nothing about ComfyUI is
+duplicated. Setup and limits: [ps-plugin/README.md](ps-plugin/README.md).
+
 ## Step 2: Align & Crop
 
 **Nothing is computed on load.** A page opens at angle `0` with the crop covering

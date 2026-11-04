@@ -38,8 +38,10 @@ workflow is split into four independent pages, one per pipeline step:
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (91 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (99 today)
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
+.\ps-plugin\start-server.ps1                             # plugin sidecar, 127.0.0.1:8010
+cd ps-plugin; node --test "test/*.test.js"               # plugin pixel helpers
 cd frontend; npm run build                                # tsc -b && vite build
 cd frontend; npx oxlint src                               # lint
 ```
@@ -67,6 +69,7 @@ backend/app/
   embed_config.py embed.json (ComfyUI url/workflow, font, text size) defaults
   font_info.py    CLI: resolved PostScript name + font type/script for a font
   comfy.py     ComfyUI adapter: UI->API workflow conversion, queue, poll, crop plan
+  patch_api.py Photoshop-plugin sidecar: /api/patch plan + remove on raw pixels
   psd.py       minimal PSD writer: pixel layers + masks + editable vertical text
   psd_templates/txt2_template.bin   Photoshop Txt2 payload (opt-in text engine)
   workflows/remove_text.api.json  default Flux Kontext removal workflow (API format)
@@ -82,6 +85,16 @@ frontend/src/
                EmbedCanvas (layers, eraser, tint), EmbedSidebar, EmbedTopBar…
   store.ts     zustand: workspace state, autosave, job polling, generate options
   api.ts       typed fetch wrappers  Emirror changes here with models.py
+```
+
+```
+ps-plugin/     Photoshop UXP panel for the same removal workflow (README there)
+  manifest.json   UXP manifest v5: panel entrypoint + loopback network permission
+  index.html      panel shell + the confirmation dialog
+  main.js         selection -> /api/patch/plan -> /api/patch/remove -> new layer
+  lib/pixels.js   base64, alpha feathering; unit-tested with node --test
+  test/           node --test files for the helpers
+  start-server.ps1  runs backend/app/patch_api.py on 127.0.0.1:8010
 ```
 
 Workspace on disk: `scan/` (never modified), `cut/` (step 2 output +
@@ -192,6 +205,17 @@ proxies, rendered text).
   127.0.0.1 and treat the opened workspace root as the security boundary.
 - **One shared type surface.** Changing a request/response means editing both
   `backend/app/models.py` and `frontend/src/api.ts`.
+- **The Photoshop plugin reuses the black box.** `ps-plugin/` must not re-implement
+  workflow conversion or crop planning: it asks `backend/app/patch_api.py` for the
+  padded crop rect, sends raw pixels (base64, no PNG codec in the UXP sandbox) and
+  gets raw patch pixels back. Change one side of `/api/patch/*` and you must change
+  the other. It needs Photoshop 25+ (UXP); PS CC 2019 cannot host it.
+- **UXP host rules (each one cost a Photoshop crash on 26.8.1).** No
+  `<dialog>.showModal()` — clicks inside it never reach JS; use the in-panel
+  overlay. Never poll host DOM getters from a timer. Never do file I/O inside
+  `executeAsModal` (only `console.log` there). Icons must exist as `@1x`/`@2x`
+  siblings of the manifest path, and the network permission list needs bare
+  `localhost` / `127.0.0.1` entries. `ps-plugin/README.md` has the detail.
 - **Routing** is a ~40-line `pushState` helper (`lib/router.ts` + `components/Link.tsx`).
   Add a route in `App.tsx` and a card in `pages/HomePage.tsx`; the backend's SPA
   fallback already serves any path.
@@ -277,16 +301,27 @@ proxies, rendered text).
 - Step 5 text seeding can use one uniform font size (`text.defaultFontSize`)
   instead of fitting each bubble, and `python -m app.font_info` explains the
   `text` block for any font file.
+- Photoshop plugin (`ps-plugin/`, UXP panel, PS 25+): select a region, confirm
+  padding / feather / prompt in a dialog, and the Flux Kontext patch lands on a new
+  `Comfy patch N` pixel layer over the selection. It talks to
+  `backend/app/patch_api.py` (`python -m app.patch_api`, port 8010, also mounted
+  in the main app) which owns the crop planning and the ComfyUI call, so the
+  panel and Step 5 cannot drift. Pixels travel as base64 raw bytes both ways.
+  A *Self-test pixels* button exercises the native path without ComfyUI, and
+  every step is traced to the UXP log and to `/api/patch/mark`
+  (`%TEMP%\comfy-patch-trace.log`) so a native crash still says where it died.
 - Step 5 PSD text compatibility: `TySh`/EngineData now match Photoshop's own
   encoding byte for byte (class-ID form, float formatting, style sheets, `luni`
   padding, single-pass string escaping), patch/text layers export with readable
   names, and the document-level `Txt2` cache is no longer written (it made the
   file fail to open).
-- 91 backend tests (geometry, detection, generate/export, translation storage,
+- 99 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
-  crop planning, workflow conversion, PSD round-trip through `psd-tools`).
-  Frontend TypeScript build passes.
+  crop planning, workflow conversion, PSD round-trip through `psd-tools`, the
+  plugin sidecar's plan/remove/mark contract and prompt extraction).
+  Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
+  base64/alpha helpers.
 
 ### TODO
 
@@ -296,6 +331,11 @@ proxies, rendered text).
 - **Step 5 follow-ups**: per-text-block font/size presets, a "hide text" toggle for
   comparing against the scan, undo/redo for layer and mask edits, and batch
   removal across pages.
+- **Photoshop plugin follow-ups**: batch mode (run over every selection in a
+  layer / all selected layers), a seed field, an inline before/after preview
+  before inserting, and a signed `.ccx` so it installs without the UXP Developer
+  Tool. Verify the imaging calls on a CMYK page — only grayscale and RGB
+  documents have been exercised.
 - **PSD fidelity**: the type layers carry Photoshop's own structures and open as
   editable text; glyph positions still come from our own layout, so Photoshop's
   re-render can shift slightly. Re-check the file in Photoshop after any change to

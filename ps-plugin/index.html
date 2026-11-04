@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="panel">
+      <header class="panel__head">
+        <div>
+          <h1>ComfyUI text removal</h1>
+          <p class="muted">Flux Kontext patch from the local ComfyUI queue.</p>
+        </div>
+        <span id="health-dot" class="dot dot--idle" title="Backend status"></span>
+      </header>
+
+      <p id="hint" class="hint">Select the region you want cleaned up, then press the button.</p>
+      <p id="doc-line" class="muted small"></p>
+
+      <button id="run-button" class="button button--primary" type="button">Remove text in selection…</button>
+
+      <button id="toggle-connection" class="link-button" type="button">Connection</button>
+      <div id="connection" class="settings hidden">
+        <label class="field">
+          <span>Sidecar URL</span>
+          <input id="server" type="text" spellcheck="false" />
+        </label>
+        <p class="muted small">
+          Start it with <code>ps-plugin\start-server.ps1</code>. Only loopback URLs listed in
+          <code>manifest.json</code> are permitted.
+        </p>
+        <div class="row">
+          <button id="recheck" class="button" type="button">Test connection</button>
+          <button id="selftest-button" class="button" type="button">Self-test pixels</button>
+        </div>
+      </div>
+
+      <p id="log" class="log" role="status"></p>
+
+      <div id="result" class="result hidden">
+        <img id="result-image" alt="Generated patch" />
+        <span id="result-caption" class="muted small"></span>
+      </div>
+    </div>
+
+    <div id="confirm" class="dialog hidden" role="dialog" aria-modal="true">
+      <h2>Remove text in selection</h2>
+      <p id="selection-line" class="selected"></p>
+
+      <label class="field">
+        <span>Source pixels</span>
+        <select id="source">
+          <option value="composite">Document composite (what you see)</option>
+          <option value="layer">Active layer only</option>
+        </select>
+      </label>
+
+      <div class="row">
+        <label class="field">
+          <span>Context padding %</span>
+          <input id="padding" type="number" min="0" max="40" step="1" />
+        </label>
+        <label class="field">
+          <span>Feather px</span>
+          <input id="feather" type="number" min="0" max="64" step="1" />
+        </label>
+      </div>
+
+      <label class="field">
+        <span>Prompt</span>
+        <textarea id="prompt" rows="3" spellcheck="false"></textarea>
+      </label>
+
+      <p id="dialog-status" class="log"></p>
+
+      <div class="dialog__actions">
+        <button id="cancel-button" class="button" type="button">Cancel</button>
+        <button id="confirm-button" class="button button--primary" type="button">Generate patch</button>
+      </div>
+    </div>
+
+    <script src="lib/pixels.js"></script>
+    <script src="main.js"></script>
+  </body>
+</html>
