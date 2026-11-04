@@ -79,6 +79,40 @@ Settings (server URL, padding, feather, source, prompt) are remembered per user.
 - `embed.json` still decides the ComfyUI URL, workflow path, timeout and padding
   default — the panel only overrides padding per run.
 
+## Installing it permanently (no UXP Developer Tool)
+
+Photoshop side-loads *unpacked* UXP plugins from a per-user folder — its own startup
+log names it (`upic::Loading plugins from user fallback plugins folder`):
+
+```
+%APPDATA%\Adobe\UXP\Plugins\External\<plugin-id>\
+```
+
+So installing is a copy:
+
+```powershell
+.\ps-plugin\install.ps1              # copies the panel into that folder
+.\ps-plugin\install.ps1 -Uninstall   # removes it again
+```
+
+Restart Photoshop once and **Plugins → ComfyUI Text Removal** is there on every
+launch, with no developer tool in sight. Re-run the script after editing the plugin
+(Photoshop reads the folder at startup, so a restart picks up changes).
+
+Two other paths exist but do not work for an unsigned plugin:
+
+- `<Photoshop>\Required\UXP\<id>\` is scanned (its manifest is parsed) but the plugin
+  is never listed, because that folder is for Adobe's signed built-ins.
+- A packaged `.ccx` (UDT **⋯ → Package**) installs through Creative Cloud, which only
+  handles apps inside its own install locations — it does not see a Photoshop
+  installed elsewhere (e.g. `C:\Softwares\Adobe\…`). Packaging is still the route to
+  publish: that needs a plugin id from the Developer Distribution portal.
+
+The sidecar is separate from the plugin and still has to run:
+`.\ps-plugin\start-server.ps1`. To have it ready after login, drop a shortcut to
+that script into `shell:startup`. If it is not running, the panel simply shows a red
+dot and "Sidecar unreachable" instead of failing silently.
+
 ## Troubleshooting
 
 | Symptom | Fix |

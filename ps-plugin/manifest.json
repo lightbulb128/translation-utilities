@@ -8,6 +8,14 @@
     "app": "PS",
     "minVersion": "25.0.0"
   },
+  "icons": [
+    {
+      "width": 48,
+      "height": 48,
+      "path": "icons/plugin.png",
+      "scale": [1, 2]
+    }
+  ],
   "entrypoints": [
     {
       "type": "panel",

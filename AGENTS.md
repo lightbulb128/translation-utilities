@@ -95,6 +95,8 @@ ps-plugin/     Photoshop UXP panel for the same removal workflow (README there)
   lib/pixels.js   base64, alpha feathering; unit-tested with node --test
   test/           node --test files for the helpers
   start-server.ps1  runs backend/app/patch_api.py on 127.0.0.1:8010
+  install.ps1     copies the panel to %APPDATA%\Adobe\UXP\Plugins\External (no UDT)
+  dist/           packaged .ccx output (gitignored)
 ```
 
 Workspace on disk: `scan/` (never modified), `cut/` (step 2 output +
@@ -209,7 +211,11 @@ proxies, rendered text).
   workflow conversion or crop planning: it asks `backend/app/patch_api.py` for the
   padded crop rect, sends raw pixels (base64, no PNG codec in the UXP sandbox) and
   gets raw patch pixels back. Change one side of `/api/patch/*` and you must change
-  the other. It needs Photoshop 25+ (UXP); PS CC 2019 cannot host it.
+  the other. It needs Photoshop 25+ (UXP); PS CC 2019 cannot host it. Install/refresh
+  with `ps-plugin\install.ps1` — it copies the panel to
+  `%APPDATA%\Adobe\UXP\Plugins\External\<id>`, which Photoshop's own log calls the
+  "user fallback plugins folder"; that is the only unpacked-plugin location it loads
+  without a signed `.ccx` (PS installed outside CC's folders cannot install one).
 - **UXP host rules (each one cost a Photoshop crash on 26.8.1).** No
   `<dialog>.showModal()` — clicks inside it never reach JS; use the in-panel
   overlay. Never poll host DOM getters from a timer. Never do file I/O inside
@@ -333,9 +339,11 @@ proxies, rendered text).
   removal across pages.
 - **Photoshop plugin follow-ups**: batch mode (run over every selection in a
   layer / all selected layers), a seed field, an inline before/after preview
-  before inserting, and a signed `.ccx` so it installs without the UXP Developer
-  Tool. Verify the imaging calls on a CMYK page — only grayscale and RGB
-  documents have been exercised.
+  before inserting. It installs with `ps-plugin\install.ps1` (user fallback plugin
+  folder, no UDT); publishing to the Marketplace would need a registered plugin id
+  plus UDT → Package → `.ccx` (`ps-plugin/dist/`, gitignored), which only installs
+  through Creative Cloud on CC-managed Photoshop builds. Verify the imaging calls
+  on a CMYK page — only grayscale and RGB documents have been exercised.
 - **PSD fidelity**: the type layers carry Photoshop's own structures and open as
   editable text; glyph positions still come from our own layout, so Photoshop's
   re-render can shift slightly. Re-check the file in Photoshop after any change to
