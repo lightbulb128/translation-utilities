@@ -35,6 +35,7 @@
   --canvas-accent-faint: rgba(86, 184, 255, 0.05);
   --canvas-anchor: #0e1116;
   --canvas-warn: #ffb020;
+  --canvas-warn-soft: rgba(255, 176, 32, 0.12);
   --canvas-danger: #ff6b6b;
   --canvas-cursor: #ffffff;
   --canvas-halo: #05070b;
@@ -72,6 +73,7 @@
   --canvas-accent-faint: rgba(26, 111, 196, 0.06);
   --canvas-anchor: #ffffff;
   --canvas-warn: #b26a00;
+  --canvas-warn-soft: rgba(178, 106, 0, 0.12);
   --canvas-danger: #c62828;
   --canvas-cursor: #1a2230;
   --canvas-halo: #ffffff;

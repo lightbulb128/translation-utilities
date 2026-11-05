@@ -3,6 +3,7 @@ import type { TranslateBubble } from '../api'
 
 type Props = {
   bubble: TranslateBubble | null
+  index: number
   busy?: boolean
   onChange: (patch: Partial<TranslateBubble>) => void
   onReOCR?: () => void
@@ -11,11 +12,11 @@ type Props = {
 const fieldClass =
   'w-full rounded-md border border-ink-700 bg-ink-850 px-2.5 py-2 text-[11px] text-ink-0 outline-none placeholder:text-ink-600 focus:border-accent-500'
 
-export function BubbleEditor({ bubble, busy = false, onChange, onReOCR }: Props) {
+export function BubbleEditor({ bubble, index, busy = false, onChange, onReOCR }: Props) {
   if (!bubble) {
     return (
       <section className="px-4 py-4 text-[11px] leading-relaxed text-ink-500">
-        Select a region to edit its speaker, original text and translated text.
+        Select a region to edit its type, original text and translated text.
       </section>
     )
   }
@@ -24,7 +25,7 @@ export function BubbleEditor({ bubble, busy = false, onChange, onReOCR }: Props)
     <section className="space-y-3 px-4 py-3">
       <div className="flex items-center justify-between">
         <h3 className="text-[11px] font-semibold uppercase tracking-wide text-ink-300">
-          Region {bubble.order + 1}
+          Region {index + 1}
         </h3>
         <span className="font-mono text-[9px] text-ink-600">
           {bubble.box.w} × {bubble.box.h}
@@ -51,15 +52,6 @@ export function BubbleEditor({ bubble, busy = false, onChange, onReOCR }: Props)
           <option value="inside_bubble">Inside Bubble</option>
           <option value="outside_bubble">Outside Bubble</option>
         </select>
-      </label>
-      <label className="block space-y-1">
-        <span className="text-[10px] text-ink-400">Speaker</span>
-        <input
-          value={bubble.speaker}
-          onChange={(event) => onChange({ speaker: event.target.value })}
-          placeholder="Character, narrator, SFX, sign, etc."
-          className={fieldClass}
-        />
       </label>
       <label className="block space-y-1">
         <span className="text-[10px] text-ink-400">Original text</span>

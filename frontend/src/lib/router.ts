@@ -8,6 +8,24 @@ export function normalizePath(pathname: string) {
   return pathname.replace(/\/+$/, '') || '/'
 }
 
+export function getPageIdFromUrl() {
+  return new URLSearchParams(window.location.search).get('page')
+}
+
+export function setPageIdInUrl(pageId: string | null) {
+  const url = new URL(window.location.href)
+  if (pageId) url.searchParams.set('page', pageId)
+  else url.searchParams.delete('page')
+  if (url.href !== window.location.href) {
+    window.history.replaceState(window.history.state, '', url)
+  }
+}
+
+export function resolvePageIdFromUrl(pages: readonly { id: string }[]) {
+  const requested = getPageIdFromUrl()
+  return requested && pages.some((page) => page.id === requested) ? requested : (pages[0]?.id ?? null)
+}
+
 export function useRoute() {
   const [path, setPath] = useState(() => normalizePath(window.location.pathname))
 

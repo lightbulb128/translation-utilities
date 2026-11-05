@@ -152,6 +152,7 @@ def test_detection_scales_boxes_and_preserves_manual_annotations(tmp_path: Path)
     assert "Preserve all line breaks exactly as they appear" in detection_prompt
     assert "do not join lines, omit breaks, or reflow the text" in detection_prompt
     assert '"inside_bubble", "outside_bubble"' in json.dumps(provider.calls[0][1]["schema"])
+    assert "speaker" not in json.dumps(provider.calls[0][1]["schema"])
 
 
 def test_detection_uses_configured_image_cap_and_quality(tmp_path: Path) -> None:
@@ -203,7 +204,6 @@ def test_detection_accepts_alternate_region_keys_and_box_shapes(tmp_path: Path) 
     assert bubble.box.model_dump() == {"x": 12, "y": 36, "w": 36, "h": 72}
     assert bubble.kind == "outside_bubble"
     assert bubble.direction == "unknown"
-    assert bubble.speaker == "Sign"
     assert bubble.text == "出口"
 
 
@@ -432,7 +432,6 @@ def test_text_translation_uses_previous_pages_and_respects_locked_translation(tm
             id="previous",
             box={"x": 0, "y": 0, "w": 20, "h": 20},
             order=0,
-            speaker="Mio",
             text="行こう",
             translation="走吧",
         )
@@ -478,6 +477,7 @@ def test_text_translation_uses_previous_pages_and_respects_locked_translation(tm
     sent = provider.calls[0][0][0]["text"]
     assert "The heroine arrived at the station." in sent
     assert '"pageId": "01"' in sent and '"pageId": "02"' in sent
+    assert '"speaker"' not in sent
     assert "你好" not in sent
     saved = store.load_document("03")
     assert next(item for item in saved.bubbles if item.id == "locked").translation == "手動訳"
@@ -660,8 +660,9 @@ def test_reread_bubble_updates_source_text_without_touching_translation(tmp_path
     assert bubble.translation == "locked translation"
     assert bubble.translationLocked
     assert saved.ocrModel == "fake-model"
-    assert saved.ocrPromptVersion == "ocr.3"
+    assert saved.ocrPromptVersion == "ocr.4"
     assert list((tmp_path / ".cache" / "llm").glob("01-ocr-run-ocr.json"))
+    assert "speaker" not in json.dumps(provider.calls[0][1]["schema"])
     ocr_prompt = provider.calls[0][0][0]["text"]
     assert "preserve all line breaks exactly as shown" in ocr_prompt
     assert "do not join lines with spaces" in ocr_prompt

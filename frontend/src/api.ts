@@ -66,7 +66,6 @@ export type TranslateBubble = {
   box: TranslateBox
   kind: 'inside_bubble' | 'outside_bubble'
   direction: 'vertical' | 'horizontal' | 'unknown'
-  speaker: string
   order: number
   text: string
   translation: string

@@ -10,6 +10,7 @@ import { TranslateInspector } from '../components/TranslateInspector'
 import { TranslateLanding } from '../components/TranslateLanding'
 import { TranslateLeftPanel } from '../components/TranslateLeftPanel'
 import { TranslateTopBar } from '../components/TranslateTopBar'
+import { resolvePageIdFromUrl, setPageIdInUrl } from '../lib/router'
 import { useStore } from '../store'
 
 const AUTOSAVE_DELAY = 700
@@ -68,6 +69,7 @@ export function TranslatePage() {
 
   const selectPage = useCallback((id: string) => {
     setCurrentId(id)
+    setPageIdInUrl(id)
     setSelectedId(null)
     setPageError(null)
   }, [])
@@ -81,7 +83,9 @@ export function TranslatePage() {
     setDirtyIds({})
     setWorkSummary(workspaceInfo.workContext.summary)
     setWorkContextDirty(false)
-    setCurrentId(workspaceInfo.pages[0]?.id ?? null)
+    const currentPageId = resolvePageIdFromUrl(workspaceInfo.pages)
+    setCurrentId(currentPageId)
+    setPageIdInUrl(currentPageId)
     setSelectedId(null)
   }, [])
 
@@ -188,7 +192,6 @@ export function TranslatePage() {
         patch.box !== undefined ||
         patch.kind !== undefined ||
         patch.direction !== undefined ||
-        patch.speaker !== undefined ||
         patch.text !== undefined
       const nextPatch = {
         ...patch,
@@ -215,7 +218,6 @@ export function TranslatePage() {
         box,
         kind: 'inside_bubble',
         direction: 'unknown',
-        speaker: '',
         order,
         text: '',
         translation: '',
@@ -241,10 +243,14 @@ export function TranslatePage() {
     })
   }, [addBubble, page])
 
-  const deleteSelected = useCallback(() => {
-    if (!currentId || !document || !selectedId) return
+  const deleteSelected = useCallback((bubbleId = selectedId) => {
+    if (!currentId || !document || !bubbleId) return
+    const bubbles = document.bubbles
+      .filter((bubble) => bubble.id !== bubbleId)
+      .sort((a, b) => a.order - b.order)
+      .map((bubble, order) => ({ ...bubble, order }))
     updateDocument(currentId, {
-      bubbles: document.bubbles.filter((bubble) => bubble.id !== selectedId),
+      bubbles,
     })
     setSelectedId(null)
   }, [currentId, document, selectedId, updateDocument])
@@ -342,9 +348,11 @@ export function TranslatePage() {
 
   const movePage = useCallback(
     (delta: number) => {
-      if (!info || index < 0) return
+      if (!info || index < 0) return null
       const next = info.pages[index + delta]
-      if (next) selectPage(next.id)
+      if (!next) return null
+      selectPage(next.id)
+      return next.id
     },
     [index, info, selectPage],
   )
@@ -752,6 +760,7 @@ export function TranslatePage() {
           <TranslateFilmstrip pages={info.pages} currentId={currentId} onSelect={selectPage} />
         </div>
         <TranslateInspector
+          pageId={currentId}
           document={document}
           busyBubbleId={busyBubbleId}
           selectedId={selectedId}
@@ -761,6 +770,8 @@ export function TranslatePage() {
           onMoveBubble={moveBubble}
           onAddBubble={addBubbleAtCenter}
           onDeleteBubble={deleteSelected}
+          onPreviousPage={() => movePage(-1)}
+          onNextPage={() => movePage(1)}
         />
       </div>
       <Toasts />

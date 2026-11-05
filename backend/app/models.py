@@ -4,9 +4,9 @@ from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, model_validator
 
-DETECT_PROMPT_VERSION = "detect.3"
-TRANSLATE_PROMPT_VERSION = "translate.1"
-OCR_PROMPT_VERSION = "ocr.3"
+DETECT_PROMPT_VERSION = "detect.4"
+TRANSLATE_PROMPT_VERSION = "translate.2"
+OCR_PROMPT_VERSION = "ocr.4"
 
 
 class Crop(BaseModel):
@@ -86,7 +86,6 @@ class TranslateBubble(BaseModel):
     box: TranslateBox
     kind: Literal["inside_bubble", "outside_bubble"] = "inside_bubble"
     direction: Literal["vertical", "horizontal", "unknown"] = "unknown"
-    speaker: str = ""
     order: int = Field(ge=0)
     text: str = ""
     translation: str = ""
@@ -110,10 +109,6 @@ class TranslateBubble(BaseModel):
             migrated["kind"] = "outside_bubble"
         else:
             return migrated
-        if not migrated.get("speaker"):
-            role_labels = {"narration": "Narrator", "sfx": "SFX", "sign": "Sign"}
-            if normalized in role_labels:
-                migrated["speaker"] = role_labels[normalized]
         return migrated
 
 

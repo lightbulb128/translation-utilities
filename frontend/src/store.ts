@@ -9,6 +9,7 @@ import {
   type WorkspaceInfo,
 } from './api'
 import { clampCrop, rotatedSize } from './lib/geometry'
+import { resolvePageIdFromUrl, setPageIdInUrl } from './lib/router'
 
 export type Toast = { id: number; kind: 'error' | 'info'; message: string }
 
@@ -54,18 +55,19 @@ export const useStore = create<Store>((set, get) => ({
   setGenMode: (mode) => set({ genMode: mode }),
   setGenSize: (size) => set({ genSize: size }),
 
-  setInfo: (info, keepSelection = false) =>
-    set((state) => {
-      const previous = keepSelection && state.currentId ? state.currentId : null
-      const keep = previous && info?.pages.some((page) => page.id === previous)
-      return {
-        info,
-        currentId: keep ? previous : (info?.pages[0]?.id ?? null),
-        dirty: false,
-      }
-    }),
+  setInfo: (info, keepSelection = false) => {
+    const state = get()
+    const previous = keepSelection && state.currentId ? state.currentId : null
+    const keep = previous && info?.pages.some((page) => page.id === previous)
+    const currentId = keep ? previous : resolvePageIdFromUrl(info?.pages ?? [])
+    set({ info, currentId, dirty: false })
+    setPageIdInUrl(currentId)
+  },
 
-  select: (id) => set({ currentId: id }),
+  select: (id) => {
+    set({ currentId: id })
+    setPageIdInUrl(id)
+  },
 
   patchPage: (id, patch) =>
     set((state) => {

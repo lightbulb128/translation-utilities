@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { api, type PageInfo } from '../api'
+import { useHorizontalWheelScroll } from '../hooks/useHorizontalWheelScroll'
 
 type Props = {
   pages: PageInfo[]
@@ -9,13 +10,14 @@ type Props = {
 
 export function Filmstrip({ pages, currentId, onSelect }: Props) {
   const currentRef = useRef<HTMLButtonElement>(null)
+  const scrollRef = useHorizontalWheelScroll<HTMLDivElement>()
 
   useEffect(() => {
     currentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
   }, [currentId])
 
   return (
-    <div className="scroll-thin flex h-[118px] shrink-0 items-stretch gap-2 overflow-x-auto border-t border-ink-800 bg-ink-900 px-3 py-2">
+    <div ref={scrollRef} className="scroll-thin flex h-[118px] shrink-0 items-stretch gap-2 overflow-x-auto border-t border-ink-800 bg-ink-900 px-3 py-2">
       {pages.map((page, index) => {
         const active = page.id === currentId
         const warning = Boolean(page.transform.warning)

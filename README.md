@@ -21,7 +21,9 @@ artifact:
 `http://127.0.0.1:8000/` is an index page that links to each step; the tool pages
 have no cross-links, so each one stands on its own. Routing is a small
 `pushState` helper ([router.ts](frontend/src/lib/router.ts)) — add a path per new
-tool and an entry in [HomePage.tsx](frontend/src/pages/HomePage.tsx).
+tool and an entry in [HomePage.tsx](frontend/src/pages/HomePage.tsx). The current
+image on each tool page is stored in its `?page=<id>` URL, so reloading or
+bookmarking the page restores that selection.
 
 ## Requirements
 
@@ -115,17 +117,17 @@ while box coordinates are stored in the original image's pixel space.
 
 On `/translate`, drag over the page to draw a text region, or choose **Add** to
 create a centered region. Drag a region to move it and use its handles to resize.
-Hover a region to see its type, speaker, **Original text**, and **Translated
+Hover a region to see its type, **Original text**, and **Translated
 text** beside it. Select a region to edit those fields; use the list controls to
 change reading order or delete it. Work context holds a summary for the entire
 work, while page context holds a separate summary for the current page. Both
 autosave, with the work summary stored in `translate/_work-context.json` and page
 annotations in `translate/<page>.json`. `Q` / `E` navigate pages, and `Delete`
 removes the selected region. Space-drag or middle-mouse drag pans; the wheel zooms.
-Region type is limited to **Inside Bubble** and **Outside Bubble**. Use the
-free-form Speaker field for a character or a role such as Narrator, SFX, or Sign.
-Older sidecars using speech/thought/narration/SFX/sign/other types are migrated
-when loaded.
+Region type is limited to **Inside Bubble** and **Outside Bubble**. Use **Refine
+translation** in the right panel to show every region's translation in an
+editable list. Older sidecars using speech/thought/narration/SFX/sign/other
+types are migrated when loaded.
 
 The **AI assistance** panel can test the configured provider, detect regions and
 summarize the current page or every page, translate the current page or every
@@ -148,8 +150,8 @@ has appeared, and an endpoint that rejects `stream` automatically falls back to 
 buffered request.
 
 Re-detection replaces prior unedited AI regions but preserves human-created or
-human-edited regions and a manually edited page summary. Editing a region's
-original text, type, speaker, direction, or box marks it as human-edited.
+human-edited regions and a manually edited page summary. Editing a region's original text, type, direction, or box marks it as
+human-edited.
 Translation fills empty/unlocked translations; changing a translation locks it
 against later AI runs. Use the lock control to opt an existing translation back
 into translation. Re-reading original text updates source fields but preserves

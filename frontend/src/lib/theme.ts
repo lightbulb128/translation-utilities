@@ -26,6 +26,7 @@ export type CanvasPalette = {
   accentFaint: string
   anchor: string
   warn: string
+  warnSoft: string
   danger: string
   cursor: string
   halo: string
@@ -41,6 +42,7 @@ const FALLBACK: CanvasPalette = {
   accentFaint: 'rgba(86, 184, 255, 0.05)',
   anchor: '#0e1116',
   warn: '#ffb020',
+  warnSoft: 'rgba(255, 176, 32, 0.12)',
   danger: '#ff6b6b',
   cursor: '#ffffff',
   halo: '#05070b',
@@ -60,6 +62,7 @@ function readCanvasPalette(): CanvasPalette {
     accentFaint: read('--canvas-accent-faint', FALLBACK.accentFaint),
     anchor: read('--canvas-anchor', FALLBACK.anchor),
     warn: read('--canvas-warn', FALLBACK.warn),
+    warnSoft: read('--canvas-warn-soft', FALLBACK.warnSoft),
     danger: read('--canvas-danger', FALLBACK.danger),
     cursor: read('--canvas-cursor', FALLBACK.cursor),
     halo: read('--canvas-halo', FALLBACK.halo),

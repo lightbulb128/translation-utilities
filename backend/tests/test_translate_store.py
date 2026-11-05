@@ -44,7 +44,6 @@ def test_page_discovery_is_natural_order_and_annotations_round_trip(tmp_path: Pa
             "id": "bubble-1",
             "box": {"x": 4, "y": 8, "w": 20, "h": 30},
             "kind": "inside_bubble",
-            "speaker": "Mio",
             "order": 0,
             "text": "こんにちは",
             "translation": "你好",
@@ -116,11 +115,9 @@ def test_legacy_bubble_types_load_as_inside_or_outside(legacy_kind: str, expecte
         }
     )
     assert bubble.kind == expected_kind
-    expected_speaker = {"narration": "Narrator", "sfx": "SFX", "sign": "Sign"}.get(legacy_kind, "")
-    assert bubble.speaker == expected_speaker
 
 
-def test_legacy_speaker_is_preserved_when_migrating_type() -> None:
+def test_legacy_speaker_annotation_is_discarded() -> None:
     bubble = TranslateBubble.model_validate(
         {
             "id": "legacy",
@@ -131,7 +128,7 @@ def test_legacy_speaker_is_preserved_when_migrating_type() -> None:
         }
     )
     assert bubble.kind == "inside_bubble"
-    assert bubble.speaker == "Mio"
+    assert "speaker" not in bubble.model_dump()
 
 
 def test_work_context_round_trip_and_legacy_characters_are_ignored(tmp_path: Path) -> None:

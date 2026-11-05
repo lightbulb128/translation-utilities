@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-04
+Last updated: 2026-11-05
 
 ## What this is
 
@@ -214,8 +214,13 @@ proxies, rendered text).
   the other. It needs Photoshop 25+ (UXP); PS CC 2019 cannot host it. Install/refresh
   with `ps-plugin\install.ps1` — it copies the panel to
   `%APPDATA%\Adobe\UXP\Plugins\External\<id>`, which Photoshop's own log calls the
-  "user fallback plugins folder"; that is the only unpacked-plugin location it loads
-  without a signed `.ccx` (PS installed outside CC's folders cannot install one).
+  "user fallback plugins folder", and keeps
+  `%APPDATA%\Adobe\UXP\PluginsInfo\v1\PS.json` as a *directory*: as soon as that
+  cache file is readable Photoshop stops scanning the fallback folder (its log says
+  `Zero plugins found in user's PluginsInfo file`) and the panel disappears on the
+  next boot. Unsigned plugins cannot go anywhere signature-checked, and a `.ccx`
+  only installs through Creative Cloud, which does not see a Photoshop installed
+  outside its own folders.
 - **UXP host rules (each one cost a Photoshop crash on 26.8.1).** No
   `<dialog>.showModal()` — clicks inside it never reach JS; use the in-panel
   overlay. Never poll host DOM getters from a timer. Never do file I/O inside
@@ -263,7 +268,7 @@ proxies, rendered text).
 - Theme: dark (default) and light, toggled from every top bar and landing page,
   remembered per browser; Konva canvas chrome follows the theme via `--canvas-*`.
 - Step 4 `/translate`: editable text-region boxes, source/translated text, type,
-  speaker, reading order, page and work summaries; Responses API detection,
+  reading order, page and work summaries; Responses API detection,
   context-aware translation, per-region OCR, model/source staleness, token
   accounting, partial retries and cooperative cancellation. Human-edited regions,
   translations and summaries are protected when AI operations merge results.
@@ -297,6 +302,25 @@ proxies, rendered text).
   `JobBar` strip directly under the top bar (same place as Step 2); Step 4 keeps
   the strip after completion for its message, errors and retry action, and lets
   the user dismiss it.
+- Step 4 right panel: speaker annotations are removed; the **Refine translation**
+  switch replaces the region list/editor with every region's editable translation.
+- Refine translation text boxes support Ctrl+Enter/Ctrl+Down to focus the next
+  translation (wrapping to the first), Ctrl+Up to focus the previous translation,
+  Ctrl+Left/Right to navigate pages without wrapping, and Shift+Delete to remove
+  the focused region. Deletion focuses the following region (or the previous one
+  when deleting the last), and page navigation focuses the new page's first
+  translation. The refine-mode list has no per-region card border, and translation
+  fields grow to fit their loaded and edited content.
+- Step 4 region indices are display positions in reading order, not stored order
+  values, and deleting a region compacts the remaining order values.
+- All three page filmstrips scroll horizontally with mouse-wheel input while
+  hovered, without changing canvas wheel-zoom behavior.
+- Align, Translate and Embed keep the current page ID in the `?page=` URL query
+  and restore it on load when it exists in the opened workspace.
+- Selected translation boxes keep their Inside/Outside type color, with a thicker
+  border and matching translucent fill; pressing Z toggles the selected box
+  between types when focus is not in an editable field. Middle-click remains
+  reserved for panning.
 - Step 5 `/embed`: layer stack per page (bottom ↁEtop) with raster patches and
   vertical text, seeded from translated bubbles; box-select regions and run them
   through the ComfyUI Flux Kontext removal workflow in one job (per-region
@@ -321,7 +345,7 @@ proxies, rendered text).
   padding, single-pass string escaping), patch/text layers export with readable
   names, and the document-level `Txt2` cache is no longer written (it made the
   file fail to open).
-- 99 backend tests (geometry, detection, generate/export, translation storage,
+- 100 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`, the

@@ -44,6 +44,8 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
   const imageError = imageResult.url === imageUrl && imageResult.error
   const pixelated = !!image && (page.width * view.scale) / image.naturalWidth > 1
   const selectedBubble = bubbles.find((bubble) => bubble.id === selectedId)
+  const selectedColor =
+    selectedBubble?.kind === 'outside_bubble' ? palette.warn : palette.accent
   const hoveredBubble = bubbles.find((bubble) => bubble.id === hoveredId)
 
   const cancelHoverTimer = () => {
@@ -120,6 +122,34 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
       window.removeEventListener('keyup', up)
     }
   }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)
+      ) {
+        return
+      }
+      if (
+        event.code !== 'KeyZ' ||
+        event.repeat ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        !selectedBubble
+      ) {
+        return
+      }
+      event.preventDefault()
+      onChange(selectedBubble.id, {
+        kind: selectedBubble.kind === 'inside_bubble' ? 'outside_bubble' : 'inside_bubble',
+      })
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onChange, selectedBubble])
 
   useEffect(() => {
     const node = containerRef.current
@@ -267,6 +297,7 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
   }
 
   const orderedBubbles = useMemo(() => [...bubbles].sort((a, b) => a.order - b.order), [bubbles])
+  const selectedIndex = orderedBubbles.findIndex((bubble) => bubble.id === selectedId)
   const cursor = panning ? 'grabbing' : spaceDown ? 'grab' : 'crosshair'
 
   return (
@@ -297,13 +328,10 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
           {image ? <KonvaImage image={image} width={page.width} height={page.height} /> : null}
         </Layer>
         <Layer>
-          {orderedBubbles.map((bubble) => {
+          {orderedBubbles.map((bubble, index) => {
             const selected = bubble.id === selectedId
-            const color = selected
-              ? palette.accent
-              : bubble.kind === 'inside_bubble'
-                ? palette.accent
-                : palette.warn
+            const inside = bubble.kind === 'inside_bubble'
+            const color = inside ? palette.accent : palette.warn
             return (
               <Group key={bubble.id}>
                 <Rect
@@ -313,9 +341,15 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
                   width={bubble.box.w}
                   height={bubble.box.h}
                   stroke={color}
-                  strokeWidth={2}
+                  strokeWidth={selected ? 3 : 2}
                   strokeScaleEnabled={false}
-                  fill={selected ? palette.accentSoft : 'rgba(14,17,22,0.12)'}
+                  fill={
+                    selected
+                      ? inside
+                        ? palette.accentSoft
+                        : palette.warnSoft
+                      : 'rgba(14,17,22,0.12)'
+                  }
                   draggable={!spaceDown}
                   onClick={(event) => {
                     event.cancelBubble = true
@@ -336,7 +370,7 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
                 <Text
                   x={bubble.box.x + 3}
                   y={bubble.box.y + 3}
-                  text={String(bubble.order + 1)}
+                  text={String(index + 1)}
                   fontSize={24 / view.scale}
                   fontStyle="bold"
                   fill={color}
@@ -363,9 +397,9 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
             rotateEnabled={false}
             keepRatio={false}
             flipEnabled={false}
-            borderStroke={palette.accent}
+            borderStroke={selectedColor}
             borderStrokeWidth={1}
-            anchorStroke={palette.accent}
+            anchorStroke={selectedColor}
             anchorStrokeWidth={1}
             anchorFill={palette.anchor}
             anchorSize={9}
@@ -393,7 +427,7 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
 
       {selectedBubble ? (
         <div className="pointer-events-none absolute left-3 top-14 rounded bg-ink-900/85 px-2 py-1 text-[10px] text-ink-400">
-          Box {selectedBubble.order + 1} · {bubbleKindLabel(selectedBubble.kind)}
+          Box {selectedIndex + 1} · {bubbleKindLabel(selectedBubble.kind)}
         </div>
       ) : null}
       {hoveredBubble ? (
@@ -406,10 +440,6 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
           <div className="mb-2 flex items-center justify-between gap-3">
             <span className="text-[9px] font-semibold uppercase tracking-wide text-accent-400">Type</span>
             <span className="text-right font-medium text-ink-0">{bubbleKindLabel(hoveredBubble.kind)}</span>
-          </div>
-          <div className="mb-3 flex items-center justify-between gap-3 border-b border-ink-700 pb-2">
-            <span className="text-[9px] font-semibold uppercase tracking-wide text-ink-400">Speaker</span>
-            <span className="text-right text-ink-200">{hoveredBubble.speaker || '—'}</span>
           </div>
           <HoverText label="Original text" value={hoveredBubble.text} />
           <HoverText label="Translated text" value={hoveredBubble.translation} />

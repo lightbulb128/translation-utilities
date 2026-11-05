@@ -99,6 +99,36 @@ Restart Photoshop once and **Plugins → ComfyUI Text Removal** is there on ever
 launch, with no developer tool in sight. Re-run the script after editing the plugin
 (Photoshop reads the folder at startup, so a restart picks up changes).
 
+### Why the installer also touches `PluginsInfo\PS.json`
+
+Copying the folder is not enough — Photoshop keeps a plugin cache next to it:
+
+```
+%APPDATA%\Adobe\UXP\PluginsInfo\v1\PS.json        {"plugins":[]}
+```
+
+Adobe's Universal Plugin Installer writes that file and records only
+Creative-Cloud-installed plugins. Once it exists, Photoshop trusts it — the log
+says `Zero plugins found in user's PluginsInfo file` and it **never scans
+`Plugins\External` again**, so the panel vanishes on the next start (exactly what
+happened after the first reboot). When the file is unreadable instead, Photoshop
+logs `Failed to read plugin info file: …PS.json`, rebuilds its list from the
+fallback folders and reports `Number of plugins added from user's fallback: 1`.
+
+Since Creative Cloud cannot manage a Photoshop installed outside its own folders,
+that cache will always be empty here. `install.ps1` therefore keeps `PS.json` as a
+**directory** (containing a `README.txt` explaining why) — a directory can never be
+read or rewritten as the cache, so the folder scan stays on across reboots.
+`install.ps1 -Uninstall` removes the directory and restores an empty cache file.
+
+To confirm it worked, check the newest
+`%APPDATA%\Adobe\Adobe Photoshop 2025\Logs\UXPLogs_*.log` for:
+
+```
+upic::Loading plugins from user fallback plugins folder: …\Adobe\UXP\Plugins\External
+upic::Number of plugins added from user's fallback: 1
+```
+
 Two other paths exist but do not work for an unsigned plugin:
 
 - `<Photoshop>\Required\UXP\<id>\` is scanned (its manifest is parsed) but the plugin
@@ -124,6 +154,7 @@ dot and "Sidecar unreachable" instead of failing silently.
 | "workflow is neither a UI graph nor an API graph" | point `comfy.workflow` at a valid export |
 | "the layer has no pixels under the selection" | the layer is empty there — switch *Source pixels* to the composite |
 | Photoshop dies instantly | the last `[comfy-patch]` line in the UXP log (below) names the step; see *UXP pitfalls* |
+| Panel loaded once, gone after a reboot | Photoshop's plugin cache came back — re-run `.\ps-plugin\install.ps1`; the log should say `Number of plugins added from user's fallback: 1` |
 
 Two logs make a hard crash diagnosable, because Photoshop can die in native code
 with no JavaScript error:

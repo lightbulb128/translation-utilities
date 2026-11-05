@@ -15,6 +15,7 @@ import { EmbedFilmstrip } from '../components/EmbedFilmstrip'
 import { EmbedLanding } from '../components/EmbedLanding'
 import { EmbedSidebar } from '../components/EmbedSidebar'
 import { EmbedTopBar } from '../components/EmbedTopBar'
+import { resolvePageIdFromUrl, setPageIdInUrl } from '../lib/router'
 
 const AUTOSAVE_DELAY = 700
 const JOB_POLL = 500
@@ -59,7 +60,14 @@ export function EmbedPage() {
     setPendingRegions([])
     setPageError(null)
     setSourceEmpty(false)
-    setCurrentId(workspace.pages[0]?.id ?? null)
+    const currentPageId = resolvePageIdFromUrl(workspace.pages)
+    setCurrentId(currentPageId)
+    setPageIdInUrl(currentPageId)
+  }, [])
+
+  const selectPage = useCallback((id: string) => {
+    setCurrentId(id)
+    setPageIdInUrl(id)
   }, [])
 
   const loadWorkspace = useCallback(async () => {
@@ -470,9 +478,9 @@ export function EmbedPage() {
           onCancelJob={() => {
             if (job) void api.cancelJob(job.id)
           }}
-          onPrev={() => currentId && index > 0 && setCurrentId(info.pages[index - 1].id)}
+          onPrev={() => currentId && index > 0 && selectPage(info.pages[index - 1].id)}
           onNext={() =>
-            currentId && index >= 0 && index < info.pages.length - 1 && setCurrentId(info.pages[index + 1].id)
+            currentId && index >= 0 && index < info.pages.length - 1 && selectPage(info.pages[index + 1].id)
           }
           onOpenFolder={() => void pickFolder()}
         />
@@ -549,7 +557,7 @@ export function EmbedPage() {
           pages={info.pages}
           currentId={currentId}
           onSelect={(id) => {
-            setCurrentId(id)
+            selectPage(id)
             setSelectedId(null)
             setPendingRegions([])
           }}
