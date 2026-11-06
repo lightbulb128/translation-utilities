@@ -30,8 +30,9 @@ workflow is split into independent pages, one per pipeline step:
 | 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | manual annotation + Responses API assistance |
 | 5 Embed | `/embed` | `raw/` + `translate/` ↁE`embed/` | implemented (ComfyUI patches, PSD export) |
 | 6 Organize | `/organize` | `final/original/` ↁE`final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
+| 7 Upload | `/upload` | any `final/*/` folder ↁEplatform URLs + optional draft | Bilibili implemented; Xiaohongshu / E-Hentai / Weibo placeholders |
 
-`/` is an index page listing the four implemented tools in pipeline order. UI
+`/` is an index page listing the five implemented tools in pipeline order. UI
 chrome carries no step numbers (the numbering above is documentation only).
 
 ## Commands
@@ -40,8 +41,9 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (123 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (135 today)
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
+cd backend;  ..\.venv\Scripts\python.exe -m app.upload.probe --folder final/compressed --limit 1
 .\ps-plugin\start-server.ps1                             # plugin sidecar, 127.0.0.1:8010
 cd ps-plugin; node --test "test/*.test.js"               # plugin pixel helpers
 cd frontend; npm run build                                # tsc -b && vite build
@@ -66,6 +68,8 @@ backend/app/
   workspace.py pages, project.json state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
   organize.py  step 6 final/ grayscale, JPEG compression, censor split, batching
+  upload/      step 7 platform adapters: base, credentials, selection, bilibili
+  upload_api.py   step 7 /api/upload routes (router mounted by main.py)
   embed_store.py  step 5 pages, embed/<page>.json layer stack, patch/mask assets
   embed_render.py step 5 compositing, text rendering, PSD/PNG export
   embed_text.py   vertical CJK layout + rasterisation (editor and PSD agree)
@@ -79,14 +83,14 @@ backend/app/
   jobs.py      in-process ThreadPoolExecutor job runner (polled by the UI)
 frontend/src/
   App.tsx      route switch (/ and tool pages), sets document.title
-  pages/       HomePage (index), AlignPage, TranslatePage, EmbedPage and OrganizePage
+  pages/       HomePage (index), AlignPage, TranslatePage, EmbedPage, OrganizePage and UploadPage
   components/  CanvasEditor (Konva), Inspector (right panel), TopBar, Filmstrip…
                JobBar (shared job strip under the top bar), ConfirmAction
                TranslateLeftPanel (Step 4 page info, AI actions, work/page
                context), TranslateControls (Step 4 AI actions), TranslateInspector
                (Step 4 region list + editor)
                EmbedCanvas (layers, eraser, tint), EmbedSidebar, EmbedTopBar…
-               OrganizeLanding (step 6 workspace opener)
+               OrganizeLanding (step 6 workspace opener), UploadLanding (step 7)
   store.ts     zustand: workspace state, autosave, job polling, generate options
   api.ts       typed fetch wrappers  Emirror changes here with models.py
 ```
@@ -108,8 +112,10 @@ Workspace on disk: `scan/` (never modified), `cut/` (step 2 output +
 annotation sidecars), `translate/_work-context.json` (work-wide summary),
 `embed/<page>.json` + `embed/layers/<page>/` (step 5 layers, patches, masks),
 `embed/export/` (PSD/PNG), `final/original/` (step 6 finished pages),
-`final/compressed|censored|merged/` (step 6 generated output), `project.json`
-(Step 2 transforms), `.cache/` (JPEG proxies, rendered text).
+`final/compressed|censored|merged/` (step 6 generated output; also step 7 input),
+`project.json` (Step 2 transforms), `.cache/` (JPEG proxies, rendered text and
+step 7 thumbnails). Platform credentials live in the repo's `.state/upload/`,
+never inside the workspace.
 
 ## Conventions that are easy to get wrong
 
@@ -170,6 +176,21 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
   kept pages plus one batch per run cannot fit. Merged outputs use the selected
   JPEG quality but are not size-capped. Overlapping numbered files are reported as
   conflicts instead of guessed.
+- **Step 7 reads `final/` only.** The uploader lists any subfolder under
+  `<workspace>/final/`; it never reads `scan/`, `cut/` or `raw/`. Censored
+  exclusion reuses `organize._split_stem`, so `32c.jpg` / `01ac.png` are hidden
+  while `02-04.jpg` stays. Thumbnails are cached under `.cache/upload/`; never
+  serve the full-resolution pages to the browser.
+- **Platform credentials live outside the workspace.** They are stored in
+  `.state/upload/<platform>.json` (gitignored), never in the workspace, never
+  logged and never returned by an API (status returns cookie names only).
+  Bilibili needs `SESSDATA` + `bili_jct` (CSRF) and benefits from `buvid3`; the
+  adapter sends member Origin/Referer headers, uploads sequentially with a delay,
+  and treats `-101` (login), `-111` (CSRF) and `-352`/HTTP 412 (risk control) as
+  fatal. The default image endpoint is `x/dynamic/feed/draw/upload_bfs`; the
+  article `upcover` endpoint is available through
+  `python -m app.upload.probe --endpoint cover`. Draft creation posts the uploaded
+  `<img>` HTML to `x/article/creative/draft/addupdate`; publishing stays manual.
 - **Masks are files, not client state.** An erase writes
   `embed/layers/<page>/<layer>.mask.png` (white visible, black erased) and
   `save_document` re-derives `layer.mask` from the file, so a stale autosave can
@@ -292,8 +313,9 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
 - Export to `cut/` as PNG preserving source DPI + mode, `_align.json` manifest,
   overwrite confirmation, ~0.5 s/page.
 - Index page at `/`, tool at `/align`, no cross-links between tools. The index
-  lists Align & Crop, Translate and Embed as a vertical list; no page shows a
-  "Step N" label, and the out-of-scope Clean page is gone from the index.
+  lists Align & Crop, Translate, Embed, Organize and Upload as a vertical list; no
+  page shows a "Step N" label, and the out-of-scope Clean page is gone from the
+  index.
 - Theme: dark (default) and light, toggled from every top bar and landing page,
   remembered per browser; Konva canvas chrome follows the theme via `--canvas-*`.
 - Step 4 `/translate`: editable text-region boxes, source/translated text, type,
@@ -382,12 +404,20 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
   only compressed pages honour the max-KB setting. Jobs can be run individually or
   chained with **Run all**; plans are shown before execution and generated folders
   are replaced only after confirmation.
-- 123 backend tests (geometry, detection, generate/export, translation storage,
+- Step 7 `/upload`: platform selector (Bilibili active, three placeholders),
+  cookie storage with login probe, `final/` folder picker, cached thumbnail grid
+  with select all/none, censored-variant exclusion, sequential upload job with
+  progress/cancel, per-file URLs, copyable HTML/Markdown, and optional Bilibili
+  column-draft creation with an edit link. The live probe CLI is
+  `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
+  endpoint returns `-101` and confirms the network/header path.
+- 135 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`, the
   plugin sidecar's plan/remove/mark contract and prompt extraction, step 6
-  grayscale/compression/split/merge/run-all).
+  grayscale/compression/split/merge/run-all, step 7 selection/censored exclusion,
+  credential redaction, the Bilibili adapter contract and partial upload results).
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
 
@@ -402,6 +432,11 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
 - **Step 6 follow-ups**: per-platform presets (quality / max KB / target), output
   thumbnails for each generated folder, and a dry-run report that lists the merge
   batches before writing them.
+- **Step 7 follow-ups**: real-cookie probe for `upcover` vs `upload_bfs`, cover
+  image upload (`banner_url`), manual drag-reorder before uploading, retry only the
+  failed files, per-platform presets, and the Xiaohongshu / E-Hentai / Weibo
+  adapters. If direct cookies hit Bilibili risk control, add a browser-CDP mode
+  behind the same `PlatformAdapter.open()` seam (the venv already has `websockets`).
 - **Photoshop plugin follow-ups**: batch mode (run over every selection in a
   layer / all selected layers), a seed field, an inline before/after preview
   before inserting. It installs with `ps-plugin\install.ps1` (user fallback plugin

@@ -489,3 +489,99 @@ class OrganizeRunRequest(BaseModel):
     )
     target: int = Field(default=18, ge=1, le=500)
     overwrite: bool = False
+
+
+# --------------------------------------------------------------------- upload
+
+
+class UploadPlatformInfo(BaseModel):
+    id: str
+    name: str
+    description: str
+    ready: bool
+    hint: str = ""
+
+
+class UploadCredentialRequest(BaseModel):
+    cookie: str = Field(min_length=1)
+    userAgent: Optional[str] = None
+
+
+class UploadCredentialStatus(BaseModel):
+    configured: bool
+    cookieNames: list[str] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+    updated: Optional[float] = None
+
+
+class UploadAccount(BaseModel):
+    loggedIn: bool
+    userId: Optional[str] = None
+    username: Optional[str] = None
+    avatar: Optional[str] = None
+    message: str = ""
+
+
+class UploadFolder(BaseModel):
+    path: str
+    name: str
+    count: int
+    bytes: int
+
+
+class UploadImage(BaseModel):
+    name: str
+    path: str
+    bytes: int
+    width: Optional[int] = None
+    height: Optional[int] = None
+    excluded: bool = False
+    reason: Optional[str] = None
+
+
+class UploadImageList(BaseModel):
+    folder: str
+    images: list[UploadImage] = Field(default_factory=list)
+    excludedCount: int = 0
+    totalBytes: int = 0
+
+
+class UploadStartRequest(BaseModel):
+    platform: str
+    folder: str
+    names: list[str] = Field(default_factory=list)
+    excludeCensored: bool = True
+    delayMs: int = Field(default=1500, ge=0, le=30000)
+    createDraft: bool = True
+    title: Optional[str] = None
+    cover: Optional[str] = None
+
+
+class UploadedImage(BaseModel):
+    name: str
+    url: str
+    width: Optional[int] = None
+    height: Optional[int] = None
+    size: Optional[int] = None
+
+
+class UploadFailure(BaseModel):
+    name: str
+    error: str
+
+
+class UploadDraft(BaseModel):
+    aid: str
+    editUrl: str
+
+
+class UploadResult(BaseModel):
+    platform: str
+    folder: str
+    uploaded: list[UploadedImage] = Field(default_factory=list)
+    failed: list[UploadFailure] = Field(default_factory=list)
+    html: str = ""
+    markdown: str = ""
+    draft: Optional[UploadDraft] = None
+    message: str = ""
+    fatal: bool = False

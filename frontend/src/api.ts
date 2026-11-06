@@ -369,6 +369,88 @@ export type OrganizeRunResult = {
   message: string
 }
 
+export type UploadPlatform = {
+  id: string
+  name: string
+  description: string
+  ready: boolean
+  hint: string
+}
+
+export type UploadCredentialStatus = {
+  configured: boolean
+  cookieNames: string[]
+  missing: string[]
+  updated: number | null
+}
+
+export type UploadAccount = {
+  loggedIn: boolean
+  userId: string | null
+  username: string | null
+  avatar: string | null
+  message: string
+}
+
+export type UploadFolder = {
+  path: string
+  name: string
+  count: number
+  bytes: number
+}
+
+export type UploadImage = {
+  name: string
+  path: string
+  bytes: number
+  width: number | null
+  height: number | null
+  excluded: boolean
+  reason: string | null
+}
+
+export type UploadImageList = {
+  folder: string
+  images: UploadImage[]
+  excludedCount: number
+  totalBytes: number
+}
+
+export type UploadStartOptions = {
+  platform: string
+  folder: string
+  names: string[]
+  excludeCensored: boolean
+  delayMs: number
+  createDraft: boolean
+  title: string | null
+  cover: string | null
+}
+
+export type UploadedImage = {
+  name: string
+  url: string
+  width: number | null
+  height: number | null
+  size: number | null
+}
+
+export type UploadFailure = { name: string; error: string }
+
+export type UploadDraft = { aid: string; editUrl: string }
+
+export type UploadResult = {
+  platform: string
+  folder: string
+  uploaded: UploadedImage[]
+  failed: UploadFailure[]
+  html: string
+  markdown: string
+  draft: UploadDraft | null
+  message: string
+  fatal: boolean
+}
+
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 
 function isJsonResponse(response: Response) {
@@ -625,6 +707,47 @@ export const api = {
 
   organizeRun: (options: OrganizeRunOptions) =>
     request<Job>('/api/organize/run', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+
+  uploadPlatforms: () => request<UploadPlatform[]>('/api/upload/platforms'),
+
+  uploadCredentialStatus: (platform: string) =>
+    request<UploadCredentialStatus>(
+      `/api/upload/platforms/${encodeURIComponent(platform)}/credentials`,
+    ),
+
+  saveUploadCredentials: (platform: string, cookie: string, userAgent: string | null = null) =>
+    request<UploadCredentialStatus>(
+      `/api/upload/platforms/${encodeURIComponent(platform)}/credentials`,
+      { method: 'PUT', body: JSON.stringify({ cookie, userAgent }) },
+    ),
+
+  clearUploadCredentials: (platform: string) =>
+    request<UploadCredentialStatus>(
+      `/api/upload/platforms/${encodeURIComponent(platform)}/credentials`,
+      { method: 'DELETE' },
+    ),
+
+  checkUploadAccount: (platform: string) =>
+    request<UploadAccount>(
+      `/api/upload/platforms/${encodeURIComponent(platform)}/check`,
+      { method: 'POST' },
+    ),
+
+  uploadFolders: () => request<UploadFolder[]>('/api/upload/folders'),
+
+  uploadImages: (folder: string, excludeCensored: boolean) =>
+    request<UploadImageList>(
+      `/api/upload/images?folder=${encodeURIComponent(folder)}&excludeCensored=${excludeCensored ? 'true' : 'false'}`,
+    ),
+
+  uploadImageUrl: (path: string, size = 320) =>
+    `/api/upload/image?path=${encodeURIComponent(path)}&size=${size}`,
+
+  startUpload: (options: UploadStartOptions) =>
+    request<Job>('/api/upload/jobs', {
       method: 'POST',
       body: JSON.stringify(options),
     }),

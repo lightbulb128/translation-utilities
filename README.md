@@ -18,6 +18,7 @@ artifact:
 | 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | manual annotation and Responses API assistance |
 | 5 | Embed (`/embed`) | `raw/` + `translate/` | `embed/` (PSD/PNG) | layered editor, ComfyUI patches |
 | 6 | Organize (`/organize`) | `final/original/` | `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
+| 7 | Upload (`/upload`) | any folder under `final/` | platform image URLs, optional column draft | Bilibili first; other platforms are placeholders |
 
 `http://127.0.0.1:8000/` is an index page that links to each step; the tool pages
 have no cross-links, so each one stands on its own. Routing is a small
@@ -109,7 +110,11 @@ Full-resolution scans are never uploaded — detection reads the bounded proxy f
   .cache/translate/     step 4 image proxies
   .cache/embed/         step 5 proxies and rendered text
   .cache/llm/           raw Responses API results for inspection
+  .cache/upload/        step 7 thumbnails for the selection grid
 ```
+
+Platform credentials are **not** stored in the workspace. They live in the repo's
+gitignored `.state/upload/` directory so a copied workspace never carries cookies.
 
 `project.json` is human-readable; deleting it simply resets every page to
 "unprocessed". Images stay plain PNG files, so any step can be run standalone.
@@ -315,6 +320,41 @@ next to it. Every step is independently runnable, and **Run all** chains them:
    already fit the target, or when the kept pages plus one batch per run cannot
    fit it. Overlapping numbered files are reported instead of guessed.
 
+## Step 7: Upload (platform delivery)
+
+`/upload` reads any folder under `<workspace>/final/` (original, compressed,
+censored, merged), shows cached thumbnails, and uploads the selected pages. The
+**Exclude censored variants** checkbox hides names such as `32c.jpg` or `01ac.png`;
+it uses the same `x`/`xc` rule as Step 6, so `02-04.jpg` is not treated as censored.
+On `final/censored/` the censored file has already been renamed to the base name,
+so the checkbox is only useful on `original/` and `compressed/`.
+
+Bilibili is the first adapter:
+
+- Credentials are the full `Cookie` header from a logged-in
+  `member.bilibili.com` session. `SESSDATA` and `bili_jct` are required;
+  `buvid3` is recommended. The value is stored in `.state/upload/bilibili.json`
+  (gitignored), never in the workspace, and the status API returns cookie names
+  only.
+- Images are uploaded sequentially with a configurable pause (default 1.5 s) and
+  retries on transient failures. Auth, CSRF and risk-control errors stop the batch.
+- With **Create a draft column** enabled, the adapter creates a column draft with
+  the uploaded images already inserted and returns an edit link; title, cover and
+  publishing remain manual.
+- Other platform ids (Xiaohongshu, E-Hentai, Weibo) are registered as placeholders
+  so the UI and API already have a stable shape.
+
+Probe the live API without the UI (it prints the login result and image URLs, never
+the cookie):
+
+```powershell
+cd backend
+..\.venv\Scripts\python.exe -m app.upload.probe --folder final/compressed --limit 1
+```
+
+Append `--endpoint cover` to test the article `upcover` endpoint instead of the
+default `upload_bfs`, and `--draft-title "Title"` to create a draft.
+
 ## Step 2: Align & Crop
 
 **Nothing is computed on load.** A page opens at angle `0` with the crop covering
@@ -415,6 +455,13 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | GET / POST | `/api/organize/split` | inspect the `x`/`xc` plan or run it |
 | GET / POST | `/api/organize/merge` | inspect the batch plan (`?target=`) or run it |
 | POST | `/api/organize/run` | queue grayscale → compress → split → merge |
+| GET | `/api/upload/platforms` | platform adapters and availability |
+| GET / PUT / DELETE | `/api/upload/platforms/{id}/credentials` | status, save or clear cookies (values are never returned) |
+| POST | `/api/upload/platforms/{id}/check` | verify the stored login |
+| GET | `/api/upload/folders` | `final/` folders with image counts and bytes |
+| GET | `/api/upload/images?folder=&excludeCensored=` | image list with censored flags |
+| GET | `/api/upload/image?path=&size=` | cached thumbnail |
+| POST | `/api/upload/jobs` | queue an upload; poll with `/api/jobs/{id}` |
 | GET / DELETE | `/api/jobs/{id}` | poll or cancel a job |
 
 ## Tests
@@ -435,7 +482,10 @@ planning, UI-graph workflow conversion, and a PSD round-trip parsed back with
 Step 6 covers grayscale detection/conversion, JPEG compression and size caps,
 `x`/`xc` pairing across extensions, split input priority, merge keep/run rules
 (including `18-18` spreads), merge feasibility refusals, merge input priority, and
-the full Run-all pipeline.
+the full Run-all pipeline. Step 7 adds folder discovery, censored exclusion,
+selection path safety, thumbnail caching, credential redaction, the Bilibili
+adapter contract (auth, upload URL normalization, error mapping, draft creation),
+and partial-result handling in the upload job.
 
 ## Known limitations
 
@@ -453,3 +503,7 @@ the full Run-all pipeline.
 - Step 5 requires a running ComfyUI instance for text removal (no fallback
   inpainter); type layers rely on the configured font being installed so
   Photoshop can re-render them.
+- Step 7's Bilibili adapter uses direct cookie requests. Bilibili risk control can
+  reject them (`-352` / HTTP 412); refresh the cookie and retry, or use
+  `python -m app.upload.probe` to isolate the failing call. Cover upload and the
+  Xiaohongshu / E-Hentai / Weibo adapters are not implemented yet.

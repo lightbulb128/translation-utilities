@@ -1,4 +1,4 @@
-import { ArrowRight, Crop, Languages, Layers, PackageOpen } from 'lucide-react'
+import { ArrowRight, Crop, Languages, Layers, PackageOpen, UploadCloud } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { Link } from '../components/Link'
 import { ThemeToggle } from '../components/ThemeToggle'
@@ -34,6 +34,12 @@ const ENTRIES: Entry[] = [
     title: 'Organize',
     description: 'Check grayscale, compress, split censored pages and merge batches for upload.',
     icon: PackageOpen,
+  },
+  {
+    path: '/upload',
+    title: 'Upload',
+    description: 'Send finished pages to Bilibili and other platforms, with optional draft creation.',
+    icon: UploadCloud,
   },
 ]
 

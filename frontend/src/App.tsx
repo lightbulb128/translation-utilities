@@ -6,6 +6,7 @@ import { EmbedPage } from './pages/EmbedPage'
 import { HomePage } from './pages/HomePage'
 import { OrganizePage } from './pages/OrganizePage'
 import { TranslatePage } from './pages/TranslatePage'
+import { UploadPage } from './pages/UploadPage'
 
 const TITLES: Record<string, string> = {
   '/': 'Manga Translation',
@@ -13,6 +14,7 @@ const TITLES: Record<string, string> = {
   '/translate': 'Manga Translation · Translate',
   '/embed': 'Manga Translation · Embed',
   '/organize': 'Manga Translation · Organize',
+  '/upload': 'Manga Translation · Upload',
 }
 
 export default function App() {
@@ -27,6 +29,7 @@ export default function App() {
   if (path === '/translate') return <TranslatePage />
   if (path === '/embed') return <EmbedPage />
   if (path === '/organize') return <OrganizePage />
+  if (path === '/upload') return <UploadPage />
   return <NotFound path={path} />
 }
 

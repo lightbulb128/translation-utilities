@@ -55,6 +55,7 @@ from .models import (
 )
 from . import labelplus
 from . import translate as translate_ops
+from . import upload_api
 from .patch_api import router as patch_router
 from .translate_store import EmptyRawDirectoryError, TranslateStore
 from .workspace import Workspace
@@ -128,6 +129,9 @@ def workspace() -> Workspace:
     if not isinstance(current, Workspace):
         raise HTTPException(status_code=409, detail="no workspace is open")
     return current
+
+
+app.include_router(upload_api.create_router(workspace, _jobs))
 
 
 @app.get("/api/health")
