@@ -1,7 +1,8 @@
-import { ChevronLeft, ChevronRight, FolderOpen } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, FolderOpen } from 'lucide-react'
 import type { ReactNode } from 'react'
 import type { TranslatePageInfo, TranslateWorkspaceInfo } from '../api'
 import { LabelPlusExport } from './LabelPlusExport'
+import { Link } from './Link'
 import { ThemeToggle } from './ThemeToggle'
 
 type Props = {
@@ -30,6 +31,14 @@ export function TranslateTopBar({
   return (
     <header className="shrink-0 border-b border-ink-800 bg-ink-900">
       <div className="flex h-13 items-center gap-3 px-3">
+        <Link
+          to="/"
+          title="Back to the index"
+          ariaLabel="Back to the index"
+          className="grid h-7 w-7 place-items-center rounded text-ink-400 transition hover:bg-ink-800 hover:text-ink-0"
+        >
+          <ArrowLeft size={14} />
+        </Link>
         <div className="flex items-center gap-2">
           <div className="grid h-7 w-7 place-items-center rounded bg-accent-500/15 text-accent-400">
             <span className="text-[13px] font-black">M</span>

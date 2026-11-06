@@ -4,36 +4,14 @@ from __future__ import annotations
 
 from .base import PlatformAdapter
 from .bilibili import BilibiliAdapter
+from .ehentai import EhentaiAdapter
 from .xiaohongshu import XiaohongshuAdapter
 
 _ADAPTERS: dict[str, PlatformAdapter] = {
     "bilibili": BilibiliAdapter(),
     "xiaohongshu": XiaohongshuAdapter(),
+    "ehentai": EhentaiAdapter(),
 }
-
-_PLACEHOLDERS = [
-    {
-        "id": "ehentai",
-        "name": "E-Hentai",
-        "description": "Coming soon.",
-        "ready": False,
-        "hint": "",
-        "mode": "api",
-        "authMode": "cookie",
-        "maxImages": None,
-    },
-    {
-        "id": "weibo",
-        "name": "Weibo",
-        "description": "Coming soon.",
-        "ready": False,
-        "hint": "",
-        "mode": "api",
-        "authMode": "cookie",
-        "maxImages": None,
-    },
-]
-
 
 def get(platform: str) -> PlatformAdapter:
     adapter = _ADAPTERS.get(platform)
@@ -53,6 +31,9 @@ def list_platforms() -> list[dict]:
             "mode": getattr(adapter, "mode", "api"),
             "authMode": getattr(adapter, "auth_mode", "cookie"),
             "maxImages": getattr(adapter, "max_images", None),
+            "maxImagesUnit": getattr(adapter, "max_images_unit", "upload"),
+            "preferredFolder": getattr(adapter, "preferred_folder", None),
+            "handoffHint": getattr(adapter, "handoff_hint", ""),
         }
         for adapter in _ADAPTERS.values()
-    ] + _PLACEHOLDERS
+    ]

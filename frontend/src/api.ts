@@ -378,6 +378,9 @@ export type UploadPlatform = {
   mode: 'api' | 'browser'
   authMode: 'cookie' | 'browser'
   maxImages: number | null
+  maxImagesUnit: string
+  preferredFolder: string | null
+  handoffHint: string
 }
 
 export type UploadCredentialStatus = {
@@ -428,6 +431,7 @@ export type UploadStartOptions = {
   delayMs: number
   createDraft: boolean
   title: string | null
+  category: string | null
   cover: string | null
 }
 

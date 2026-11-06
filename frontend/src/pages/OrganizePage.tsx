@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   Combine,
   FileArchive,
@@ -24,6 +25,7 @@ import {
 } from '../api'
 import { ConfirmAction } from '../components/ConfirmAction'
 import { JobBar } from '../components/JobBar'
+import { Link } from '../components/Link'
 import { OrganizeLanding } from '../components/OrganizeLanding'
 import { ThemeToggle } from '../components/ThemeToggle'
 import { Toasts } from '../components/Toasts'
@@ -360,6 +362,14 @@ export function OrganizePage() {
     <div className="flex h-full flex-col bg-ink-950">
       <header className="shrink-0 border-b border-ink-800 bg-ink-900">
         <div className="flex h-13 items-center gap-3 px-3">
+          <Link
+            to="/"
+            title="Back to the index"
+            ariaLabel="Back to the index"
+            className="grid h-7 w-7 place-items-center rounded text-ink-400 transition hover:bg-ink-800 hover:text-ink-0"
+          >
+            <ArrowLeft size={14} />
+          </Link>
           <div className="flex items-center gap-2">
             <div className="grid h-7 w-7 place-items-center rounded bg-accent-500/15 text-accent-400">
               <span className="text-[13px] font-black">M</span>

@@ -38,7 +38,8 @@ const ENTRIES: Entry[] = [
   {
     path: '/upload',
     title: 'Upload',
-    description: 'Send finished pages to Bilibili and other platforms, with optional draft creation.',
+    description:
+      'Send finished pages to Bilibili, Xiaohongshu or E-Hentai, with optional draft creation.',
     icon: UploadCloud,
   },
 ]

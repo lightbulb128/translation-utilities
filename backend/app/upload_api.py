@@ -167,14 +167,13 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
             raise HTTPException(status_code=400, detail="no images selected")
         max_images = getattr(adapter, "max_images", None)
         if max_images and len(selected) > max_images:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"{adapter.name} supports at most {max_images} images per note; "
-                    "select fewer (final/merged has 18)."
-                ),
-            )
+            unit = getattr(adapter, "max_images_unit", "upload")
+            detail = f"{adapter.name} supports at most {max_images} images per {unit}."
+            if unit == "note":
+                detail += " Select fewer (final/merged has 18)."
+            raise HTTPException(status_code=400, detail=detail)
 
+        title = (request.title or "").strip() or Path(root).name
         if browser_mode:
             job = jobs.submit(
                 "upload",
@@ -184,12 +183,13 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
                     request.folder,
                     request.names,
                     exclude_censored=request.excludeCensored,
+                    title=title,
+                    category=request.category or "",
                     job=current,
                 ),
             )
             return job.snapshot()
 
-        title = (request.title or "").strip() or Path(root).name
         cookie = creds.cookie if creds else ""
         user_agent = creds.user_agent if creds else ""
         job = jobs.submit(

@@ -18,22 +18,23 @@ artifact:
 | 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | manual annotation and Responses API assistance |
 | 5 | Embed (`/embed`) | `raw/` + `translate/` | `embed/` (PSD/PNG) | layered editor, ComfyUI patches |
 | 6 | Organize (`/organize`) | `final/original/` | `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
-| 7 | Upload (`/upload`) | any folder under `final/` | platform image URLs / draft, or a browser handoff | Bilibili (API) and Xiaohongshu (browser); E-Hentai and Weibo are placeholders |
+| 7 | Upload (`/upload`) | any folder under `final/` | platform image URLs / draft, or a browser handoff | Bilibili (API), Xiaohongshu and E-Hentai (browser) |
 
 `http://127.0.0.1:8000/` is an index page that links to each step; the tool pages
-have no cross-links, so each one stands on its own. Routing is a small
-`pushState` helper ([router.ts](frontend/src/lib/router.ts)) — add a path per new
-tool and an entry in [HomePage.tsx](frontend/src/pages/HomePage.tsx). The current
-image on each tool page is stored in its `?page=<id>` URL, so reloading or
-bookmarking the page restores that selection.
+have no cross-links, so each one stands on its own. Every tool page has a
+top-left back arrow to the index. Routing is a small `pushState` helper
+([router.ts](frontend/src/lib/router.ts)) — add a path per new tool and an entry
+in [HomePage.tsx](frontend/src/pages/HomePage.tsx). The current image on each
+tool page is stored in its `?page=<id>` URL, so reloading or bookmarking the page
+restores that selection.
 
 ## Requirements
 
 - Windows, Python 3.11+ (a `.venv` with the deps already exists in this repo)
 - Node.js 20+ (only to build the frontend)
-- Chrome or Edge for the Xiaohongshu browser handoff. Playwright uses the installed
-  browser; run `..\.venv\Scripts\python.exe -m playwright install chromium` only if
-  neither is installed.
+- Chrome or Edge for the Xiaohongshu and E-Hentai browser handoffs. Playwright uses
+  the installed browser; run `..\.venv\Scripts\python.exe -m playwright install
+  chromium` only if neither is installed.
 
 ## Run
 
@@ -344,8 +345,6 @@ Bilibili is the first adapter:
 - With **Create a draft column** enabled, the adapter creates a column draft with
   the uploaded images already inserted and returns an edit link; title, cover and
   publishing remain manual.
-- Other platform ids (E-Hentai and Weibo) are registered as placeholders so the UI
-  and API already have a stable shape.
 
 **Xiaohongshu** uses a browser handoff instead of the API. The creator note API
 signs every request and creating a note means publishing it, so the utility drives
@@ -365,6 +364,33 @@ in the sample workspace, so it is the natural source for a Xiaohongshu note;
 selecting more than 18 is blocked. Playwright is a backend dependency and uses the
 installed Chrome/Edge; if neither is installed, run
 `..\.venv\Scripts\python.exe -m playwright install chromium`.
+
+**E-Hentai** also uses a browser handoff because the upload site has no public
+API. It creates an *unpublished* gallery and uploads every selected page into it:
+
+1. Opens Chrome with a persistent profile under `.state/browsers/ehentai`; the
+   manage page redirects to E-Hentai's login form on the first run. Log in once
+   there; the profile is reused afterwards.
+2. Opens `https://upld.e-hentai.org/managegallery?act=new`, fills the gallery
+   title and category, accepts the TOS checkbox, and submits the first batch.
+   That form creates the unpublished gallery (`ulgid`).
+3. Appends the remaining batches (50 files or 200 MB per batch) from
+   `managegallery?ulgid=...`, runs **Natural Sort**, and verifies the page list.
+4. Leaves the manage page open: fill the Japanese title, tags, language and any
+   other metadata, then click **Publish**. The utility never publishes.
+
+The gallery title defaults to the workspace folder name and is editable in the
+Upload page; the category defaults to Doujinshi. E-Hentai accepts JPG, PNG, GIF
+and WebP with per-file limits of 20, 50, 10 and 20 MB and at most 2000 images per
+gallery, so `final/compressed` is the safest source. The Chinese language tag is
+preselected for scanlations; change it on the manage page if the upload is not a
+Chinese translation.
+
+If E-Hentai's login page blocks the handoff browser with a robot check, paste the
+`Cookie` header from a logged-in `e-hentai.org` tab into the **Cookie fallback**
+section on the Upload page. It is stored in `.state/upload/ehentai.json`
+(gitignored) and injected into the handoff browser for `.e-hentai.org` before the
+upload page opens, so the dedicated Playwright profile does not need to log in.
 
 Probe the Bilibili API without the UI (it prints the login result and image URLs,
 never the cookie):
@@ -511,7 +537,9 @@ selection path safety, thumbnail caching, credential redaction, the Bilibili
 adapter contract (auth, upload URL normalization, error mapping, draft creation),
 and partial-result handling in the upload job. Xiaohongshu adds the browser-mode
 registry metadata, the 18-image guard, the unsupported-format guard and the
-browser-handoff result shape.
+browser-handoff result shape. E-Hentai adds the browser-mode registry metadata and
+2000-image limit, category mapping, per-format size validation, batch splitting,
+and title/category plumbing through the browser job.
 
 ## Known limitations
 
@@ -532,5 +560,8 @@ browser-handoff result shape.
 - Step 7's Bilibili adapter uses direct cookie requests. Bilibili risk control can
   reject them (`-352` / HTTP 412); refresh the cookie and retry, or use
   `python -m app.upload.probe` to isolate the failing call. Xiaohongshu runs through
-  a headed browser and is limited to 18 images per note; the E-Hentai and Weibo
-  adapters are not implemented yet.
+  a headed browser and is limited to 18 images per note. E-Hentai also runs through
+  a headed browser: it creates the unpublished gallery and uploads the pages, but
+  metadata and publishing remain manual; per-file limits are JPG/WebP 20 MB, PNG
+  50 MB, GIF 10 MB and at most 2000 images per gallery. If its login page blocks
+  the handoff browser, use the cookie fallback.

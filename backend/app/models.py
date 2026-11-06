@@ -503,6 +503,9 @@ class UploadPlatformInfo(BaseModel):
     mode: Literal["api", "browser"] = "api"
     authMode: Literal["cookie", "browser"] = "cookie"
     maxImages: Optional[int] = None
+    maxImagesUnit: str = "upload"
+    preferredFolder: Optional[str] = None
+    handoffHint: str = ""
 
 
 class UploadCredentialRequest(BaseModel):
@@ -558,6 +561,7 @@ class UploadStartRequest(BaseModel):
     delayMs: int = Field(default=1500, ge=0, le=30000)
     createDraft: bool = True
     title: Optional[str] = None
+    category: Optional[str] = None
     cover: Optional[str] = None
 
 

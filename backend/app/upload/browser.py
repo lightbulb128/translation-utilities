@@ -7,6 +7,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, TypeVar
+from urllib.parse import urlparse
 
 from ..jobs import Job, JobCancelled
 from .base import PlatformError
@@ -18,6 +19,26 @@ ROOT = Path(__file__).resolve().parents[3]
 PROFILE_ROOT = ROOT / ".state" / "browsers"
 DEFAULT_TIMEOUT_MS = 30_000
 UPLOAD_TIMEOUT_MS = 180_000
+COOKIE_ATTRIBUTES = {
+    "path",
+    "domain",
+    "expires",
+    "max-age",
+    "secure",
+    "httponly",
+    "samesite",
+}
+
+
+def parse_cookie_header(cookie: str) -> dict[str, str]:
+    """Parse a Cookie header and drop Set-Cookie attributes."""
+    from .credentials import parse_cookie
+
+    return {
+        name: value
+        for name, value in parse_cookie(cookie).items()
+        if name.lower() not in COOKIE_ATTRIBUTES and value
+    }
 
 
 class BrowserManager:
@@ -49,8 +70,42 @@ class BrowserManager:
     def status(self) -> dict:
         return self._run(self._status)
 
-    def check(self, profile: Path, url: str) -> dict:
-        return self._run(lambda: self._check(profile, url))
+    def check(
+        self,
+        profile: Path,
+        url: str,
+        *,
+        login_probe: Callable[[object], bool] | None = None,
+        login_message: str = "",
+        cookies: str = "",
+        cookie_domain: str = "",
+    ) -> dict:
+        return self._run(
+            lambda: self._check(
+                profile,
+                url,
+                login_probe,
+                login_message,
+                cookies,
+                cookie_domain,
+            )
+        )
+
+    def run_page(
+        self,
+        profile: Path,
+        work: Callable[[object, Job | None], dict],
+        *,
+        job: Job | None = None,
+        cookies: str = "",
+        cookie_domain: str = "",
+    ) -> dict:
+        """Run a platform-specific page flow on the browser thread."""
+        return self._run(
+            lambda: self._run_page(
+                profile, work, job, cookies, cookie_domain
+            )
+        )
 
     def upload(
         self,
@@ -148,13 +203,42 @@ class BrowserManager:
             "pages": pages,
         }
 
-    def _check(self, profile: Path, url: str) -> dict:
+    def _run_page(
+        self,
+        profile: Path,
+        work: Callable[[object, Job | None], dict],
+        job: Job | None,
+        cookies: str = "",
+        cookie_domain: str = "",
+    ) -> dict:
         self._open(profile)
+        self._add_cookies(cookies, cookie_domain)
+        page = self._fresh_page()
+        try:
+            return work(page, job)
+        finally:
+            try:
+                page.bring_to_front()
+            except Exception:  # noqa: BLE001 - the window may already be closed
+                pass
+
+    def _check(
+        self,
+        profile: Path,
+        url: str,
+        login_probe: Callable[[object], bool] | None = None,
+        login_message: str = "",
+        cookies: str = "",
+        cookie_domain: str = "",
+    ) -> dict:
+        self._open(profile)
+        self._add_cookies(cookies, cookie_domain)
         page = self._reuse_page(url)
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=DEFAULT_TIMEOUT_MS)
             page.wait_for_timeout(2500)
-            logged_in = not self._login_required(page)
+            probe = login_probe or self._login_required
+            logged_in = not probe(page)
             page.bring_to_front()
             return {
                 "loggedIn": logged_in,
@@ -164,7 +248,10 @@ class BrowserManager:
                 "message": (
                     ""
                     if logged_in
-                    else "not logged in; scan the QR code in the opened Chrome window"
+                    else (
+                        login_message
+                        or "not logged in; log in in the opened Chrome window"
+                    )
                 ),
                 "browserOpen": True,
             }
@@ -256,13 +343,42 @@ class BrowserManager:
 
     def _reuse_page(self, url: str):
         context = self._context
+        host = urlparse(url).netloc
         for page in context.pages:
-            if page.url in ("", "about:blank") or "creator.xiaohongshu.com" in page.url:
+            if page.url in ("", "about:blank") or (host and host in page.url):
                 page.set_default_timeout(DEFAULT_TIMEOUT_MS)
                 return page
         page = context.new_page()
         page.set_default_timeout(DEFAULT_TIMEOUT_MS)
         return page
+
+    def _add_cookies(self, cookie: str, domain: str) -> None:
+        if not cookie or not cookie.strip():
+            return
+        pairs = parse_cookie_header(cookie)
+        if not pairs:
+            return
+        if not domain:
+            raise PlatformError("cookie domain is required", fatal=True)
+        if self._context is None:
+            raise PlatformError("browser is not open", fatal=True)
+        try:
+            self._context.add_cookies(
+                [
+                    {
+                        "name": name,
+                        "value": value,
+                        "domain": domain,
+                        "path": "/",
+                        "secure": True,
+                    }
+                    for name, value in pairs.items()
+                ]
+            )
+        except Exception as exc:  # noqa: BLE001 - surfaced to the UI
+            raise PlatformError(
+                f"could not import browser cookies: {type(exc).__name__}: {exc}"
+            ) from exc
 
     def _fresh_page(self):
         context = self._context

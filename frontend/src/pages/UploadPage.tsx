@@ -39,6 +39,19 @@ const field =
   'rounded-md border border-ink-700 bg-ink-850 px-2 py-1.5 font-mono text-[11px] text-ink-0 outline-none placeholder:text-ink-600 focus:border-accent-500'
 const card = 'rounded-xl border border-ink-800 bg-ink-900 p-4'
 
+const EHENTAI_CATEGORIES: [string, string][] = [
+  ['doujinshi', 'Doujinshi'],
+  ['manga', 'Manga'],
+  ['artistcg', 'Artist CG'],
+  ['gamecg', 'Game CG'],
+  ['imageset', 'Image Set'],
+  ['cosplay', 'Cosplay'],
+  ['asianporn', 'Asian Porn'],
+  ['nonh', 'Non-H'],
+  ['western', 'Western'],
+  ['misc', 'Misc'],
+]
+
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
@@ -89,6 +102,7 @@ export function UploadPage() {
   const [refreshToken, setRefreshToken] = useState(0)
 
   const [title, setTitle] = useState('')
+  const [category, setCategory] = useState('doujinshi')
   const [createDraft, setCreateDraft] = useState(true)
   const [delayMs, setDelayMs] = useState(1500)
   const [result, setResult] = useState<UploadResult | null>(null)
@@ -221,14 +235,29 @@ export function UploadPage() {
     [listing, selected],
   )
   const selectedBytes = selectedImages.reduce((sum, image) => sum + image.bytes, 0)
-  const oversized = selectedImages.filter((image) => image.bytes > 20 * 1024 * 1024).length
+  const oversized = selectedImages.filter((image) => {
+    const lower = image.name.toLowerCase()
+    const limitMb =
+      platform === 'ehentai'
+        ? lower.endsWith('.png')
+          ? 50
+          : lower.endsWith('.gif')
+            ? 10
+            : 20
+        : 20
+    return image.bytes > limitMb * 1024 * 1024
+  }).length
   const jobRunning = Boolean(job && (job.status === 'queued' || job.status === 'running'))
   const activePlatform = platforms.find((item) => item.id === platform)
   const ready = Boolean(activePlatform?.ready)
   const browserMode = activePlatform?.mode === 'browser'
   const maxImages = activePlatform?.maxImages ?? null
+  const maxImagesUnit = activePlatform?.maxImagesUnit ?? 'upload'
   const tooMany = maxImages !== null && selectedImages.length > maxImages
   const configured = browserMode || Boolean(credStatus?.configured && credStatus.missing.length === 0)
+  const resultPlatform = result
+    ? (platforms.find((item) => item.id === result.platform) ?? activePlatform)
+    : activePlatform
 
   const changePlatform = (id: string) => {
     if (id === platform) return
@@ -237,13 +266,17 @@ export function UploadPage() {
     setCookie('')
     setAccount(null)
     setResult(null)
-    if (next?.mode === 'browser' && next.maxImages) {
-      const merged = folders.find((item) => item.name === 'merged')
-      if (merged) {
+    if (next?.mode === 'browser' && next.preferredFolder) {
+      const preferred = folders.find(
+        (item) =>
+          item.name === next.preferredFolder ||
+          item.path.endsWith(`/${next.preferredFolder}`),
+      )
+      if (preferred) {
         setListing(null)
         setSelected(new Set())
         setLoadingImages(true)
-        setFolder(merged.path)
+        setFolder(preferred.path)
       }
     }
   }
@@ -268,7 +301,14 @@ export function UploadPage() {
     try {
       const next = await api.checkUploadAccount(platform)
       setAccount(next)
-      if (next.loggedIn) notify('info', `Logged in as ${next.username ?? next.userId}`)
+      if (next.loggedIn) {
+        notify(
+          'info',
+          next.username || next.userId
+            ? `Logged in as ${next.username ?? next.userId}`
+            : 'Logged in',
+        )
+      }
     } catch (err) {
       notify('error', (err as Error).message)
     } finally {
@@ -314,6 +354,7 @@ export function UploadPage() {
         delayMs,
         createDraft,
         title: title.trim() || null,
+        category: platform === 'ehentai' ? category : null,
         cover: null,
       }),
     )
@@ -370,6 +411,7 @@ export function UploadPage() {
           <Link
             to="/"
             title="Back to the index"
+            ariaLabel="Back to the index"
             className="grid h-7 w-7 place-items-center rounded text-ink-400 transition hover:bg-ink-800 hover:text-ink-0"
           >
             <ArrowLeft size={14} />
@@ -439,7 +481,7 @@ export function UploadPage() {
 
           <section className={card}>
             <h2 className="text-[12px] font-semibold text-ink-0">Platform</h2>
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
               {platforms.map((item) => (
                 <button
                   key={item.id}
@@ -482,7 +524,11 @@ export function UploadPage() {
                       : 'bg-ink-800 text-ink-500'
                   }`}
                 >
-                  {account?.loggedIn ? 'logged in' : 'not checked'}
+                  {account
+                    ? account.loggedIn
+                      ? 'logged in'
+                      : 'not logged in'
+                    : 'not checked'}
                 </span>
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
@@ -523,11 +569,61 @@ export function UploadPage() {
                     : account.message || 'Not logged in'}
                 </p>
               ) : null}
+              {platform === 'ehentai' ? (
+                <details className="mt-3 rounded-lg border border-ink-800 bg-ink-950/40 p-3">
+                  <summary className="cursor-pointer text-[10px] uppercase tracking-wide text-ink-500">
+                    Cookie fallback (robot check)
+                  </summary>
+                  <p className="mt-2 text-[10px] leading-relaxed text-ink-500">
+                    Paste the Cookie header from a logged-in e-hentai.org tab. It is stored
+                    in <code className="font-mono">.state/upload/ehentai.json</code> and
+                    injected into the handoff browser before the upload page opens. Clear
+                    removes that file; it does not log out the handoff browser profile.
+                  </p>
+                  <textarea
+                    value={cookie}
+                    onChange={(event) => setCookie(event.target.value)}
+                    rows={3}
+                    spellCheck={false}
+                    placeholder="ipb_member_id=...; ipb_pass_hash=...; ..."
+                    className={`${field} mt-2 w-full resize-y`}
+                  />
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void saveCredentials()}
+                      disabled={!cookie.trim() || credBusy !== null}
+                      className={primary}
+                    >
+                      {credBusy === 'save' ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Save size={13} />
+                      )}
+                      Save cookies
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void clearCredentials()}
+                      disabled={!credStatus?.configured || credBusy !== null}
+                      className={secondary}
+                    >
+                      <Trash2 size={13} />
+                      Clear
+                    </button>
+                  </div>
+                  {credStatus?.configured ? (
+                    <p className="mt-2 text-[10px] text-ink-500">
+                      Stored cookies: {credStatus.cookieNames.join(', ')}
+                    </p>
+                  ) : null}
+                </details>
+              ) : null}
               <p className="mt-2 text-[10px] leading-relaxed text-ink-600">
-                The first run opens Chrome on the publish page. Scan the QR code once; the
-                profile is stored in <code className="font-mono">.state/browsers/xiaohongshu</code>{' '}
-                and reused next time. The images are uploaded for you, then the window stays
-                open so you can fill the title/body and click 发布.
+                The first run opens Chrome. Log in once; the profile is stored in{' '}
+                <code className="font-mono">.state/browsers/{platform}</code> and reused next
+                time.
+                {activePlatform?.handoffHint ? ` ${activePlatform.handoffHint}` : ''}
               </p>
             </section>
           ) : (
@@ -741,8 +837,9 @@ export function UploadPage() {
             ) : null}
             {oversized > 0 ? (
               <p className="mt-1 text-[10px] text-amber-400">
-                {oversized} selected file(s) are over 20 MB; some platforms may reject or
-                re-encode them. final/compressed is safer.
+                {platform === 'ehentai'
+                  ? `${oversized} selected file(s) exceed E-Hentai's per-file limit (JPG/WebP 20 MB, PNG 50 MB, GIF 10 MB).`
+                  : `${oversized} selected file(s) are over 20 MB; some platforms may reject or re-encode them. final/compressed is safer.`}
               </p>
             ) : null}
           </section>
@@ -755,15 +852,52 @@ export function UploadPage() {
                     Upload into the browser
                   </h2>
                   <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
-                    A Chrome window opens on the Xiaohongshu publish page. The images are
-                    uploaded for you; fill the title/body and click 发布 there.
+                    A Chrome window opens on {activePlatform?.name ?? 'the platform'}. The
+                    images are uploaded for you.
+                    {activePlatform?.handoffHint ? ` ${activePlatform.handoffHint}` : ''}
                   </p>
                 </div>
+                {platform === 'ehentai' ? (
+                  <>
+                    <label className="min-w-[220px] flex-1">
+                      <span className="text-[10px] uppercase tracking-wide text-ink-500">
+                        Gallery title
+                      </span>
+                      <input
+                        value={title}
+                        onChange={(event) => setTitle(event.target.value)}
+                        maxLength={200}
+                        placeholder="Title for the new gallery"
+                        className={`${field} mt-1 w-full`}
+                      />
+                    </label>
+                    <label className="w-40">
+                      <span className="text-[10px] uppercase tracking-wide text-ink-500">
+                        Category
+                      </span>
+                      <select
+                        value={category}
+                        onChange={(event) => setCategory(event.target.value)}
+                        className={`${field} mt-1 w-full`}
+                      >
+                        {EHENTAI_CATEGORIES.map(([value, label]) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => void runUpload()}
                   disabled={
-                    !ready || selectedImages.length === 0 || jobRunning || tooMany
+                    !ready ||
+                    selectedImages.length === 0 ||
+                    jobRunning ||
+                    tooMany ||
+                    (platform === 'ehentai' && !title.trim())
                   }
                   className={`${primary} pb-2`}
                 >
@@ -778,8 +912,15 @@ export function UploadPage() {
               {maxImages ? (
                 <p className={`mt-2 text-[10px] ${tooMany ? 'text-amber-400' : 'text-ink-600'}`}>
                   {tooMany
-                    ? `This platform supports at most ${maxImages} images per note. Select fewer or use final/merged.`
-                    : `Maximum ${maxImages} images per note.`}
+                    ? `This platform supports at most ${maxImages} images per ${maxImagesUnit}. Select fewer${
+                        platform === 'xiaohongshu' ? ' or use final/merged' : ''
+                      }.`
+                    : `Maximum ${maxImages} images per ${maxImagesUnit}.`}
+                </p>
+              ) : null}
+              {platform === 'ehentai' && !title.trim() ? (
+                <p className="mt-2 text-[10px] text-amber-400">
+                  Enter a gallery title; E-Hentai requires one to create the gallery.
                 </p>
               ) : null}
             </section>
@@ -861,13 +1002,12 @@ export function UploadPage() {
                 </div>
                 {result.handoffUrl ? (
                   <p className="mt-3 text-[11px] text-ink-300">
-                    The Chrome window is open on the publish page:{' '}
+                    The Chrome window is open on the handoff page:{' '}
                     <code className="font-mono text-[10px] text-ink-400">{result.handoffUrl}</code>
                   </p>
                 ) : null}
                 <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
-                  Fill the title/body in that window and click 发布. The utility will not publish
-                  for you.
+                  {resultPlatform?.handoffHint ?? 'Finish the upload in that window.'}
                 </p>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
@@ -945,7 +1085,7 @@ export function UploadPage() {
                     rel="noreferrer"
                     className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:border-emerald-400"
                   >
-                    Open draft {result.draft.aid} in {activePlatform?.name ?? result.platform}
+                    Open draft {result.draft.aid} in {resultPlatform?.name ?? result.platform}
                     <ExternalLink size={12} />
                   </a>
                 ) : null}

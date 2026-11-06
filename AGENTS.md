@@ -30,7 +30,7 @@ workflow is split into independent pages, one per pipeline step:
 | 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | manual annotation + Responses API assistance |
 | 5 Embed | `/embed` | `raw/` + `translate/` ↁE`embed/` | implemented (ComfyUI patches, PSD export) |
 | 6 Organize | `/organize` | `final/original/` ↁE`final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
-| 7 Upload | `/upload` | any `final/*/` folder ↁEplatform URLs + optional draft | Bilibili API + Xiaohongshu browser handoff; E-Hentai / Weibo placeholders |
+| 7 Upload | `/upload` | any `final/*/` folder ↁEplatform URLs + optional draft | Bilibili API + Xiaohongshu/E-Hentai browser handoffs |
 
 `/` is an index page listing the five implemented tools in pipeline order. UI
 chrome carries no step numbers (the numbering above is documentation only).
@@ -41,7 +41,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (140 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (150 today)
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
 cd backend;  ..\.venv\Scripts\python.exe -m app.upload.probe --folder final/compressed --limit 1
 ..\.venv\Scripts\python.exe -m playwright install chromium  # only if Chrome/Edge is absent
@@ -200,6 +200,22 @@ never inside the workspace.
   the title field and for `上传中` to clear, and leaves the window open. The utility
   never clicks 发布. Max 18 images per note; the API blocks more. `playwright` is a
   backend dependency but no browser download is needed when Chrome/Edge exists.
+- **E-Hentai is also a browser handoff, and it creates the gallery.** There is no
+  public upload API; `upld.e-hentai.org/managegallery?act=new` creates the
+  unpublished gallery with the first batch (`#uploadfiles`, `#uploadbutton`,
+  `#gname_en`, `#category`, `#tos`), later batches append from
+  `managegallery?ulgid=<id>`, and `#reorder_select=natural` fixes the page order.
+  The `ulgid` is parsed from the post-upload URL or `#uploadform` action. Login is
+  detected by the presence of `a[href*="managegallery?act=new"]` on `/manage`;
+  the profile lives in `.state/browsers/ehentai`. The adapter uploads at most 2000
+  images, accepts JPG/PNG/GIF/WebP (20/50/10/20 MB per file), batches by 50 files
+  or 200 MB, and leaves the manage page open for metadata and Publish. It never
+  clicks publish. The Chinese `#langtag`/`#langtype_1` defaults are for
+  scanlations and can be changed on the manage page. If E-Hentai's robot check
+  blocks the dedicated Playwright profile, the user can paste a Cookie header from
+  their logged-in Chrome; it is stored in `.state/upload/ehentai.json` and injected
+  into the handoff context for `.e-hentai.org` before navigation (Set-Cookie
+  attributes are filtered out).
 - **Masks are files, not client state.** An erase writes
   `embed/layers/<page>/<layer>.mask.png` (white visible, black erased) and
   `save_document` re-derives `layer.mask` from the file, so a stale autosave can
@@ -279,9 +295,10 @@ never inside the workspace.
   `localhost` / `127.0.0.1` entries. `ps-plugin/README.md` has the detail.
 - **Routing** is a ~40-line `pushState` helper (`lib/router.ts` + `components/Link.tsx`).
   Add a route in `App.tsx` and a card in `pages/HomePage.tsx`; the backend's SPA
-  fallback already serves any path. Unknown `/api/*` GETs must be a JSON 404,
-  never the SPA shell, and the shared fetch wrapper in `api.ts` rejects a
-  non-JSON success body with a clear "restart the backend" hint.
+  fallback already serves any path. Tool top bars put the back link first; pass
+  `ariaLabel` for icon-only links. Unknown `/api/*` GETs must be a JSON 404, never
+  the SPA shell, and the shared fetch wrapper in `api.ts` rejects a non-JSON
+  success body with a clear "restart the backend" hint.
 - **Themes.** Dark is the default; `ThemeToggle` sets `<html data-theme="light">`
   and stores the choice in `localStorage` (`lib/theme.ts`). The light theme
   overrides the `--color-ink-*` scale so `ink-950` is the page background and
@@ -324,7 +341,8 @@ never inside the workspace.
 - Index page at `/`, tool at `/align`, no cross-links between tools. The index
   lists Align & Crop, Translate, Embed, Organize and Upload as a vertical list; no
   page shows a "Step N" label, and the out-of-scope Clean page is gone from the
-  index.
+  index. Every implemented tool page has a top-left back arrow to the index;
+  icon-only links pass `ariaLabel` to the shared `Link` component.
 - Theme: dark (default) and light, toggled from every top bar and landing page,
   remembered per browser; Konva canvas chrome follows the theme via `--canvas-*`.
 - Step 4 `/translate`: editable text-region boxes, source/translated text, type,
@@ -413,23 +431,30 @@ never inside the workspace.
   only compressed pages honour the max-KB setting. Jobs can be run individually or
   chained with **Run all**; plans are shown before execution and generated folders
   are replaced only after confirmation.
-- Step 7 `/upload`: platform selector (Bilibili API, Xiaohongshu browser handoff,
-  E-Hentai/Weibo placeholders), cookie storage with login probe, `final/` folder
-  picker, cached thumbnail grid with select all/none, censored-variant exclusion,
-  sequential Bilibili upload with progress/cancel, per-file URLs, copyable
-  HTML/Markdown, optional Bilibili column-draft creation, and the Xiaohongshu
-  Playwright handoff (one-time QR login, persistent profile, 18-image guard,
-  images uploaded into the real composer, user finishes and publishes). The live
-  Bilibili probe CLI is `python -m app.upload.probe`; a dummy-cookie check against
-  the real `nav` endpoint returns `-101` and confirms the network/header path.
-- 140 backend tests (geometry, detection, generate/export, translation storage,
+- Step 7 `/upload`: platform selector (Bilibili API, Xiaohongshu and E-Hentai
+  browser handoffs), cookie storage with login probe, `final/`
+  folder picker, cached thumbnail grid with select all/none, censored-variant
+  exclusion, sequential Bilibili upload with progress/cancel, per-file URLs,
+  copyable HTML/Markdown, optional Bilibili column-draft creation, and the
+  Xiaohongshu Playwright handoff (one-time QR login, persistent profile, 18-image
+  guard, images uploaded into the real composer, user finishes and publishes).
+  E-Hentai creates an unpublished gallery from the first batch, appends the rest,
+  natural-sorts, verifies the page list, and leaves the manage page open for
+  title/category/tags and Publish; it takes a gallery title and category, limits
+  to 2000 pages, validates per-format file sizes, and offers a cookie fallback
+  when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
+  `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
+  endpoint returns `-101` and confirms the network/header path.
+- 150 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`, the
   plugin sidecar's plan/remove/mark contract and prompt extraction, step 6
   grayscale/compression/split/merge/run-all, step 7 selection/censored exclusion,
-  credential redaction, the Bilibili adapter contract, partial upload results and
-  the Xiaohongshu browser registry/limit/handoff shape).
+  credential redaction, the Bilibili adapter contract, partial upload results, the
+  Xiaohongshu browser registry/limit/handoff shape, and E-Hentai registry,
+  category, size/format/count, title, batch-splitting, fake-page gallery
+  create/append/login-guard flows, and cookie parsing/injection).
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
 
@@ -446,9 +471,13 @@ never inside the workspace.
   batches before writing them.
 - **Step 7 follow-ups**: real-cookie probe for `upcover` vs `upload_bfs`, cover
   image upload (`banner_url`), manual drag-reorder before uploading, retry only the
-  failed files, per-platform presets, and the E-Hentai / Weibo adapters. Xiaohongshu
-  needs a real-account pass (QR login, 1–18 images, draft leftovers on the composer)
-  and a CDP option if the user prefers their everyday Chrome profile. If direct
+  failed files, and per-platform presets. E-Hentai has a real-account pass for
+  login, gallery creation, a one-batch upload, natural sort
+  and verification; it still needs a real multi-batch append check and a follow-up
+  option to append to an existing gallery or edit metadata from the utility. Its
+  language/tag defaults currently assume a Chinese scanlation. Xiaohongshu needs a
+  real-account pass (QR login, 1–18 images, draft leftovers on the composer) and a
+  CDP option if the user prefers their everyday Chrome profile. If direct
   Bilibili cookies hit risk control, add a browser-CDP mode behind the same
   `PlatformAdapter.open()` seam.
 - **Photoshop plugin follow-ups**: batch mode (run over every selection in a

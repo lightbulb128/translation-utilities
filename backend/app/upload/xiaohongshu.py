@@ -30,7 +30,14 @@ class XiaohongshuSession:
             message=result.get("message", ""),
         )
 
-    def upload_images(self, paths: list[Path], *, job: Job | None = None) -> dict:
+    def upload_images(
+        self,
+        paths: list[Path],
+        *,
+        title: str = "",
+        category: str = "",
+        job: Job | None = None,
+    ) -> dict:
         unsupported = [
             path.name for path in paths if path.suffix.lower() not in SUPPORTED_EXTENSIONS
         ]
@@ -69,6 +76,12 @@ class XiaohongshuAdapter:
     mode = "browser"
     auth_mode = "browser"
     max_images = MAX_IMAGES
+    max_images_unit = "note"
+    preferred_folder = "merged"
+    handoff_hint = (
+        "Fill the title/body and click 发布 in the opened Chrome window. "
+        "The utility will not publish for you."
+    )
 
     def __init__(self, manager: BrowserManager | None = None) -> None:
         self._manager = manager or browser_manager

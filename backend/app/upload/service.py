@@ -32,6 +32,8 @@ def run_browser_upload(
     names: list[str],
     *,
     exclude_censored: bool,
+    title: str = "",
+    category: str = "",
     job: Job,
 ) -> dict:
     selected = selection.resolve_selection(root, folder, names, exclude_censored)
@@ -39,13 +41,19 @@ def run_browser_upload(
         raise ValueError("no images selected")
     max_images = getattr(adapter, "max_images", None)
     if max_images and len(selected) > max_images:
+        unit = getattr(adapter, "max_images_unit", "upload")
         raise ValueError(
-            f"{adapter.name} supports at most {max_images} images per note"
+            f"{adapter.name} supports at most {max_images} images per {unit}"
         )
 
-    job.progress(0, len(selected), "opening the publish page")
+    job.progress(0, len(selected), "opening the platform page")
     with adapter.open("", "") as session:
-        result = session.upload_images([path for _, path in selected], job=job)
+        result = session.upload_images(
+            [path for _, path in selected],
+            title=title,
+            category=category,
+            job=job,
+        )
 
     message = result.get("message", "")
     job.message = message
