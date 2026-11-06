@@ -4,6 +4,7 @@ import { useRoute } from './lib/router'
 import { AlignPage } from './pages/AlignPage'
 import { EmbedPage } from './pages/EmbedPage'
 import { HomePage } from './pages/HomePage'
+import { OrganizePage } from './pages/OrganizePage'
 import { TranslatePage } from './pages/TranslatePage'
 
 const TITLES: Record<string, string> = {
@@ -11,6 +12,7 @@ const TITLES: Record<string, string> = {
   '/align': 'Manga Translation · Align & Crop',
   '/translate': 'Manga Translation · Translate',
   '/embed': 'Manga Translation · Embed',
+  '/organize': 'Manga Translation · Organize',
 }
 
 export default function App() {
@@ -24,6 +26,7 @@ export default function App() {
   if (path === '/align') return <AlignPage />
   if (path === '/translate') return <TranslatePage />
   if (path === '/embed') return <EmbedPage />
+  if (path === '/organize') return <OrganizePage />
   return <NotFound path={path} />
 }
 

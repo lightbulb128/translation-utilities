@@ -7,7 +7,7 @@ files, so **Save writes straight to disk** — no download prompts.
 > Working on this repo with an agent? Read [AGENTS.md](AGENTS.md) first — it holds
 > the conventions, current TODO and status, and must be updated when work lands.
 
-The workflow is split into four pages, one per step. Each page opens the same
+The workflow is split into pages, one per step. Each page opens the same
 workspace folder, reads what the previous step produced and writes the next
 artifact:
 
@@ -17,6 +17,7 @@ artifact:
 | 3 | Clean (`/clean`) | `cut/` | `clean/` | out of scope — use a Photoshop batch |
 | 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | manual annotation and Responses API assistance |
 | 5 | Embed (`/embed`) | `raw/` + `translate/` | `embed/` (PSD/PNG) | layered editor, ComfyUI patches |
+| 6 | Organize (`/organize`) | `final/original/` | `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
 
 `http://127.0.0.1:8000/` is an index page that links to each step; the tool pages
 have no cross-links, so each one stands on its own. Routing is a small
@@ -99,6 +100,10 @@ Full-resolution scans are never uploaded — detection reads the bounded proxy f
   embed/<page>.json     step 5 layer stack (bottom -> top)
   embed/layers/<page>/  patch pixels and erase masks (PNG)
   embed/export/         exported .psd / .png files
+  final/original/       step 6 finished translated pages (source)
+  final/compressed/     step 6 JPEG outputs
+  final/censored/       step 6 x/xc resolved copies
+  final/merged/         step 6 upload-sized batches
   project.json          per-page transforms, autosaved
   .cache/preview/       downscaled JPEG proxies (regenerated as needed)
   .cache/translate/     step 4 image proxies
@@ -283,6 +288,33 @@ asks the local sidecar for both the crop plan and the removal
 (`.\ps-plugin\start-server.ps1`, `127.0.0.1:8010`), so nothing about ComfyUI is
 duplicated. Setup and limits: [ps-plugin/README.md](ps-plugin/README.md).
 
+## Step 6: Organize (final output packaging)
+
+`/organize` starts from `<workspace>/final/original/` and writes generated folders
+next to it. Every step is independently runnable, and **Run all** chains them:
+
+1. **Grayscale check** — samples RGB/RGBA pixels (all pixels, 1 in 3×3, or 1 in
+   5×5) and flags pages where a configurable share (default 95%) of sampled pixels
+   are within 10 of their RGB mean. It lists the candidates, then overwrites the
+   confirmed files in place as true `L` images; the same ratio/sample settings are
+   re-checked before conversion.
+2. **Compress** — writes every `final/original/` image to `final/compressed/` as a
+   JPEG. Quality defaults to 95, and an optional max-KB cap lowers quality in steps
+   of 5 until the file fits (0 disables the cap).
+3. **Split** — reads `final/compressed/` when it has images, otherwise
+   `final/original/`. A pair such as `18.png` + `18c.png` (the extension may differ)
+   writes the censored file as `18.png`/`18.jpg` and drops the uncensored one; all
+   other images are copied unchanged to `final/censored/`. No pairs means no run.
+4. **Merge** — reads `final/censored/`, then `final/compressed/`, then
+   `final/original/`. A censored folder is ignored when the current input no
+   longer has `x`/`xc` pairs, or when its copies are older than their sources.
+   Page `01`/`01a` and every `x-y` spread (including `18-18`)
+   are kept; the remaining consecutive runs are merged vertically into the target
+   number of JPEGs (default 18). Merged pages are **not** size-capped; only the
+   compressed step honours the max-KB setting. Output is refused when the images
+   already fit the target, or when the kept pages plus one batch per run cannot
+   fit it. Overlapping numbered files are reported instead of guessed.
+
 ## Step 2: Align & Crop
 
 **Nothing is computed on load.** A page opens at angle `0` with the crop covering
@@ -376,6 +408,13 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/translate/detect` | queue vision detection and page summaries |
 | POST | `/api/translate/run` | queue text-only translation with previous-page context |
 | POST | `/api/translate/pages/{id}/ocr` | re-read one text region |
+| GET | `/api/organize/info` | `final/` folder counts |
+| GET | `/api/organize/grayscale` | scan `final/original/` for effective grayscale |
+| POST | `/api/organize/grayscale/apply` | `{names}` → overwrite as grayscale |
+| POST | `/api/organize/compress` | `{quality, maxKb, overwrite}` → queue JPEG compression |
+| GET / POST | `/api/organize/split` | inspect the `x`/`xc` plan or run it |
+| GET / POST | `/api/organize/merge` | inspect the batch plan (`?target=`) or run it |
+| POST | `/api/organize/run` | queue grayscale → compress → split → merge |
 | GET / DELETE | `/api/jobs/{id}` | poll or cancel a job |
 
 ## Tests
@@ -393,6 +432,10 @@ cancellation, token accounting and secret redaction. Step 5 adds layer sidecar
 and mask round-trips, text seeding and right-edge anchoring, Kontext crop
 planning, UI-graph workflow conversion, and a PSD round-trip parsed back with
 `psd-tools` (a dev dependency) to prove the type layers and masks are readable.
+Step 6 covers grayscale detection/conversion, JPEG compression and size caps,
+`x`/`xc` pairing across extensions, split input priority, merge keep/run rules
+(including `18-18` spreads), merge feasibility refusals, merge input priority, and
+the full Run-all pipeline.
 
 ## Known limitations
 

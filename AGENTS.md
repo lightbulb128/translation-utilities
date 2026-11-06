@@ -21,7 +21,7 @@ Last updated: 2026-11-06
 Local-only manga translation tooling (Japanese ↁEChinese, scan ↁEtranslated page).
 A browser UI served from `http://127.0.0.1:8000` talks to a local Python service that
 owns the pixel work and the filesystem, so saving writes straight to disk. The
-workflow is split into four independent pages, one per pipeline step:
+workflow is split into independent pages, one per pipeline step:
 
 | Step | Route | Input ↁEOutput | State |
 | ---- | ----- | -------------- | ----- |
@@ -29,8 +29,9 @@ workflow is split into four independent pages, one per pipeline step:
 | 3 Clean | `/clean` | `cut/` ↁE`clean/` | out of scope |
 | 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | manual annotation + Responses API assistance |
 | 5 Embed | `/embed` | `raw/` + `translate/` ↁE`embed/` | implemented (ComfyUI patches, PSD export) |
+| 6 Organize | `/organize` | `final/original/` ↁE`final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
 
-`/` is an index page listing the three implemented tools in pipeline order. UI
+`/` is an index page listing the four implemented tools in pipeline order. UI
 chrome carries no step numbers (the numbering above is documentation only).
 
 ## Commands
@@ -39,7 +40,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (103 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (123 today)
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
 .\ps-plugin\start-server.ps1                             # plugin sidecar, 127.0.0.1:8010
 cd ps-plugin; node --test "test/*.test.js"               # plugin pixel helpers
@@ -64,6 +65,7 @@ backend/app/
   imaging.py   decode / rotate+crop+scale / PNG encode
   workspace.py pages, project.json state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
+  organize.py  step 6 final/ grayscale, JPEG compression, censor split, batching
   embed_store.py  step 5 pages, embed/<page>.json layer stack, patch/mask assets
   embed_render.py step 5 compositing, text rendering, PSD/PNG export
   embed_text.py   vertical CJK layout + rasterisation (editor and PSD agree)
@@ -77,13 +79,14 @@ backend/app/
   jobs.py      in-process ThreadPoolExecutor job runner (polled by the UI)
 frontend/src/
   App.tsx      route switch (/ and tool pages), sets document.title
-  pages/       HomePage (index), AlignPage, TranslatePage and EmbedPage
+  pages/       HomePage (index), AlignPage, TranslatePage, EmbedPage and OrganizePage
   components/  CanvasEditor (Konva), Inspector (right panel), TopBar, Filmstrip…
                JobBar (shared job strip under the top bar), ConfirmAction
                TranslateLeftPanel (Step 4 page info, AI actions, work/page
                context), TranslateControls (Step 4 AI actions), TranslateInspector
                (Step 4 region list + editor)
                EmbedCanvas (layers, eraser, tint), EmbedSidebar, EmbedTopBar…
+               OrganizeLanding (step 6 workspace opener)
   store.ts     zustand: workspace state, autosave, job polling, generate options
   api.ts       typed fetch wrappers  Emirror changes here with models.py
 ```
@@ -104,8 +107,9 @@ Workspace on disk: `scan/` (never modified), `cut/` (step 2 output +
 `_align.json`), `raw/` (read-only Step 4/5 source), `translate/*.json` (manual
 annotation sidecars), `translate/_work-context.json` (work-wide summary),
 `embed/<page>.json` + `embed/layers/<page>/` (step 5 layers, patches, masks),
-`embed/export/` (PSD/PNG), `project.json` (Step 2 transforms), `.cache/` (JPEG
-proxies, rendered text).
+`embed/export/` (PSD/PNG), `final/original/` (step 6 finished pages),
+`final/compressed|censored|merged/` (step 6 generated output), `project.json`
+(Step 2 transforms), `.cache/` (JPEG proxies, rendered text).
 
 ## Conventions that are easy to get wrong
 
@@ -151,6 +155,21 @@ proxies, rendered text).
   Text removal is *manual*: the user boxes regions; nothing is derived from the
   translate boxes. `Sync text` only adds missing text layers and never moves or
   rewrites existing ones.
+- **Step 6 starts from `final/original/`.** Its generated folders are
+  `final/compressed/`, `final/censored/` and `final/merged/`; every generated
+  folder is replaced only after UI confirmation. Grayscale scanning samples pixels
+  (all, 1 in 3×3, or 1 in 5×5) with a frontend-configurable ratio (default 95%,
+  per-channel tolerance 10) and conversion overwrites the original file in place
+  only after re-checking with the same settings. Split prefers
+  `compressed/` over `original/` and pairs an `x` file with `xc` regardless of
+  extension. Merge prefers `censored/` → `compressed/` → `original/` but ignores
+  a censored folder that no longer matches the current split input or whose
+  copies are older than their sources; it keeps `01`/`01a` and every `x-y` spread
+  (including `18-18`), merges consecutive runs
+  into exactly the target count, and refuses when the images already fit or the
+  kept pages plus one batch per run cannot fit. Merged outputs use the selected
+  JPEG quality but are not size-capped. Overlapping numbered files are reported as
+  conflicts instead of guessed.
 - **Masks are files, not client state.** An erase writes
   `embed/layers/<page>/<layer>.mask.png` (white visible, black erased) and
   `save_document` re-derives `layer.mask` from the file, so a stale autosave can
@@ -230,7 +249,9 @@ proxies, rendered text).
   `localhost` / `127.0.0.1` entries. `ps-plugin/README.md` has the detail.
 - **Routing** is a ~40-line `pushState` helper (`lib/router.ts` + `components/Link.tsx`).
   Add a route in `App.tsx` and a card in `pages/HomePage.tsx`; the backend's SPA
-  fallback already serves any path.
+  fallback already serves any path. Unknown `/api/*` GETs must be a JSON 404,
+  never the SPA shell, and the shared fetch wrapper in `api.ts` rejects a
+  non-JSON success body with a clear "restart the backend" hint.
 - **Themes.** Dark is the default; `ThemeToggle` sets `<html data-theme="light">`
   and stores the choice in `localStorage` (`lib/theme.ts`). The light theme
   overrides the `--color-ink-*` scale so `ink-950` is the page background and
@@ -353,11 +374,20 @@ proxies, rendered text).
   padding, single-pass string escaping), patch/text layers export with readable
   names, and the document-level `Txt2` cache is no longer written (it made the
   file fail to open).
-- 103 backend tests (geometry, detection, generate/export, translation storage,
+- Step 6 `/organize`: sampled grayscale scan with a configurable ratio + confirmed
+  in-place conversion, JPEG compression with a quality/size cap, `x`/`xc` censor
+  split with compressed →
+  original input priority, and upload batching that keeps title/spread pages and
+  reports infeasible targets instead of guessing. Merged pages are not size-capped;
+  only compressed pages honour the max-KB setting. Jobs can be run individually or
+  chained with **Run all**; plans are shown before execution and generated folders
+  are replaced only after confirmation.
+- 123 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`, the
-  plugin sidecar's plan/remove/mark contract and prompt extraction).
+  plugin sidecar's plan/remove/mark contract and prompt extraction, step 6
+  grayscale/compression/split/merge/run-all).
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
 
@@ -369,6 +399,9 @@ proxies, rendered text).
 - **Step 5 follow-ups**: per-text-block font/size presets, a "hide text" toggle for
   comparing against the scan, undo/redo for layer and mask edits, and batch
   removal across pages.
+- **Step 6 follow-ups**: per-platform presets (quality / max KB / target), output
+  thumbnails for each generated folder, and a dry-run report that lists the merge
+  batches before writing them.
 - **Photoshop plugin follow-ups**: batch mode (run over every selection in a
   layer / all selected layers), a seed field, an inline before/after preview
   before inserting. It installs with `ps-plugin\install.ps1` (user fallback plugin

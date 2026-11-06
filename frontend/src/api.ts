@@ -225,22 +225,185 @@ export type EmbedExportStatus = {
   samples: string[]
 }
 
+export type OrganizeFolderInfo = {
+  path: string
+  exists: boolean
+  count: number
+}
+
+export type OrganizeInfo = {
+  root: string
+  finalDir: string
+  original: OrganizeFolderInfo
+  compressed: OrganizeFolderInfo
+  censored: OrganizeFolderInfo
+  merged: OrganizeFolderInfo
+}
+
+export type OrganizeGrayImage = {
+  name: string
+  mode: string
+  width: number
+  height: number
+  grayRatio: number
+}
+
+export type OrganizeGrayScan = {
+  dir: string
+  total: number
+  ratio: number
+  sample: number
+  threshold: number
+  candidates: OrganizeGrayImage[]
+  errors: string[]
+}
+
+export type OrganizeGraySkip = { name: string; reason: string }
+
+export type OrganizeGrayApply = {
+  converted: string[]
+  skipped: OrganizeGraySkip[]
+  errors: string[]
+}
+
+export type OrganizeSplitItem = {
+  source: string
+  output: string
+  paired: boolean
+}
+
+export type OrganizeSplitPair = {
+  base: string
+  uncensored: string[]
+  censored: string
+  output: string
+}
+
+export type OrganizeSplitPlan = {
+  inputDir: string
+  inputKind: 'compressed' | 'original'
+  outputDir: string
+  total: number
+  pairs: OrganizeSplitPair[]
+  items: OrganizeSplitItem[]
+  problems: string[]
+  warnings: string[]
+  existing: number
+  canRun: boolean
+  reason: string
+}
+
+export type OrganizeMergeFixed = {
+  source: string
+  logical: string
+  output: string
+}
+
+export type OrganizeMergeBatch = {
+  pages: string[]
+  sources: string[]
+  output: string
+}
+
+export type OrganizeMergeRun = {
+  pages: string[]
+  batches: OrganizeMergeBatch[]
+}
+
+export type OrganizeMergePlan = {
+  inputDir: string
+  inputKind: 'censored' | 'compressed' | 'original'
+  outputDir: string
+  target: number
+  total: number
+  fixed: OrganizeMergeFixed[]
+  runs: OrganizeMergeRun[]
+  outputs: string[]
+  warnings: string[]
+  problems: string[]
+  feasible: boolean
+  reason: string
+  fixedCount: number
+  singleCount: number
+  batchCount: number
+  outputCount: number
+  existing: number
+}
+
+export type OrganizeCompressOptions = {
+  quality: number
+  maxKb: number
+  overwrite: boolean
+}
+
+export type OrganizeMergeOptions = {
+  target: number
+  quality: number
+  overwrite: boolean
+}
+
+export type OrganizeRunOptions = OrganizeMergeOptions & {
+  grayNames: string[]
+  grayRatio: number
+  graySample: number
+  maxKb: number
+}
+
+export type OrganizeStepResult = {
+  skipped?: boolean
+  reason?: string
+  message?: string
+  files?: string[]
+  outputs?: string[]
+  copied?: number
+  converted?: string[]
+  warnings?: string[]
+  errors?: string[]
+}
+
+export type OrganizeRunResult = {
+  gray: OrganizeStepResult
+  compress: OrganizeStepResult
+  split: OrganizeStepResult
+  merge: OrganizeStepResult
+  message: string
+}
+
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
+
+function isJsonResponse(response: Response) {
+  const type = response.headers.get('content-type') ?? ''
+  return type.includes('application/json') || type.includes('+json')
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { headers: JSON_HEADERS, ...init })
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
     try {
-      const body = (await response.json()) as { detail?: unknown }
-      if (typeof body.detail === 'string') detail = body.detail
-      else if (body.detail) detail = JSON.stringify(body.detail)
+      if (isJsonResponse(response)) {
+        const body = (await response.json()) as { detail?: unknown }
+        if (typeof body.detail === 'string') detail = body.detail
+        else if (body.detail) detail = JSON.stringify(body.detail)
+      } else {
+        const text = (await response.text()).trim()
+        if (text) detail = `${detail}: ${text.slice(0, 200)}`
+      }
     } catch {
       /* keep the status text */
     }
     throw new Error(detail)
   }
   if (response.status === 204) return undefined as T
+  if (!isJsonResponse(response)) {
+    const text = (await response.text()).trim()
+    const hint = text.startsWith('<')
+      ? 'the server returned HTML instead of JSON; restart the backend so the current API routes are loaded'
+      : text.slice(0, 200)
+    throw new Error(
+      `Expected JSON from ${path} but got ${response.headers.get('content-type') ?? 'unknown content'}: ${hint}`,
+    )
+  }
   return (await response.json()) as T
 }
 
@@ -423,4 +586,46 @@ export const api = {
       .join('|')
     return `/api/embed/pages/${encodeURIComponent(pageId)}/layers/${encodeURIComponent(layer.id)}/text?v=${encodeURIComponent(key)}`
   },
+
+  organizeInfo: () => request<OrganizeInfo>('/api/organize/info'),
+
+  organizeGray: (ratio = 0.95, sample = 3) =>
+    request<OrganizeGrayScan>(
+      `/api/organize/grayscale?ratio=${ratio}&sample=${sample}`,
+    ),
+
+  organizeGrayApply: (names: string[], ratio = 0.95, sample = 3) =>
+    request<OrganizeGrayApply>('/api/organize/grayscale/apply', {
+      method: 'POST',
+      body: JSON.stringify({ names, ratio, sample }),
+    }),
+
+  organizeCompress: (options: OrganizeCompressOptions) =>
+    request<Job>('/api/organize/compress', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+
+  organizeSplitPlan: () => request<OrganizeSplitPlan>('/api/organize/split'),
+
+  organizeSplit: (overwrite = false) =>
+    request<Job>('/api/organize/split', {
+      method: 'POST',
+      body: JSON.stringify({ overwrite }),
+    }),
+
+  organizeMergePlan: (target: number) =>
+    request<OrganizeMergePlan>(`/api/organize/merge?target=${target}`),
+
+  organizeMerge: (options: OrganizeMergeOptions) =>
+    request<Job>('/api/organize/merge', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+
+  organizeRun: (options: OrganizeRunOptions) =>
+    request<Job>('/api/organize/run', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
 }

@@ -341,3 +341,151 @@ class EmbedServiceStatus(BaseModel):
     fontReady: bool
     fontName: str
     message: str = ""
+
+
+# ------------------------------------------------------------------ organize
+
+
+class OrganizeFolderInfo(BaseModel):
+    path: str
+    exists: bool
+    count: int = 0
+
+
+class OrganizeInfo(BaseModel):
+    root: str
+    finalDir: str
+    original: OrganizeFolderInfo
+    compressed: OrganizeFolderInfo
+    censored: OrganizeFolderInfo
+    merged: OrganizeFolderInfo
+
+
+class OrganizeGrayImage(BaseModel):
+    name: str
+    mode: str
+    width: int
+    height: int
+    grayRatio: float
+
+
+class OrganizeGrayScan(BaseModel):
+    dir: str
+    total: int
+    ratio: float = 0.95
+    sample: int = 1
+    threshold: int = 10
+    candidates: list[OrganizeGrayImage] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+class OrganizeGrayApplyRequest(BaseModel):
+    names: list[str] = Field(min_length=1)
+    ratio: float = Field(default=0.95, ge=0.0, le=1.0)
+    sample: int = Field(default=1, ge=1, le=16)
+
+
+class OrganizeGraySkip(BaseModel):
+    name: str
+    reason: str
+
+
+class OrganizeGrayApply(BaseModel):
+    converted: list[str] = Field(default_factory=list)
+    skipped: list[OrganizeGraySkip] = Field(default_factory=list)
+    errors: list[str] = Field(default_factory=list)
+
+
+class OrganizeCompressRequest(BaseModel):
+    quality: int = Field(default=95, ge=1, le=100)
+    maxKb: int = Field(default=3000, ge=0, le=200000)
+    overwrite: bool = False
+
+
+class OrganizeSplitRequest(BaseModel):
+    overwrite: bool = False
+
+
+class OrganizeSplitItem(BaseModel):
+    source: str
+    output: str
+    paired: bool
+
+
+class OrganizeSplitPair(BaseModel):
+    base: str
+    uncensored: list[str] = Field(default_factory=list)
+    censored: str
+    output: str
+
+
+class OrganizeSplitPlan(BaseModel):
+    inputDir: str
+    inputKind: Literal["compressed", "original"]
+    outputDir: str
+    total: int
+    pairs: list[OrganizeSplitPair] = Field(default_factory=list)
+    items: list[OrganizeSplitItem] = Field(default_factory=list)
+    problems: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    existing: int = 0
+    canRun: bool
+    reason: str = ""
+
+
+class OrganizeMergeFixed(BaseModel):
+    source: str
+    logical: str
+    output: str
+
+
+class OrganizeMergeBatch(BaseModel):
+    pages: list[str] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
+    output: str
+
+
+class OrganizeMergeRun(BaseModel):
+    pages: list[str] = Field(default_factory=list)
+    batches: list[OrganizeMergeBatch] = Field(default_factory=list)
+
+
+class OrganizeMergePlan(BaseModel):
+    inputDir: str
+    inputKind: Literal["censored", "compressed", "original"]
+    outputDir: str
+    target: int
+    total: int
+    fixed: list[OrganizeMergeFixed] = Field(default_factory=list)
+    runs: list[OrganizeMergeRun] = Field(default_factory=list)
+    outputs: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    problems: list[str] = Field(default_factory=list)
+    feasible: bool
+    reason: str = ""
+    fixedCount: int = 0
+    singleCount: int = 0
+    batchCount: int = 0
+    outputCount: int = 0
+    existing: int = 0
+
+
+class OrganizeMergeRequest(BaseModel):
+    target: int = Field(default=18, ge=1, le=500)
+    quality: int = Field(default=95, ge=1, le=100)
+    overwrite: bool = False
+
+
+class OrganizeRunRequest(BaseModel):
+    grayNames: list[str] = Field(default_factory=list)
+    grayRatio: float = Field(default=0.95, ge=0.0, le=1.0)
+    graySample: int = Field(default=1, ge=1, le=16)
+    quality: int = Field(default=95, ge=1, le=100)
+    maxKb: int = Field(
+        default=3000,
+        ge=0,
+        le=200000,
+        description="size cap for compressed pages only; merged pages are never capped",
+    )
+    target: int = Field(default=18, ge=1, le=500)
+    overwrite: bool = False

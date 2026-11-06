@@ -15,6 +15,7 @@ from PIL import Image
 
 from . import align
 from . import embed_render
+from . import organize
 from .comfy import ComfyClient, plan_crop
 from .embed_config import load_config
 from .embed_store import EmptyRawDirectoryError as EmbedEmptyRawError
@@ -33,6 +34,16 @@ from .models import (
     LLMStatus,
     LLMTestRequest,
     OpenRequest,
+    OrganizeCompressRequest,
+    OrganizeGrayApply,
+    OrganizeGrayApplyRequest,
+    OrganizeGrayScan,
+    OrganizeInfo,
+    OrganizeMergePlan,
+    OrganizeMergeRequest,
+    OrganizeRunRequest,
+    OrganizeSplitPlan,
+    OrganizeSplitRequest,
     PageTransform,
     Settings,
     TranslateDetectRequest,
@@ -701,6 +712,144 @@ def embed_export_status(pageIds: str = "", format: str = Query("psd", pattern="^
     return embed_render.export_status(embed_store(), [pid for pid in pageIds.split(",") if pid], format)
 
 
+def _organize_error(exc: Exception) -> HTTPException:
+    return HTTPException(status_code=409, detail=str(exc))
+
+
+@app.get("/api/organize/info", response_model=OrganizeInfo)
+def organize_info() -> dict:
+    return organize.info(workspace().root)
+
+
+@app.get("/api/organize/grayscale", response_model=OrganizeGrayScan)
+def organize_grayscale(
+    ratio: float = Query(0.95, ge=0.0, le=1.0),
+    sample: int = Query(1, ge=1, le=16),
+) -> dict:
+    try:
+        return organize.scan_gray(workspace().root, ratio=ratio, sample=sample)
+    except (OSError, ValueError) as exc:
+        raise _organize_error(exc) from exc
+
+
+@app.post("/api/organize/grayscale/apply", response_model=OrganizeGrayApply)
+def organize_grayscale_apply(request: OrganizeGrayApplyRequest) -> dict:
+    try:
+        return organize.apply_gray(
+            workspace().root,
+            request.names,
+            ratio=request.ratio,
+            sample=request.sample,
+        )
+    except (OSError, ValueError) as exc:
+        raise _organize_error(exc) from exc
+
+
+@app.post("/api/organize/compress")
+def organize_compress(request: OrganizeCompressRequest) -> dict:
+    root = workspace().root
+    try:
+        organize.ensure_original(root)
+    except (OSError, ValueError) as exc:
+        raise _organize_error(exc) from exc
+    job = _jobs.submit(
+        "organize-compress",
+        lambda current: organize.compress(
+            root, request.quality, request.maxKb, request.overwrite, current
+        ),
+    )
+    return job.snapshot()
+
+
+@app.get("/api/organize/split", response_model=OrganizeSplitPlan)
+def organize_split_plan() -> dict:
+    try:
+        return organize.split_plan(workspace().root)
+    except (OSError, ValueError) as exc:
+        raise _organize_error(exc) from exc
+
+
+@app.post("/api/organize/split")
+def organize_split(request: OrganizeSplitRequest) -> dict:
+    root = workspace().root
+    try:
+        plan = organize.split_plan(root)
+    except (OSError, ValueError) as exc:
+        raise _organize_error(exc) from exc
+    if plan["problems"]:
+        raise HTTPException(status_code=409, detail="; ".join(plan["problems"]))
+    if plan["existing"] and not request.overwrite:
+        raise HTTPException(
+            status_code=409,
+            detail=f"final/censored/ already contains {plan['existing']} file(s); confirm replace",
+        )
+    job = _jobs.submit(
+        "organize-split", lambda current: organize.split(root, request.overwrite, current)
+    )
+    return job.snapshot()
+
+
+@app.get("/api/organize/merge", response_model=OrganizeMergePlan)
+def organize_merge_plan(target: int = Query(18, ge=1, le=500)) -> dict:
+    try:
+        return organize.merge_plan(workspace().root, target)
+    except (OSError, ValueError) as exc:
+        raise _organize_error(exc) from exc
+
+
+@app.post("/api/organize/merge")
+def organize_merge(request: OrganizeMergeRequest) -> dict:
+    root = workspace().root
+    try:
+        plan = organize.merge_plan(root, request.target)
+    except (OSError, ValueError) as exc:
+        raise _organize_error(exc) from exc
+    if plan["problems"]:
+        raise HTTPException(status_code=409, detail="; ".join(plan["problems"]))
+    if not plan["feasible"]:
+        raise HTTPException(status_code=409, detail=plan["reason"])
+    if plan["existing"] and not request.overwrite:
+        raise HTTPException(
+            status_code=409,
+            detail=f"final/merged/ already contains {plan['existing']} file(s); confirm replace",
+        )
+    job = _jobs.submit(
+        "organize-merge",
+        lambda current: organize.merge(
+            root,
+            request.target,
+            request.quality,
+            request.overwrite,
+            current,
+        ),
+    )
+    return job.snapshot()
+
+
+@app.post("/api/organize/run")
+def organize_run(request: OrganizeRunRequest) -> dict:
+    root = workspace().root
+    try:
+        organize.ensure_original(root)
+    except (OSError, ValueError) as exc:
+        raise _organize_error(exc) from exc
+    job = _jobs.submit(
+        "organize-run",
+        lambda current: organize.run_all(
+            root,
+            gray_names=request.grayNames,
+            gray_ratio=request.grayRatio,
+            gray_sample=request.graySample,
+            quality=request.quality,
+            max_kb=request.maxKb,
+            target=request.target,
+            overwrite=request.overwrite,
+            job=current,
+        ),
+    )
+    return job.snapshot()
+
+
 @app.get("/api/jobs/{job_id}")
 def job_status(job_id: str) -> dict:
     job = _jobs.get(job_id)
@@ -727,6 +876,10 @@ if DIST.is_dir():
 
     @app.get("/{full_path:path}")
     def spa(full_path: str) -> FileResponse:
+        # An unknown API route must be a JSON 404, never the SPA shell: the
+        # browser would otherwise try to JSON.parse index.html.
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail=f"unknown API route: /{full_path}")
         candidate = (DIST / full_path).resolve()
         if full_path and candidate.is_file() and DIST in candidate.parents:
             return FileResponse(candidate)

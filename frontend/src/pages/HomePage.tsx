@@ -1,4 +1,4 @@
-import { ArrowRight, Crop, Languages, Layers } from 'lucide-react'
+import { ArrowRight, Crop, Languages, Layers, PackageOpen } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { Link } from '../components/Link'
 import { ThemeToggle } from '../components/ThemeToggle'
@@ -28,6 +28,12 @@ const ENTRIES: Entry[] = [
     title: 'Embed',
     description: 'Wipe background text with patches, typeset the translation, export layered PSDs.',
     icon: Layers,
+  },
+  {
+    path: '/organize',
+    title: 'Organize',
+    description: 'Check grayscale, compress, split censored pages and merge batches for upload.',
+    icon: PackageOpen,
   },
 ]
 
