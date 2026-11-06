@@ -67,6 +67,24 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
     @router.post("/platforms/{platform}/check", response_model=UploadAccount)
     def check_account(platform: str) -> dict:
         adapter = adapter_for(platform)
+        if getattr(adapter, "mode", "api") == "browser":
+            try:
+                result = adapter.browser_check()
+            except PlatformError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            except Exception as exc:  # noqa: BLE001 - browser errors reach the UI
+                raise HTTPException(
+                    status_code=502, detail=f"{type(exc).__name__}: {exc}"
+                ) from exc
+            return {
+                "loggedIn": bool(result.get("loggedIn")),
+                "userId": result.get("userId"),
+                "username": result.get("username"),
+                "avatar": result.get("avatar"),
+                "message": result.get("message", ""),
+                "browserOpen": True,
+            }
+
         creds = credentials.load(platform)
         if creds is None:
             raise HTTPException(status_code=400, detail="no credentials configured")
@@ -83,7 +101,22 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
             "username": result.username,
             "avatar": result.avatar,
             "message": result.message,
+            "browserOpen": False,
         }
+
+    @router.get("/platforms/{platform}/browser")
+    def browser_status(platform: str) -> dict:
+        adapter = adapter_for(platform)
+        if getattr(adapter, "mode", "api") != "browser":
+            raise HTTPException(status_code=400, detail="not a browser platform")
+        return adapter.browser_status()
+
+    @router.post("/platforms/{platform}/browser/close")
+    def close_browser(platform: str) -> dict:
+        adapter = adapter_for(platform)
+        if getattr(adapter, "mode", "api") != "browser":
+            raise HTTPException(status_code=400, detail="not a browser platform")
+        return adapter.browser_close()
 
     @router.get("/folders", response_model=list[UploadFolder])
     def folders() -> list[dict]:
@@ -119,8 +152,9 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
         adapter = adapter_for(request.platform)
         if not request.names:
             raise HTTPException(status_code=400, detail="no images selected")
-        creds = credentials.load(request.platform)
-        if creds is None:
+        browser_mode = getattr(adapter, "mode", "api") == "browser"
+        creds = None if browser_mode else credentials.load(request.platform)
+        if not browser_mode and creds is None:
             raise HTTPException(status_code=400, detail="no credentials configured")
         root = get_workspace().root
         try:
@@ -131,13 +165,39 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not selected:
             raise HTTPException(status_code=400, detail="no images selected")
+        max_images = getattr(adapter, "max_images", None)
+        if max_images and len(selected) > max_images:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{adapter.name} supports at most {max_images} images per note; "
+                    "select fewer (final/merged has 18)."
+                ),
+            )
+
+        if browser_mode:
+            job = jobs.submit(
+                "upload",
+                lambda current: service.run_browser_upload(
+                    adapter,
+                    root,
+                    request.folder,
+                    request.names,
+                    exclude_censored=request.excludeCensored,
+                    job=current,
+                ),
+            )
+            return job.snapshot()
+
         title = (request.title or "").strip() or Path(root).name
+        cookie = creds.cookie if creds else ""
+        user_agent = creds.user_agent if creds else ""
         job = jobs.submit(
             "upload",
             lambda current: service.run_upload(
                 adapter,
-                creds.cookie,
-                creds.user_agent,
+                cookie,
+                user_agent,
                 root,
                 request.folder,
                 request.names,

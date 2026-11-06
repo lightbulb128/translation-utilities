@@ -18,7 +18,7 @@ artifact:
 | 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | manual annotation and Responses API assistance |
 | 5 | Embed (`/embed`) | `raw/` + `translate/` | `embed/` (PSD/PNG) | layered editor, ComfyUI patches |
 | 6 | Organize (`/organize`) | `final/original/` | `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
-| 7 | Upload (`/upload`) | any folder under `final/` | platform image URLs, optional column draft | Bilibili first; other platforms are placeholders |
+| 7 | Upload (`/upload`) | any folder under `final/` | platform image URLs / draft, or a browser handoff | Bilibili (API) and Xiaohongshu (browser); E-Hentai and Weibo are placeholders |
 
 `http://127.0.0.1:8000/` is an index page that links to each step; the tool pages
 have no cross-links, so each one stands on its own. Routing is a small
@@ -31,6 +31,9 @@ bookmarking the page restores that selection.
 
 - Windows, Python 3.11+ (a `.venv` with the deps already exists in this repo)
 - Node.js 20+ (only to build the frontend)
+- Chrome or Edge for the Xiaohongshu browser handoff. Playwright uses the installed
+  browser; run `..\.venv\Scripts\python.exe -m playwright install chromium` only if
+  neither is installed.
 
 ## Run
 
@@ -341,11 +344,30 @@ Bilibili is the first adapter:
 - With **Create a draft column** enabled, the adapter creates a column draft with
   the uploaded images already inserted and returns an edit link; title, cover and
   publishing remain manual.
-- Other platform ids (Xiaohongshu, E-Hentai, Weibo) are registered as placeholders
-  so the UI and API already have a stable shape.
+- Other platform ids (E-Hentai and Weibo) are registered as placeholders so the UI
+  and API already have a stable shape.
 
-Probe the live API without the UI (it prints the login result and image URLs, never
-the cookie):
+**Xiaohongshu** uses a browser handoff instead of the API. The creator note API
+signs every request and creating a note means publishing it, so the utility drives
+the real composer instead:
+
+1. Opens Chrome (or Edge) with a persistent profile under
+   `.state/browsers/xiaohongshu`.
+2. Opens
+   `https://creator.xiaohongshu.com/publish/publish?from=menu&target=image`.
+3. Uploads up to 18 selected images into the page and waits for the upload to
+   settle.
+4. Leaves the window open: you fill the title/body/tags and click **发布**.
+
+The first run needs a one-time QR login in that window; the profile is reused
+afterwards. The utility never clicks Publish. `final/merged/` is exactly 18 files
+in the sample workspace, so it is the natural source for a Xiaohongshu note;
+selecting more than 18 is blocked. Playwright is a backend dependency and uses the
+installed Chrome/Edge; if neither is installed, run
+`..\.venv\Scripts\python.exe -m playwright install chromium`.
+
+Probe the Bilibili API without the UI (it prints the login result and image URLs,
+never the cookie):
 
 ```powershell
 cd backend
@@ -457,7 +479,9 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/organize/run` | queue grayscale → compress → split → merge |
 | GET | `/api/upload/platforms` | platform adapters and availability |
 | GET / PUT / DELETE | `/api/upload/platforms/{id}/credentials` | status, save or clear cookies (values are never returned) |
-| POST | `/api/upload/platforms/{id}/check` | verify the stored login |
+| POST | `/api/upload/platforms/{id}/check` | verify the stored login (opens the browser for browser platforms) |
+| GET | `/api/upload/platforms/{id}/browser` | browser-session status |
+| POST | `/api/upload/platforms/{id}/browser/close` | close the handoff browser |
 | GET | `/api/upload/folders` | `final/` folders with image counts and bytes |
 | GET | `/api/upload/images?folder=&excludeCensored=` | image list with censored flags |
 | GET | `/api/upload/image?path=&size=` | cached thumbnail |
@@ -485,7 +509,9 @@ Step 6 covers grayscale detection/conversion, JPEG compression and size caps,
 the full Run-all pipeline. Step 7 adds folder discovery, censored exclusion,
 selection path safety, thumbnail caching, credential redaction, the Bilibili
 adapter contract (auth, upload URL normalization, error mapping, draft creation),
-and partial-result handling in the upload job.
+and partial-result handling in the upload job. Xiaohongshu adds the browser-mode
+registry metadata, the 18-image guard, the unsupported-format guard and the
+browser-handoff result shape.
 
 ## Known limitations
 
@@ -505,5 +531,6 @@ and partial-result handling in the upload job.
   Photoshop can re-render them.
 - Step 7's Bilibili adapter uses direct cookie requests. Bilibili risk control can
   reject them (`-352` / HTTP 412); refresh the cookie and retry, or use
-  `python -m app.upload.probe` to isolate the failing call. Cover upload and the
-  Xiaohongshu / E-Hentai / Weibo adapters are not implemented yet.
+  `python -m app.upload.probe` to isolate the failing call. Xiaohongshu runs through
+  a headed browser and is limited to 18 images per note; the E-Hentai and Weibo
+  adapters are not implemented yet.

@@ -375,6 +375,9 @@ export type UploadPlatform = {
   description: string
   ready: boolean
   hint: string
+  mode: 'api' | 'browser'
+  authMode: 'cookie' | 'browser'
+  maxImages: number | null
 }
 
 export type UploadCredentialStatus = {
@@ -390,6 +393,7 @@ export type UploadAccount = {
   username: string | null
   avatar: string | null
   message: string
+  browserOpen?: boolean
 }
 
 export type UploadFolder = {
@@ -449,6 +453,9 @@ export type UploadResult = {
   draft: UploadDraft | null
   message: string
   fatal: boolean
+  mode: string
+  handoffUrl: string | null
+  browserOpen: boolean
 }
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
@@ -733,6 +740,17 @@ export const api = {
   checkUploadAccount: (platform: string) =>
     request<UploadAccount>(
       `/api/upload/platforms/${encodeURIComponent(platform)}/check`,
+      { method: 'POST' },
+    ),
+
+  uploadBrowserStatus: (platform: string) =>
+    request<{ open: boolean; channel: string; profile: string; pages: string[] }>(
+      `/api/upload/platforms/${encodeURIComponent(platform)}/browser`,
+    ),
+
+  closeUploadBrowser: (platform: string) =>
+    request<{ open: boolean }>(
+      `/api/upload/platforms/${encodeURIComponent(platform)}/browser/close`,
       { method: 'POST' },
     ),
 

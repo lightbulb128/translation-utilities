@@ -225,14 +225,27 @@ export function UploadPage() {
   const jobRunning = Boolean(job && (job.status === 'queued' || job.status === 'running'))
   const activePlatform = platforms.find((item) => item.id === platform)
   const ready = Boolean(activePlatform?.ready)
-  const configured = Boolean(credStatus?.configured && credStatus.missing.length === 0)
+  const browserMode = activePlatform?.mode === 'browser'
+  const maxImages = activePlatform?.maxImages ?? null
+  const tooMany = maxImages !== null && selectedImages.length > maxImages
+  const configured = browserMode || Boolean(credStatus?.configured && credStatus.missing.length === 0)
 
   const changePlatform = (id: string) => {
     if (id === platform) return
+    const next = platforms.find((item) => item.id === id)
     setPlatform(id)
     setCookie('')
     setAccount(null)
     setResult(null)
+    if (next?.mode === 'browser' && next.maxImages) {
+      const merged = folders.find((item) => item.name === 'merged')
+      if (merged) {
+        setListing(null)
+        setSelected(new Set())
+        setLoadingImages(true)
+        setFolder(merged.path)
+      }
+    }
   }
 
   const saveCredentials = async () => {
@@ -268,6 +281,19 @@ export function UploadPage() {
     try {
       setCredStatus(await api.clearUploadCredentials(platform))
       setAccount(null)
+    } catch (err) {
+      notify('error', (err as Error).message)
+    } finally {
+      setCredBusy(null)
+    }
+  }
+
+  const closeBrowser = async () => {
+    setCredBusy('clear')
+    try {
+      await api.closeUploadBrowser(platform)
+      setAccount(null)
+      notify('info', 'Browser closed')
     } catch (err) {
       notify('error', (err as Error).message)
     } finally {
@@ -442,95 +468,161 @@ export function UploadPage() {
             </div>
           </section>
 
-          <section className={card}>
-            <div className="flex flex-wrap items-center gap-2">
-              <ShieldCheck size={14} className="text-accent-400" />
-              <h2 className="text-[12px] font-semibold text-ink-0">
-                {activePlatform?.name ?? platform} credentials
-              </h2>
-              <span
-                className={`rounded px-1.5 py-0.5 text-[9px] uppercase tracking-wide ${
-                  configured
-                    ? 'bg-emerald-500/15 text-emerald-400'
-                    : credStatus?.configured
-                      ? 'bg-amber-500/15 text-amber-400'
+          {browserMode ? (
+            <section className={card}>
+              <div className="flex flex-wrap items-center gap-2">
+                <ShieldCheck size={14} className="text-accent-400" />
+                <h2 className="text-[12px] font-semibold text-ink-0">
+                  {activePlatform?.name ?? platform} browser session
+                </h2>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9px] uppercase tracking-wide ${
+                    account?.loggedIn
+                      ? 'bg-emerald-500/15 text-emerald-400'
                       : 'bg-ink-800 text-ink-500'
-                }`}
-              >
-                {configured ? 'ready' : credStatus?.configured ? 'incomplete' : 'not configured'}
-              </span>
-            </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-ink-400">{activePlatform?.hint}</p>
-            <textarea
-              value={cookie}
-              onChange={(event) => setCookie(event.target.value)}
-              rows={3}
-              spellCheck={false}
-              placeholder="SESSDATA=...; bili_jct=...; buvid3=..."
-              className={`${field} mt-3 w-full resize-y`}
-            />
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void saveCredentials()}
-                disabled={!cookie.trim() || credBusy !== null}
-                className={primary}
-              >
-                {credBusy === 'save' ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <Save size={13} />
-                )}
-                Save
-              </button>
-              <button
-                type="button"
-                onClick={() => void checkLogin()}
-                disabled={!credStatus?.configured || credBusy !== null}
-                className={secondary}
-              >
-                {credBusy === 'check' ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <LogIn size={13} />
-                )}
-                Test login
-              </button>
-              <button
-                type="button"
-                onClick={() => void clearCredentials()}
-                disabled={!credStatus?.configured || credBusy !== null}
-                className={secondary}
-              >
-                <Trash2 size={13} />
-                Clear
-              </button>
-            </div>
-            {credStatus?.configured ? (
-              <p className="mt-2 text-[10px] text-ink-500">
-                Stored cookies: {credStatus.cookieNames.join(', ')}
-                {credStatus.missing.length
-                  ? ` · missing ${credStatus.missing.join(', ')}`
-                  : ''}
+                  }`}
+                >
+                  {account?.loggedIn ? 'logged in' : 'not checked'}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
+                {activePlatform?.hint}
               </p>
-            ) : null}
-            {account ? (
-              <p
-                className={`mt-1 text-[11px] ${
-                  account.loggedIn ? 'text-emerald-400' : 'text-amber-400'
-                }`}
-              >
-                {account.loggedIn
-                  ? `Logged in as ${account.username ?? account.userId}`
-                  : account.message || 'Not logged in'}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void checkLogin()}
+                  disabled={credBusy !== null || jobRunning}
+                  className={primary}
+                >
+                  {credBusy === 'check' ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <LogIn size={13} />
+                  )}
+                  Open browser & check login
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void closeBrowser()}
+                  disabled={credBusy !== null || jobRunning}
+                  className={secondary}
+                >
+                  <Trash2 size={13} />
+                  Close browser
+                </button>
+              </div>
+              {account ? (
+                <p
+                  className={`mt-2 text-[11px] ${
+                    account.loggedIn ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {account.loggedIn
+                    ? `Logged in${account.username ? ` as ${account.username}` : ''}`
+                    : account.message || 'Not logged in'}
+                </p>
+              ) : null}
+              <p className="mt-2 text-[10px] leading-relaxed text-ink-600">
+                The first run opens Chrome on the publish page. Scan the QR code once; the
+                profile is stored in <code className="font-mono">.state/browsers/xiaohongshu</code>{' '}
+                and reused next time. The images are uploaded for you, then the window stays
+                open so you can fill the title/body and click 发布.
               </p>
-            ) : null}
-            <p className="mt-2 text-[10px] leading-relaxed text-ink-600">
-              DevTools → Network → any api.bilibili.com request → Request Headers → Cookie. The
-              value is stored in <code className="font-mono">.state/upload/</code> on this machine
-              and is never returned by the API.
-            </p>
-          </section>
+            </section>
+          ) : (
+            <section className={card}>
+              <div className="flex flex-wrap items-center gap-2">
+                <ShieldCheck size={14} className="text-accent-400" />
+                <h2 className="text-[12px] font-semibold text-ink-0">
+                  {activePlatform?.name ?? platform} credentials
+                </h2>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9px] uppercase tracking-wide ${
+                    configured
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : credStatus?.configured
+                        ? 'bg-amber-500/15 text-amber-400'
+                        : 'bg-ink-800 text-ink-500'
+                  }`}
+                >
+                  {configured ? 'ready' : credStatus?.configured ? 'incomplete' : 'not configured'}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
+                {activePlatform?.hint}
+              </p>
+              <textarea
+                value={cookie}
+                onChange={(event) => setCookie(event.target.value)}
+                rows={3}
+                spellCheck={false}
+                placeholder="SESSDATA=...; bili_jct=...; buvid3=..."
+                className={`${field} mt-3 w-full resize-y`}
+              />
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void saveCredentials()}
+                  disabled={!cookie.trim() || credBusy !== null}
+                  className={primary}
+                >
+                  {credBusy === 'save' ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Save size={13} />
+                  )}
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void checkLogin()}
+                  disabled={!credStatus?.configured || credBusy !== null}
+                  className={secondary}
+                >
+                  {credBusy === 'check' ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <LogIn size={13} />
+                  )}
+                  Test login
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void clearCredentials()}
+                  disabled={!credStatus?.configured || credBusy !== null}
+                  className={secondary}
+                >
+                  <Trash2 size={13} />
+                  Clear
+                </button>
+              </div>
+              {credStatus?.configured ? (
+                <p className="mt-2 text-[10px] text-ink-500">
+                  Stored cookies: {credStatus.cookieNames.join(', ')}
+                  {credStatus.missing.length
+                    ? ` · missing ${credStatus.missing.join(', ')}`
+                    : ''}
+                </p>
+              ) : null}
+              {account ? (
+                <p
+                  className={`mt-1 text-[11px] ${
+                    account.loggedIn ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {account.loggedIn
+                    ? `Logged in as ${account.username ?? account.userId}`
+                    : account.message || 'Not logged in'}
+                </p>
+              ) : null}
+              <p className="mt-2 text-[10px] leading-relaxed text-ink-600">
+                DevTools → Network → any api.bilibili.com request → Request Headers → Cookie. The
+                value is stored in <code className="font-mono">.state/upload/</code> on this
+                machine and is never returned by the API.
+              </p>
+            </section>
+          )}
 
           <section className={card}>
             <div className="flex flex-wrap items-center gap-2">
@@ -649,172 +741,270 @@ export function UploadPage() {
             ) : null}
             {oversized > 0 ? (
               <p className="mt-1 text-[10px] text-amber-400">
-                {oversized} selected file(s) are over 20 MB; Bilibili may reject them. Use
-                final/compressed for uploads.
+                {oversized} selected file(s) are over 20 MB; some platforms may reject or
+                re-encode them. final/compressed is safer.
               </p>
             ) : null}
           </section>
 
-          <section className={card}>
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="min-w-[240px] flex-1">
-                <span className="text-[10px] uppercase tracking-wide text-ink-500">
-                  Draft title
-                </span>
-                <input
-                  value={title}
-                  onChange={(event) => setTitle(event.target.value)}
-                  maxLength={40}
-                  placeholder="Title for the draft column"
-                  className={`${field} mt-1 w-full`}
-                />
-              </label>
-              <label className="flex items-center gap-1.5 pb-2 text-[11px] text-ink-300">
-                <input
-                  type="checkbox"
-                  checked={createDraft}
-                  onChange={(event) => setCreateDraft(event.target.checked)}
-                />
-                Create a draft column with these images
-              </label>
-              <label className="flex items-center gap-1.5 pb-2 text-[11px] text-ink-300">
-                Pause
-                <input
-                  type="number"
-                  min={0}
-                  max={30000}
-                  step={250}
-                  value={delayMs}
-                  onChange={(event) => setDelayMs(Number(event.target.value) || 0)}
-                  className={`${field} w-20 text-center`}
-                />
-                ms
-              </label>
-              <button
-                type="button"
-                onClick={() => void runUpload()}
-                disabled={!ready || !configured || selectedImages.length === 0 || jobRunning}
-                className={`${primary} pb-2`}
-              >
-                {jobRunning ? (
-                  <Loader2 size={13} className="animate-spin" />
-                ) : (
-                  <UploadCloud size={13} />
-                )}
-                Upload {selectedImages.length} image(s)
-              </button>
-            </div>
-            {!ready ? (
-              <p className="mt-2 text-[10px] text-ink-600">
-                This platform is not implemented yet.
-              </p>
-            ) : !configured ? (
-              <p className="mt-2 text-[10px] text-ink-600">Save a valid cookie first.</p>
-            ) : null}
-          </section>
-
-          {result ? (
+          {browserMode ? (
             <section className={card}>
-              <div className="flex flex-wrap items-center gap-2">
-                <CheckCircle2 size={14} className="text-emerald-400" />
-                <h2 className="text-[12px] font-semibold text-ink-0">Results</h2>
-                <span className="text-[11px] text-ink-400">{result.message}</span>
-                <div className="ml-auto flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void copy(result.html, 'html')}
-                    className={secondary}
-                  >
-                    <Copy size={12} />
-                    {copied === 'html' ? 'Copied' : 'Copy HTML'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void copy(result.markdown, 'markdown')}
-                    className={secondary}
-                  >
-                    <Copy size={12} />
-                    {copied === 'markdown' ? 'Copied' : 'Copy Markdown'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void copy(
-                        result.uploaded.map((image) => image.url).join('\n'),
-                        'urls',
-                      )
-                    }
-                    className={secondary}
-                  >
-                    <Copy size={12} />
-                    {copied === 'urls' ? 'Copied' : 'Copy URLs'}
-                  </button>
+              <div className="flex flex-wrap items-end gap-3">
+                <div className="min-w-[240px] flex-1">
+                  <h2 className="text-[12px] font-semibold text-ink-0">
+                    Upload into the browser
+                  </h2>
+                  <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
+                    A Chrome window opens on the Xiaohongshu publish page. The images are
+                    uploaded for you; fill the title/body and click 发布 there.
+                  </p>
                 </div>
-              </div>
-
-              {result.draft ? (
-                <a
-                  href={result.draft.editUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:border-emerald-400"
+                <button
+                  type="button"
+                  onClick={() => void runUpload()}
+                  disabled={
+                    !ready || selectedImages.length === 0 || jobRunning || tooMany
+                  }
+                  className={`${primary} pb-2`}
                 >
-                  Open draft {result.draft.aid} in {activePlatform?.name ?? result.platform}
-                  <ExternalLink size={12} />
-                </a>
-              ) : null}
-
-              {result.fatal ? (
-                <p className="mt-2 flex items-center gap-1.5 text-[11px] text-red-300 light:text-red-700">
-                  <AlertTriangle size={12} />
-                  Stopped after a fatal error. Refresh the cookie or try again later.
+                  {jobRunning ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <UploadCloud size={13} />
+                  )}
+                  Upload {selectedImages.length} image(s) to browser
+                </button>
+              </div>
+              {maxImages ? (
+                <p className={`mt-2 text-[10px] ${tooMany ? 'text-amber-400' : 'text-ink-600'}`}>
+                  {tooMany
+                    ? `This platform supports at most ${maxImages} images per note. Select fewer or use final/merged.`
+                    : `Maximum ${maxImages} images per note.`}
                 </p>
               ) : null}
-
-              {result.uploaded.length ? (
-                <div className="mt-3 divide-y divide-ink-800 overflow-hidden rounded-lg border border-ink-800">
-                  {result.uploaded.map((image) => (
-                    <div key={image.name} className="flex items-center gap-2 px-3 py-2">
-                      <span className="w-36 shrink-0 truncate font-mono text-[10px] text-ink-400">
-                        {image.name}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-300">
-                        {image.url}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void copy(image.url, `url:${image.name}`)}
-                        className="grid h-6 w-6 shrink-0 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-ink-0"
-                        title="Copy URL"
-                      >
-                        {copied === `url:${image.name}` ? (
-                          <Check size={12} className="text-emerald-400" />
-                        ) : (
-                          <Copy size={12} />
-                        )}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-
-              {result.failed.length ? (
-                <div className="mt-3 rounded-lg border border-red-500/30 bg-red-500/5 p-2">
-                  {result.failed.map((failure) => (
-                    <p key={failure.name} className="text-[10px] text-red-300 light:text-red-700">
-                      <span className="font-mono">{failure.name}</span>: {failure.error}
-                    </p>
-                  ))}
-                </div>
-              ) : null}
-
-              <details className="mt-3">
-                <summary className="cursor-pointer text-[11px] text-ink-400">HTML block</summary>
-                <pre className="mt-2 max-h-48 overflow-auto rounded bg-ink-950 p-2 text-[10px] leading-relaxed text-ink-300">
-                  {result.html}
-                </pre>
-              </details>
             </section>
+          ) : (
+            <section className={card}>
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="min-w-[240px] flex-1">
+                  <span className="text-[10px] uppercase tracking-wide text-ink-500">
+                    Draft title
+                  </span>
+                  <input
+                    value={title}
+                    onChange={(event) => setTitle(event.target.value)}
+                    maxLength={40}
+                    placeholder="Title for the draft column"
+                    className={`${field} mt-1 w-full`}
+                  />
+                </label>
+                <label className="flex items-center gap-1.5 pb-2 text-[11px] text-ink-300">
+                  <input
+                    type="checkbox"
+                    checked={createDraft}
+                    onChange={(event) => setCreateDraft(event.target.checked)}
+                  />
+                  Create a draft column with these images
+                </label>
+                <label className="flex items-center gap-1.5 pb-2 text-[11px] text-ink-300">
+                  Pause
+                  <input
+                    type="number"
+                    min={0}
+                    max={30000}
+                    step={250}
+                    value={delayMs}
+                    onChange={(event) => setDelayMs(Number(event.target.value) || 0)}
+                    className={`${field} w-20 text-center`}
+                  />
+                  ms
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void runUpload()}
+                  disabled={
+                    !ready ||
+                    !configured ||
+                    selectedImages.length === 0 ||
+                    jobRunning ||
+                    tooMany
+                  }
+                  className={`${primary} pb-2`}
+                >
+                  {jobRunning ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <UploadCloud size={13} />
+                  )}
+                  Upload {selectedImages.length} image(s)
+                </button>
+              </div>
+              {!ready ? (
+                <p className="mt-2 text-[10px] text-ink-600">
+                  This platform is not implemented yet.
+                </p>
+              ) : !configured ? (
+                <p className="mt-2 text-[10px] text-ink-600">Save a valid cookie first.</p>
+              ) : null}
+            </section>
+          )}
+
+          {result ? (
+            result.mode === 'browser' || result.browserOpen ? (
+              <section className={card}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <CheckCircle2 size={14} className="text-emerald-400" />
+                  <h2 className="text-[12px] font-semibold text-ink-0">
+                    Uploaded to the browser
+                  </h2>
+                  <span className="text-[11px] text-ink-400">{result.message}</span>
+                </div>
+                {result.handoffUrl ? (
+                  <p className="mt-3 text-[11px] text-ink-300">
+                    The Chrome window is open on the publish page:{' '}
+                    <code className="font-mono text-[10px] text-ink-400">{result.handoffUrl}</code>
+                  </p>
+                ) : null}
+                <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
+                  Fill the title/body in that window and click 发布. The utility will not publish
+                  for you.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void closeBrowser()}
+                    disabled={credBusy !== null}
+                    className={secondary}
+                  >
+                    <Trash2 size={12} />
+                    Close browser
+                  </button>
+                </div>
+                {result.fatal ? (
+                  <p className="mt-2 flex items-center gap-1.5 text-[11px] text-red-300 light:text-red-700">
+                    <AlertTriangle size={12} />
+                    The browser handoff stopped before the images were uploaded.
+                  </p>
+                ) : null}
+                {result.failed.length ? (
+                  <div className="mt-3 rounded-lg border border-red-500/30 bg-red-500/5 p-2">
+                    {result.failed.map((failure) => (
+                      <p
+                        key={failure.name}
+                        className="text-[10px] text-red-300 light:text-red-700"
+                      >
+                        <span className="font-mono">{failure.name}</span>: {failure.error}
+                      </p>
+                    ))}
+                  </div>
+                ) : null}
+              </section>
+            ) : (
+              <section className={card}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <CheckCircle2 size={14} className="text-emerald-400" />
+                  <h2 className="text-[12px] font-semibold text-ink-0">Results</h2>
+                  <span className="text-[11px] text-ink-400">{result.message}</span>
+                  <div className="ml-auto flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void copy(result.html, 'html')}
+                      className={secondary}
+                    >
+                      <Copy size={12} />
+                      {copied === 'html' ? 'Copied' : 'Copy HTML'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void copy(result.markdown, 'markdown')}
+                      className={secondary}
+                    >
+                      <Copy size={12} />
+                      {copied === 'markdown' ? 'Copied' : 'Copy Markdown'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copy(
+                          result.uploaded.map((image) => image.url).join('\n'),
+                          'urls',
+                        )
+                      }
+                      className={secondary}
+                    >
+                      <Copy size={12} />
+                      {copied === 'urls' ? 'Copied' : 'Copy URLs'}
+                    </button>
+                  </div>
+                </div>
+
+                {result.draft ? (
+                  <a
+                    href={result.draft.editUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:border-emerald-400"
+                  >
+                    Open draft {result.draft.aid} in {activePlatform?.name ?? result.platform}
+                    <ExternalLink size={12} />
+                  </a>
+                ) : null}
+
+                {result.fatal ? (
+                  <p className="mt-2 flex items-center gap-1.5 text-[11px] text-red-300 light:text-red-700">
+                    <AlertTriangle size={12} />
+                    Stopped after a fatal error. Refresh the cookie or try again later.
+                  </p>
+                ) : null}
+
+                {result.uploaded.length ? (
+                  <div className="mt-3 divide-y divide-ink-800 overflow-hidden rounded-lg border border-ink-800">
+                    {result.uploaded.map((image) => (
+                      <div key={image.name} className="flex items-center gap-2 px-3 py-2">
+                        <span className="w-36 shrink-0 truncate font-mono text-[10px] text-ink-400">
+                          {image.name}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-300">
+                          {image.url}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void copy(image.url, `url:${image.name}`)}
+                          className="grid h-6 w-6 shrink-0 place-items-center rounded text-ink-400 hover:bg-ink-800 hover:text-ink-0"
+                          title="Copy URL"
+                        >
+                          {copied === `url:${image.name}` ? (
+                            <Check size={12} className="text-emerald-400" />
+                          ) : (
+                            <Copy size={12} />
+                          )}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
+                {result.failed.length ? (
+                  <div className="mt-3 rounded-lg border border-red-500/30 bg-red-500/5 p-2">
+                    {result.failed.map((failure) => (
+                      <p
+                        key={failure.name}
+                        className="text-[10px] text-red-300 light:text-red-700"
+                      >
+                        <span className="font-mono">{failure.name}</span>: {failure.error}
+                      </p>
+                    ))}
+                  </div>
+                ) : null}
+
+                <details className="mt-3">
+                  <summary className="cursor-pointer text-[11px] text-ink-400">HTML block</summary>
+                  <pre className="mt-2 max-h-48 overflow-auto rounded bg-ink-950 p-2 text-[10px] leading-relaxed text-ink-300">
+                    {result.html}
+                  </pre>
+                </details>
+              </section>
+            )
           ) : null}
         </div>
       </div>

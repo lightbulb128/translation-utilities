@@ -106,6 +106,12 @@ def _restore_workspace() -> None:
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     _restore_workspace()
     yield
+    try:
+        from .upload.browser import browser_manager
+
+        browser_manager.close()
+    except Exception:  # noqa: BLE001 - shutdown must not fail
+        pass
 
 
 app = FastAPI(title="Manga Translation Utilities", version="0.1.0", lifespan=_lifespan)

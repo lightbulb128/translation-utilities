@@ -30,7 +30,7 @@ workflow is split into independent pages, one per pipeline step:
 | 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | manual annotation + Responses API assistance |
 | 5 Embed | `/embed` | `raw/` + `translate/` ↁE`embed/` | implemented (ComfyUI patches, PSD export) |
 | 6 Organize | `/organize` | `final/original/` ↁE`final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
-| 7 Upload | `/upload` | any `final/*/` folder ↁEplatform URLs + optional draft | Bilibili implemented; Xiaohongshu / E-Hentai / Weibo placeholders |
+| 7 Upload | `/upload` | any `final/*/` folder ↁEplatform URLs + optional draft | Bilibili API + Xiaohongshu browser handoff; E-Hentai / Weibo placeholders |
 
 `/` is an index page listing the five implemented tools in pipeline order. UI
 chrome carries no step numbers (the numbering above is documentation only).
@@ -41,9 +41,10 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (135 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (140 today)
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
 cd backend;  ..\.venv\Scripts\python.exe -m app.upload.probe --folder final/compressed --limit 1
+..\.venv\Scripts\python.exe -m playwright install chromium  # only if Chrome/Edge is absent
 .\ps-plugin\start-server.ps1                             # plugin sidecar, 127.0.0.1:8010
 cd ps-plugin; node --test "test/*.test.js"               # plugin pixel helpers
 cd frontend; npm run build                                # tsc -b && vite build
@@ -68,7 +69,8 @@ backend/app/
   workspace.py pages, project.json state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
   organize.py  step 6 final/ grayscale, JPEG compression, censor split, batching
-  upload/      step 7 platform adapters: base, credentials, selection, bilibili
+  upload/      step 7 platform adapters: base, credentials, selection, bilibili,
+               xiaohongshu, browser (Playwright handoff)
   upload_api.py   step 7 /api/upload routes (router mounted by main.py)
   embed_store.py  step 5 pages, embed/<page>.json layer stack, patch/mask assets
   embed_render.py step 5 compositing, text rendering, PSD/PNG export
@@ -191,6 +193,13 @@ never inside the workspace.
   article `upcover` endpoint is available through
   `python -m app.upload.probe --endpoint cover`. Draft creation posts the uploaded
   `<img>` HTML to `x/article/creative/draft/addupdate`; publishing stays manual.
+- **Xiaohongshu is a browser handoff, not an API adapter.** Playwright launches the
+  installed Chrome/Edge with a persistent profile in
+  `.state/browsers/xiaohongshu` (one-time QR login, reused afterwards), opens
+  `/publish/publish?from=menu&target=image`, sets the image file input, waits for
+  the title field and for `上传中` to clear, and leaves the window open. The utility
+  never clicks 发布. Max 18 images per note; the API blocks more. `playwright` is a
+  backend dependency but no browser download is needed when Chrome/Edge exists.
 - **Masks are files, not client state.** An erase writes
   `embed/layers/<page>/<layer>.mask.png` (white visible, black erased) and
   `save_document` re-derives `layer.mask` from the file, so a stale autosave can
@@ -404,20 +413,23 @@ never inside the workspace.
   only compressed pages honour the max-KB setting. Jobs can be run individually or
   chained with **Run all**; plans are shown before execution and generated folders
   are replaced only after confirmation.
-- Step 7 `/upload`: platform selector (Bilibili active, three placeholders),
-  cookie storage with login probe, `final/` folder picker, cached thumbnail grid
-  with select all/none, censored-variant exclusion, sequential upload job with
-  progress/cancel, per-file URLs, copyable HTML/Markdown, and optional Bilibili
-  column-draft creation with an edit link. The live probe CLI is
-  `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
-  endpoint returns `-101` and confirms the network/header path.
-- 135 backend tests (geometry, detection, generate/export, translation storage,
+- Step 7 `/upload`: platform selector (Bilibili API, Xiaohongshu browser handoff,
+  E-Hentai/Weibo placeholders), cookie storage with login probe, `final/` folder
+  picker, cached thumbnail grid with select all/none, censored-variant exclusion,
+  sequential Bilibili upload with progress/cancel, per-file URLs, copyable
+  HTML/Markdown, optional Bilibili column-draft creation, and the Xiaohongshu
+  Playwright handoff (one-time QR login, persistent profile, 18-image guard,
+  images uploaded into the real composer, user finishes and publishes). The live
+  Bilibili probe CLI is `python -m app.upload.probe`; a dummy-cookie check against
+  the real `nav` endpoint returns `-101` and confirms the network/header path.
+- 140 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`, the
   plugin sidecar's plan/remove/mark contract and prompt extraction, step 6
   grayscale/compression/split/merge/run-all, step 7 selection/censored exclusion,
-  credential redaction, the Bilibili adapter contract and partial upload results).
+  credential redaction, the Bilibili adapter contract, partial upload results and
+  the Xiaohongshu browser registry/limit/handoff shape).
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
 
@@ -434,9 +446,11 @@ never inside the workspace.
   batches before writing them.
 - **Step 7 follow-ups**: real-cookie probe for `upcover` vs `upload_bfs`, cover
   image upload (`banner_url`), manual drag-reorder before uploading, retry only the
-  failed files, per-platform presets, and the Xiaohongshu / E-Hentai / Weibo
-  adapters. If direct cookies hit Bilibili risk control, add a browser-CDP mode
-  behind the same `PlatformAdapter.open()` seam (the venv already has `websockets`).
+  failed files, per-platform presets, and the E-Hentai / Weibo adapters. Xiaohongshu
+  needs a real-account pass (QR login, 1–18 images, draft leftovers on the composer)
+  and a CDP option if the user prefers their everyday Chrome profile. If direct
+  Bilibili cookies hit risk control, add a browser-CDP mode behind the same
+  `PlatformAdapter.open()` seam.
 - **Photoshop plugin follow-ups**: batch mode (run over every selection in a
   layer / all selected layers), a seed field, an inline before/after preview
   before inserting. It installs with `ps-plugin\install.ps1` (user fallback plugin

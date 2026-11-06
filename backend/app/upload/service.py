@@ -25,6 +25,46 @@ def _wait(delay_ms: int, job: Job) -> None:
         time.sleep(min(0.2, max(0.0, end - time.monotonic())))
 
 
+def run_browser_upload(
+    adapter: PlatformAdapter,
+    root: Path,
+    folder: str,
+    names: list[str],
+    *,
+    exclude_censored: bool,
+    job: Job,
+) -> dict:
+    selected = selection.resolve_selection(root, folder, names, exclude_censored)
+    if not selected:
+        raise ValueError("no images selected")
+    max_images = getattr(adapter, "max_images", None)
+    if max_images and len(selected) > max_images:
+        raise ValueError(
+            f"{adapter.name} supports at most {max_images} images per note"
+        )
+
+    job.progress(0, len(selected), "opening the publish page")
+    with adapter.open("", "") as session:
+        result = session.upload_images([path for _, path in selected], job=job)
+
+    message = result.get("message", "")
+    job.message = message
+    return {
+        "platform": adapter.id,
+        "folder": folder,
+        "mode": "browser",
+        "uploaded": [],
+        "failed": result.get("failed", []),
+        "html": "",
+        "markdown": "",
+        "draft": None,
+        "handoffUrl": result.get("handoffUrl"),
+        "browserOpen": True,
+        "message": message,
+        "fatal": bool(result.get("fatal")),
+    }
+
+
 def run_upload(
     adapter: PlatformAdapter,
     cookie: str,

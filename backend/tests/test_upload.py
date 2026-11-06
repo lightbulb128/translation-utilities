@@ -16,6 +16,7 @@ from app.jobs import Job, Jobs
 from app.upload import credentials, selection, service
 from app.upload.base import DraftResult, PlatformError, UploadedImage
 from app.upload.bilibili import BilibiliAdapter
+from app.upload.xiaohongshu import XiaohongshuSession
 
 
 def make_image(path: Path, color=(200, 200, 200), size=(24, 32)) -> None:
@@ -267,6 +268,93 @@ def test_run_upload_keeps_partial_results(workspace: Path) -> None:
     assert result["html"].count("<img") == 2
     assert result["markdown"].count("![](https://cdn.invalid/") == 2
     assert adapter.session.drafts[0]["html"].count("<img") == 2
+
+
+def test_xiaohongshu_is_a_browser_platform() -> None:
+    from app.upload import registry
+
+    platforms = {item["id"]: item for item in registry.list_platforms()}
+    xhs = platforms["xiaohongshu"]
+    assert xhs["mode"] == "browser"
+    assert xhs["authMode"] == "browser"
+    assert xhs["maxImages"] == 18
+
+
+def test_xiaohongshu_session_rejects_unsupported_and_too_many(tmp_path: Path) -> None:
+    session = XiaohongshuSession(manager=object())  # type: ignore[arg-type]
+    tiff = tmp_path / "page.tif"
+    tiff.write_bytes(b"x")
+    with pytest.raises(PlatformError):
+        session.upload_images([tiff])
+    with pytest.raises(PlatformError):
+        session.upload_images([tmp_path / f"{index}.jpg" for index in range(19)])
+
+
+def test_xiaohongshu_blocks_more_than_18(tmp_path: Path) -> None:
+    folder = tmp_path / "final" / "compressed"
+    names = [f"{index:02}.jpg" for index in range(1, 20)]
+    for name in names:
+        make_image(folder / name)
+
+    app = FastAPI()
+    app.include_router(
+        upload_api.create_router(lambda: SimpleNamespace(root=tmp_path), Jobs(workers=1))
+    )
+    response = TestClient(app).post(
+        "/api/upload/jobs",
+        json={"platform": "xiaohongshu", "folder": "final/compressed", "names": names},
+    )
+    assert response.status_code == 400
+    assert "at most 18" in response.json()["detail"]
+
+
+class FakeBrowserSession:
+    def upload_images(self, paths: list[Path], *, job: Job | None = None) -> dict:
+        return {
+            "handoffUrl": "https://creator.xiaohongshu.com/publish/publish?target=image",
+            "message": f"Uploaded {len(paths)} image(s) into the publish page.",
+            "failed": [],
+            "fatal": False,
+        }
+
+
+class FakeBrowserAdapter:
+    id = "xiaohongshu"
+    name = "Xiaohongshu"
+    mode = "browser"
+    max_images = 18
+
+    def open(self, cookie: str = "", user_agent: str = ""):
+        return contextlib.nullcontext(FakeBrowserSession())
+
+
+def test_run_browser_upload_returns_handoff(workspace: Path) -> None:
+    result = service.run_browser_upload(
+        FakeBrowserAdapter(),
+        workspace,
+        "final/compressed",
+        ["01.jpg", "02.jpg"],
+        exclude_censored=True,
+        job=Job("upload"),
+    )
+    assert result["mode"] == "browser"
+    assert result["handoffUrl"].startswith("https://creator.xiaohongshu.com")
+    assert result["uploaded"] == []
+    assert "Uploaded 2 image(s)" in result["message"]
+
+
+def test_browser_status_routes(tmp_path: Path) -> None:
+    app = FastAPI()
+    app.include_router(
+        upload_api.create_router(lambda: SimpleNamespace(root=tmp_path), Jobs(workers=1))
+    )
+    client = TestClient(app)
+
+    status = client.get("/api/upload/platforms/xiaohongshu/browser").json()
+    assert status["open"] is False
+    closed = client.post("/api/upload/platforms/xiaohongshu/browser/close").json()
+    assert closed["open"] is False
+    assert client.get("/api/upload/platforms/bilibili/browser").status_code == 400
 
 
 def test_upload_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workspace: Path) -> None:

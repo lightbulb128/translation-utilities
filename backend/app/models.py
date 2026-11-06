@@ -500,6 +500,9 @@ class UploadPlatformInfo(BaseModel):
     description: str
     ready: bool
     hint: str = ""
+    mode: Literal["api", "browser"] = "api"
+    authMode: Literal["cookie", "browser"] = "cookie"
+    maxImages: Optional[int] = None
 
 
 class UploadCredentialRequest(BaseModel):
@@ -520,6 +523,7 @@ class UploadAccount(BaseModel):
     username: Optional[str] = None
     avatar: Optional[str] = None
     message: str = ""
+    browserOpen: bool = False
 
 
 class UploadFolder(BaseModel):
@@ -585,3 +589,6 @@ class UploadResult(BaseModel):
     draft: Optional[UploadDraft] = None
     message: str = ""
     fatal: bool = False
+    mode: str = "api"
+    handoffUrl: Optional[str] = None
+    browserOpen: bool = False
