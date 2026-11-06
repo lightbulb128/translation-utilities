@@ -44,7 +44,9 @@ Development (auto-reload API + Vite HMR on http://127.0.0.1:5173):
 
 Then open a workspace: choose the project folder. Step 2 reads `scan/` (or image
 files directly in the folder); Step 4 reads images only from `raw/`. Pages are
-listed in natural filename order.
+listed in natural filename order. The last opened folder is remembered in
+`.state/workspace.json` (gitignored) and reopened on launch, so reloading the
+browser or restarting the server lands back in the same workspace.
 
 To compare every model profile against a sample page, run the vision benchmark.
 It uses the real detection prompt, each profile's configured image cap/quality,

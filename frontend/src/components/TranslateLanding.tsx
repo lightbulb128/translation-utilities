@@ -24,7 +24,7 @@ export function TranslateLanding({ busy, error, onPickFolder, onOpenPath }: Prop
           </div>
           <div>
             <h1 className="text-lg font-semibold text-ink-0">Manga Translation Utilities</h1>
-            <p className="text-[12px] text-ink-400">Step 4 · Manual text and translation annotation</p>
+            <p className="text-[12px] text-ink-400">Manual text and translation annotation</p>
           </div>
         </div>
 

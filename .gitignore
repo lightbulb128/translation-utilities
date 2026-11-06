@@ -22,6 +22,9 @@ ps-plugin/node_modules/
 # app-generated data inside a workspace
 .cache/
 
+# app-generated state in the checkout (last opened workspace)
+.state/
+
 # editor
 .vscode/
 .idea/
@@ -30,3 +33,5 @@ Thumbs.db
 .env
 models.json
 embed.json
+
+.ref/

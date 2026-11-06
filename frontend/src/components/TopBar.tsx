@@ -37,7 +37,7 @@ export function TopBar({
           </div>
           <div className="leading-tight">
             <div className="text-[13px] font-semibold text-ink-0">Manga Translation</div>
-            <div className="text-[10px] uppercase tracking-wide text-ink-400">Step 2 · Align &amp; Crop</div>
+            <div className="text-[10px] uppercase tracking-wide text-ink-400">Align &amp; Crop</div>
           </div>
         </div>
 

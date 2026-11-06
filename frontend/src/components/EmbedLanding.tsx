@@ -24,7 +24,7 @@ export function EmbedLanding({ busy, error, onPickFolder, onOpenPath }: Props) {
           </div>
           <div>
             <h1 className="text-lg font-semibold text-ink-0">Manga Translation Utilities</h1>
-            <p className="text-[12px] text-ink-400">Step 5 · Layered typesetting and PSD export</p>
+            <p className="text-[12px] text-ink-400">Layered typesetting and PSD export</p>
           </div>
         </div>
 

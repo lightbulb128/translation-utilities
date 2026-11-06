@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-05
+Last updated: 2026-11-06
 
 ## What this is
 
@@ -30,7 +30,8 @@ workflow is split into four independent pages, one per pipeline step:
 | 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | manual annotation + Responses API assistance |
 | 5 Embed | `/embed` | `raw/` + `translate/` ↁE`embed/` | implemented (ComfyUI patches, PSD export) |
 
-`/` is an index page linking to the steps. Tool pages never link to each other.
+`/` is an index page listing the three implemented tools in pipeline order. UI
+chrome carries no step numbers (the numbering above is documentation only).
 
 ## Commands
 
@@ -38,7 +39,7 @@ workflow is split into four independent pages, one per pipeline step:
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (99 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (103 today)
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
 .\ps-plugin\start-server.ps1                             # plugin sidecar, 127.0.0.1:8010
 cd ps-plugin; node --test "test/*.test.js"               # plugin pixel helpers
@@ -250,6 +251,11 @@ proxies, rendered text).
 
 - Workspace open (native folder picker + path box), natural page ordering, preview
   cache warming, `project.json` autosave with atomic rename.
+- Workspace restore: the last opened root is written to `.state/workspace.json`
+  (gitignored, atomic replace) and dropped when the workspace is closed; the app
+  lifespan reopens it at startup, so a page reload or a server restart lands in the
+  same workspace. A missing, unreadable or vanished path just starts with nothing
+  open instead of failing startup.
 - Step 2 page: Konva viewer (wheel zoom, Space or middle-drag pan, 1 px strokes),
   crop box with resize handles (moved by arrow keys or X/Y fields), independent
   X/Y stretch, ±15° slider.
@@ -264,7 +270,9 @@ proxies, rendered text).
   all pages with `individual` / `interior (2..n-1)` / `uniform` size policies.
 - Export to `cut/` as PNG preserving source DPI + mode, `_align.json` manifest,
   overwrite confirmation, ~0.5 s/page.
-- Index page at `/`, tool at `/align`, no cross-links between tools.
+- Index page at `/`, tool at `/align`, no cross-links between tools. The index
+  lists Align & Crop, Translate and Embed as a vertical list; no page shows a
+  "Step N" label, and the out-of-scope Clean page is gone from the index.
 - Theme: dark (default) and light, toggled from every top bar and landing page,
   remembered per browser; Konva canvas chrome follows the theme via `--canvas-*`.
 - Step 4 `/translate`: editable text-region boxes, source/translated text, type,
@@ -345,7 +353,7 @@ proxies, rendered text).
   padding, single-pass string escaping), patch/text layers export with readable
   names, and the document-level `Txt2` cache is no longer written (it made the
   file fail to open).
-- 100 backend tests (geometry, detection, generate/export, translation storage,
+- 103 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`, the
@@ -357,7 +365,7 @@ proxies, rendered text).
 
 - **Step 3 `/clean`**: deliberately out of scope  Ea Photoshop batch action does
   levels, background flattening and speck removal better than a hand-rolled page.
-  The index page marks it "out of scope" rather than "soon".
+  The index page no longer lists it.
 - **Step 5 follow-ups**: per-text-block font/size presets, a "hide text" toggle for
   comparing against the scan, undo/redo for layer and mask edits, and batch
   removal across pages.

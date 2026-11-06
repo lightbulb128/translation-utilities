@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import io
+import json
 import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -47,8 +50,53 @@ from .workspace import Workspace
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "frontend" / "dist"
+# Repo-local cache of the app's own state (never inside an opened workspace).
+STATE_DIR = ROOT / ".state"
+LAST_WORKSPACE = STATE_DIR / "workspace.json"
 
-app = FastAPI(title="Manga Translation Utilities", version="0.1.0")
+_state: dict[str, object] = {"workspace": None}
+
+
+def _remember_workspace(root: Path | None) -> None:
+    """Remember (or forget) the open workspace so the next launch restores it."""
+    try:
+        if root is None:
+            LAST_WORKSPACE.unlink(missing_ok=True)
+            return
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = LAST_WORKSPACE.with_name("workspace.json.tmp")
+        tmp.write_text(json.dumps({"root": str(root)}, indent=2), encoding="utf-8")
+        tmp.replace(LAST_WORKSPACE)
+    except OSError:
+        # A read-only checkout still runs; it just cannot restore on launch.
+        pass
+
+
+def _restore_workspace() -> None:
+    """Reopen the remembered workspace, staying closed when it no longer exists."""
+    try:
+        raw = json.loads(LAST_WORKSPACE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    root = raw.get("root") if isinstance(raw, dict) else None
+    if not isinstance(root, str):
+        return
+    path = Path(root).expanduser()
+    if not path.is_dir():
+        return
+    try:
+        _activate(Workspace(path), remember=False)
+    except (OSError, ValueError):
+        return
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    _restore_workspace()
+    yield
+
+
+app = FastAPI(title="Manga Translation Utilities", version="0.1.0", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -60,7 +108,6 @@ app.add_middleware(
 )
 app.include_router(patch_router)
 
-_state: dict[str, object] = {"workspace": None}
 _jobs = Jobs(workers=2)
 _dialog_lock = threading.Lock()
 
@@ -106,9 +153,16 @@ def open_workspace(request: OpenRequest) -> dict:
     if not path.is_dir():
         raise HTTPException(status_code=400, detail=f"not a directory: {path}")
     ws = Workspace(path)
-    _state["workspace"] = ws
-    _jobs.submit("previews", lambda job: _warm(ws, job))
+    _activate(ws)
     return ws.info().model_dump()
+
+
+def _activate(ws: Workspace, *, remember: bool = True) -> None:
+    """Make `ws` the open workspace and start warming its previews."""
+    _state["workspace"] = ws
+    if remember:
+        _remember_workspace(ws.root)
+    _jobs.submit("previews", lambda job: _warm(ws, job))
 
 
 def _warm(ws: Workspace, job) -> dict:
@@ -134,6 +188,7 @@ def get_workspace() -> dict:
 @app.post("/api/workspace/close")
 def close_workspace() -> dict:
     _state["workspace"] = None
+    _remember_workspace(None)
     return {"ok": True}
 
 

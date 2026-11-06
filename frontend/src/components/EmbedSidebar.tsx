@@ -72,7 +72,7 @@ export function EmbedSidebar(props: Props) {
         </div>
         {props.page.translatedCount > 0 && (
           <p className="mt-2 text-[10px] text-ink-500">
-            {props.page.translatedCount} translated bubble(s) available from Step 4
+            {props.page.translatedCount} translated bubble(s) available to sync
           </p>
         )}
       </div>

@@ -63,7 +63,7 @@ export function EmbedTopBar({
           <div className="leading-tight">
             <div className="text-[13px] font-semibold text-ink-0">Manga Translation</div>
             <div className="max-w-[190px] truncate text-[10px] uppercase tracking-wide text-ink-400">
-              Step 5 · Embed · {page.name}
+              Embed · {page.name}
             </div>
           </div>
         </div>

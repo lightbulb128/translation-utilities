@@ -37,7 +37,7 @@ export function TranslateTopBar({
           <div className="leading-tight">
             <div className="text-[13px] font-semibold text-ink-0">Manga Translation</div>
             <div className="max-w-[180px] truncate text-[10px] uppercase tracking-wide text-ink-400">
-              Step 4 · Translate · {page.name}
+              Translate · {page.name}
             </div>
           </div>
         </div>
