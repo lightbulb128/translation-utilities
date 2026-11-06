@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-06
+Last updated: 2026-11-07
 
 ## What this is
 
@@ -175,9 +175,10 @@ never inside the workspace.
   copies are older than their sources; it keeps `01`/`01a` and every `x-y` spread
   (including `18-18`), merges consecutive runs
   into exactly the target count, and refuses when the images already fit or the
-  kept pages plus one batch per run cannot fit. Merged outputs use the selected
-  JPEG quality but are not size-capped. Overlapping numbered files are reported as
-  conflicts instead of guessed.
+  kept pages plus one batch per run cannot fit. Merged outputs use their own
+  quality setting and an optional size cap (10 MB by default, toggleable off);
+  the cap lowers quality in steps of 5 like compression. Overlapping numbered
+  files are reported as conflicts instead of guessed.
 - **Step 7 reads `final/` only.** The uploader lists any subfolder under
   `<workspace>/final/`; it never reads `scan/`, `cut/` or `raw/`. Censored
   exclusion reuses `organize._split_stem`, so `32c.jpg` / `01ac.png` are hidden
@@ -424,13 +425,17 @@ never inside the workspace.
   names, and the document-level `Txt2` cache is no longer written (it made the
   file fail to open).
 - Step 6 `/organize`: sampled grayscale scan with a configurable ratio + confirmed
-  in-place conversion, JPEG compression with a quality/size cap, `x`/`xc` censor
+  in-place conversion, JPEG compression with a quality/size cap, merged-JPEG
+  quality with an optional 10 MB default size cap (toggleable), `x`/`xc` censor
   split with compressed →
   original input priority, and upload batching that keeps title/spread pages and
-  reports infeasible targets instead of guessing. Merged pages are not size-capped;
-  only compressed pages honour the max-KB setting. Jobs can be run individually or
+  reports infeasible targets instead of guessing. Jobs can be run individually or
   chained with **Run all**; plans are shown before execution and generated folders
   are replaced only after confirmation.
+- Step 6 merge quality/size: merged JPEGs have their own quality plus an optional
+  size cap (10 MB by default, toggleable in the UI); kept pages and merged batches
+  both honour it, quality drops in steps of 5 to fit, and misses surface as
+  warnings. **Run all** carries the same settings.
 - Step 7 `/upload`: platform selector (Bilibili API, Xiaohongshu and E-Hentai
   browser handoffs), cookie storage with login probe, `final/`
   folder picker, cached thumbnail grid with select all/none, censored-variant
@@ -445,7 +450,7 @@ never inside the workspace.
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 150 backend tests (geometry, detection, generate/export, translation storage,
+- 151 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`, the

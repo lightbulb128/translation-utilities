@@ -63,6 +63,9 @@ export function OrganizePage() {
   const [quality, setQuality] = useState(95)
   const [maxKb, setMaxKb] = useState(3000)
   const [target, setTarget] = useState(18)
+  const [mergeQuality, setMergeQuality] = useState(95)
+  const [mergeCap, setMergeCap] = useState(true)
+  const [mergeMaxMb, setMergeMaxMb] = useState(10)
   const [grayRatioPct, setGrayRatioPct] = useState(95)
   const [graySample, setGraySample] = useState(3)
   const [gray, setGray] = useState<OrganizeGrayScan | null>(null)
@@ -215,14 +218,19 @@ export function OrganizePage() {
 
   const runMerge = useCallback(async () => {
     const result = await run(() =>
-      api.organizeMerge({ target, quality, overwrite: true }),
+      api.organizeMerge({
+        target,
+        quality: mergeQuality,
+        maxKb: mergeCap ? mergeMaxMb * 1024 : 0,
+        overwrite: true,
+      }),
     )
     if (result?.status === 'done') {
       const warnings = (result.result as { warnings?: string[] } | null)?.warnings ?? []
       if (warnings.length) notify('error', warnings[0])
       notify('info', result.message || 'Merge finished')
     }
-  }, [notify, quality, run, target])
+  }, [mergeCap, mergeMaxMb, mergeQuality, notify, run, target])
 
   const runPipeline = useCallback(
     async (grayNames: string[], grayRatio: number, graySample: number) => {
@@ -234,6 +242,8 @@ export function OrganizePage() {
           quality,
           maxKb,
           target,
+          mergeQuality,
+          mergeMaxKb: mergeCap ? mergeMaxMb * 1024 : 0,
           overwrite: true,
         }),
       )
@@ -251,7 +261,7 @@ export function OrganizePage() {
       if (data?.gray?.converted?.length) setGray(null)
       setLastRun(result.message || null)
     },
-    [maxKb, notify, quality, run, target],
+    [maxKb, mergeCap, mergeMaxMb, mergeQuality, notify, quality, run, target],
   )
 
   const pickFolder = useCallback(async () => {
@@ -425,7 +435,7 @@ export function OrganizePage() {
               <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
                 {empty
                   ? 'Put finished translated pages in final/original/, then refresh.'
-                  : `Quality ${quality} · compressed max ${maxKb > 0 ? `${maxKb} KB` : 'none'} · target ${target}`}
+                  : `Quality ${quality} · compressed max ${maxKb > 0 ? `${maxKb} KB` : 'none'} · merged ${mergeCap ? `${mergeMaxMb} MB max` : 'uncapped'} · target ${target}`}
               </p>
             </div>
             <label className="flex items-center gap-1.5 text-[11px] text-ink-400">
@@ -720,6 +730,31 @@ export function OrganizePage() {
                       max={500}
                       onChange={setTarget}
                     />
+                    <NumberField
+                      label="Quality"
+                      value={mergeQuality}
+                      min={1}
+                      max={100}
+                      onChange={setMergeQuality}
+                    />
+                    <label className="flex items-center gap-1.5 pb-1 text-[11px] text-ink-400">
+                      <input
+                        type="checkbox"
+                        checked={mergeCap}
+                        onChange={(event) => setMergeCap(event.target.checked)}
+                        className="accent-accent-500"
+                      />
+                      Limit merged size
+                    </label>
+                    <NumberField
+                      label="Max size (MB)"
+                      value={mergeMaxMb}
+                      min={1}
+                      max={200}
+                      onChange={setMergeMaxMb}
+                      hint="10 MB default · quality drops to fit"
+                      disabled={!mergeCap}
+                    />
                     <p className="pb-1 text-[11px] text-ink-400">
                       Input: <span className="font-mono">{shortPath(merge.inputDir)}</span> ·{' '}
                       {merge.total} image(s) · keeps {merge.fixedCount} ·{' '}
@@ -859,6 +894,7 @@ function NumberField({
   max,
   onChange,
   hint,
+  disabled = false,
 }: {
   label: string
   value: number
@@ -866,6 +902,7 @@ function NumberField({
   max: number
   onChange: (value: number) => void
   hint?: string
+  disabled?: boolean
 }) {
   return (
     <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-ink-500">
@@ -876,11 +913,12 @@ function NumberField({
         max={max}
         value={value}
         title={hint}
+        disabled={disabled}
         onChange={(event) => {
           const next = Math.round(Number(event.target.value) || 0)
           onChange(Math.max(min, Math.min(max, next)))
         }}
-        className={numberInput}
+        className={`${numberInput} disabled:opacity-40`}
       />
       {hint ? <span className="normal-case tracking-normal text-ink-600">{hint}</span> : null}
     </label>
@@ -1029,7 +1067,8 @@ function ConfirmDialog({
             of {target} image(s).
           </span>
           <span className="block text-ink-500">
-            Merge is skipped if the target cannot fit the kept pages and runs.
+            Merged JPEGs use their own quality and optional size cap. Merge is skipped if the
+            target cannot fit the kept pages and runs.
           </span>
         </span>
       }

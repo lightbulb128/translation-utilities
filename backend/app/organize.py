@@ -32,6 +32,7 @@ MERGED_DIR = "merged"
 
 DEFAULT_QUALITY = 95
 DEFAULT_MAX_KB = 3000
+DEFAULT_MERGE_MAX_KB = 10240
 DEFAULT_TARGET = 18
 GRAY_THRESHOLD = 10
 GRAY_RATIO = 0.95
@@ -894,7 +895,8 @@ def _merge_batch(
     paths: list[Path],
     target: Path,
     quality: int,
-) -> None:
+    max_kb: int,
+) -> tuple[int, int, bool]:
     images: list[Image.Image] = []
     dpi: Optional[tuple[float, float]] = None
     try:
@@ -913,8 +915,7 @@ def _merge_batch(
             for image in images:
                 canvas.paste(image, ((width - image.width) // 2, y))
                 y += image.height
-            # Merged pages are deliberately not size-capped.
-            _save_jpeg_capped(canvas, target, quality, 0, dpi)
+            return _save_jpeg_capped(canvas, target, quality, max_kb, dpi)
         finally:
             canvas.close()
     finally:
@@ -926,6 +927,7 @@ def merge(
     root: Path,
     target: int = DEFAULT_TARGET,
     quality: int = DEFAULT_QUALITY,
+    max_kb: int = DEFAULT_MERGE_MAX_KB,
     overwrite: bool = False,
     job: Optional[Job] = None,
 ) -> dict:
@@ -950,19 +952,32 @@ def merge(
             name = _fixed_output(page)
             image, dpi, _ = _load_flat(page.path)
             try:
-                # Merged pages are deliberately not size-capped.
-                _save_jpeg_capped(image, output / name, quality, 0, dpi)
+                used, size, within = _save_jpeg_capped(
+                    image, output / name, quality, max_kb, dpi
+                )
             finally:
                 image.close()
             outputs.append(name)
+            if not within:
+                warnings.append(
+                    f"{name}: still {size // 1024} KB at quality {used} "
+                    f"(max {max_kb} KB)"
+                )
             done += 1
             if job is not None:
                 job.progress(done, total, page.source)
 
         for batch in plan.batches:
             name = _batch_output(batch)
-            _merge_batch([page.path for page in batch], output / name, quality)
+            used, size, within = _merge_batch(
+                [page.path for page in batch], output / name, quality, max_kb
+            )
             outputs.append(name)
+            if not within:
+                warnings.append(
+                    f"{name}: still {size // 1024} KB at quality {used} "
+                    f"(max {max_kb} KB)"
+                )
             done += 1
             if job is not None:
                 job.progress(done, total, name)
@@ -975,6 +990,8 @@ def merge(
             "inputKind": plan.input_kind,
             "outputDir": str(output),
             "target": target,
+            "quality": quality,
+            "maxKb": max_kb,
             "outputs": outputs,
             "fixed": [page.source for page in plan.fixed],
             "batchCount": len(plan.batches),
@@ -995,6 +1012,8 @@ def run_all(
     quality: int = DEFAULT_QUALITY,
     max_kb: int = DEFAULT_MAX_KB,
     target: int = DEFAULT_TARGET,
+    merge_quality: int = DEFAULT_QUALITY,
+    merge_max_kb: int = DEFAULT_MERGE_MAX_KB,
     overwrite: bool = False,
     job: Optional[Job] = None,
 ) -> dict:
@@ -1049,7 +1068,9 @@ def run_all(
         if job is not None:
             job.progress(3, 4, "merge")
         try:
-            result["merge"] = merge(root, target, quality, overwrite, job)
+            result["merge"] = merge(
+                root, target, merge_quality, merge_max_kb, overwrite, job
+            )
         except (ValueError, FileExistsError) as exc:
             result["merge"] = {"skipped": True, "reason": str(exc)}
 

@@ -319,8 +319,9 @@ next to it. Every step is independently runnable, and **Run all** chains them:
    longer has `x`/`xc` pairs, or when its copies are older than their sources.
    Page `01`/`01a` and every `x-y` spread (including `18-18`)
    are kept; the remaining consecutive runs are merged vertically into the target
-   number of JPEGs (default 18). Merged pages are **not** size-capped; only the
-   compressed step honours the max-KB setting. Output is refused when the images
+   number of JPEGs (default 18). Merged JPEGs use their own quality and an optional
+   size cap (10 MB by default, toggleable off); like compression, the cap lowers
+   quality in steps of 5 until the file fits. Output is refused when the images
    already fit the target, or when the kept pages plus one batch per run cannot
    fit it. Overlapping numbered files are reported instead of guessed.
 
@@ -501,8 +502,9 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/organize/grayscale/apply` | `{names}` → overwrite as grayscale |
 | POST | `/api/organize/compress` | `{quality, maxKb, overwrite}` → queue JPEG compression |
 | GET / POST | `/api/organize/split` | inspect the `x`/`xc` plan or run it |
-| GET / POST | `/api/organize/merge` | inspect the batch plan (`?target=`) or run it |
-| POST | `/api/organize/run` | queue grayscale → compress → split → merge |
+| GET | `/api/organize/merge` | inspect the batch plan (`?target=`) |
+| POST | `/api/organize/merge` | `{target, quality, maxKb, overwrite}` → queue merged JPEGs (maxKb 0 = uncapped) |
+| POST | `/api/organize/run` | queue grayscale → compress → split → merge (mergeQuality / mergeMaxKb) |
 | GET | `/api/upload/platforms` | platform adapters and availability |
 | GET / PUT / DELETE | `/api/upload/platforms/{id}/credentials` | status, save or clear cookies (values are never returned) |
 | POST | `/api/upload/platforms/{id}/check` | verify the stored login (opens the browser for browser platforms) |

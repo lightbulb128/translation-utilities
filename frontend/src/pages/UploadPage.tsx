@@ -416,9 +416,14 @@ export function UploadPage() {
           >
             <ArrowLeft size={14} />
           </Link>
-          <div className="leading-tight">
-            <div className="text-[13px] font-semibold text-ink-0">Manga Translation</div>
-            <div className="text-[10px] uppercase tracking-wide text-ink-400">Upload</div>
+          <div className="flex items-center gap-2">
+            <div className="grid h-7 w-7 place-items-center rounded bg-accent-500/15 text-accent-400">
+              <span className="text-[13px] font-black">M</span>
+            </div>
+            <div className="leading-tight">
+              <div className="text-[13px] font-semibold text-ink-0">Manga Translation</div>
+              <div className="text-[10px] uppercase tracking-wide text-ink-400">Upload</div>
+            </div>
           </div>
           <div className="mx-2 h-6 w-px bg-ink-800" />
           <button

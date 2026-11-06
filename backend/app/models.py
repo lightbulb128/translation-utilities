@@ -473,6 +473,12 @@ class OrganizeMergePlan(BaseModel):
 class OrganizeMergeRequest(BaseModel):
     target: int = Field(default=18, ge=1, le=500)
     quality: int = Field(default=95, ge=1, le=100)
+    maxKb: int = Field(
+        default=10240,
+        ge=0,
+        le=204800,
+        description="optional size cap for merged JPEGs; 0 disables the cap",
+    )
     overwrite: bool = False
 
 
@@ -485,9 +491,16 @@ class OrganizeRunRequest(BaseModel):
         default=3000,
         ge=0,
         le=200000,
-        description="size cap for compressed pages only; merged pages are never capped",
+        description="size cap for compressed pages; 0 disables the cap",
     )
     target: int = Field(default=18, ge=1, le=500)
+    mergeQuality: int = Field(default=95, ge=1, le=100)
+    mergeMaxKb: int = Field(
+        default=10240,
+        ge=0,
+        le=204800,
+        description="optional size cap for merged JPEGs; 0 disables the cap",
+    )
     overwrite: bool = False
 
 

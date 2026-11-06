@@ -221,7 +221,7 @@ def test_merge_keeps_title_and_spreads_and_hits_the_target(tmp_path: Path) -> No
         assert image.size == (24, 96)
 
 
-def test_merge_does_not_size_cap_its_outputs(
+def test_merge_size_cap_defaults_to_ten_megabytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path
@@ -236,7 +236,26 @@ def test_merge_does_not_size_cap_its_outputs(
     monkeypatch.setattr(organize, "_save_jpeg_capped", record)
     organize.merge(root, 5, quality=90, overwrite=True)
     assert calls
+    assert all(value == organize.DEFAULT_MERGE_MAX_KB for value in calls)
+
+    calls.clear()
+    organize.merge(root, 5, quality=90, max_kb=0, overwrite=True)
+    assert calls
     assert all(value == 0 for value in calls)
+
+
+def test_merge_reports_a_size_cap_warning(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    original.mkdir(parents=True)
+    noise = np.random.default_rng(1).integers(0, 256, (160, 160, 3), dtype=np.uint8)
+    for name in ["01", "02", "03"]:
+        Image.fromarray(noise).save(original / f"{name}.png")
+
+    result = organize.merge(root, 2, quality=95, max_kb=1, overwrite=True)
+    assert result["maxKb"] == 1
+    assert result["warnings"]
+    assert "still" in result["warnings"][0]
 
 
 def test_merge_refuses_when_no_merge_is_needed_or_it_cannot_fit(tmp_path: Path) -> None:

@@ -339,6 +339,7 @@ export type OrganizeCompressOptions = {
 export type OrganizeMergeOptions = {
   target: number
   quality: number
+  maxKb: number
   overwrite: boolean
 }
 
@@ -346,7 +347,8 @@ export type OrganizeRunOptions = OrganizeMergeOptions & {
   grayNames: string[]
   grayRatio: number
   graySample: number
-  maxKb: number
+  mergeQuality: number
+  mergeMaxKb: number
 }
 
 export type OrganizeStepResult = {

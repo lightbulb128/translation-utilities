@@ -77,7 +77,7 @@ export function EmbedTopBar({
           </div>
         </div>
 
-        <div className="mx-1 h-6 w-px bg-ink-800" />
+        <div className="mx-2 h-6 w-px bg-ink-800" />
 
         <button
           type="button"
