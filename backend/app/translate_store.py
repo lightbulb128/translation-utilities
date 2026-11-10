@@ -9,12 +9,14 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 from . import imaging
 from .models import (
     DETECT_PROMPT_VERSION,
     TRANSLATE_PROMPT_VERSION,
+    TranslateMaskAsset,
     TranslatePageDoc,
     TranslatePageInfo,
     TranslateWorkContext,
@@ -23,6 +25,7 @@ from .models import (
 from .workspace import IMAGE_EXTENSIONS, natural_key
 
 PREVIEW_SIZES = {"thumb": 320, "mid": 1600, "hi": 3200}
+MASK_KINDS = ("text", "bubble", "panel")
 _write_locks: dict[str, threading.Lock] = {}
 _write_locks_guard = threading.Lock()
 
@@ -266,6 +269,49 @@ class TranslateStore:
         with lock:
             self._atomic_write(target, json.dumps(response, ensure_ascii=False, indent=2))
         return target
+
+    def mask_dir(self) -> Path:
+        target = self.output_dir / "masks"
+        if not target.resolve().is_relative_to(self.root):
+            raise ValueError("mask directory must be inside the workspace")
+        return target
+
+    def mask_path(self, page_id: str, kind: str) -> Path:
+        self.page(page_id)
+        if kind not in MASK_KINDS:
+            raise ValueError(f"unknown mask kind {kind!r}")
+        return self.mask_dir() / f"{_safe_name(page_id)}.{kind}.png"
+
+    def write_mask(self, page_id: str, kind: str, mask) -> TranslateMaskAsset:
+        """Persist a boolean mask as a 1-bit PNG (white = covered)."""
+        target = self.mask_path(page_id, kind)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        array = np.asarray(mask, dtype=bool)
+        image = Image.fromarray((array.astype(np.uint8) * 255), mode="L").convert("1")
+        lock_key = str(target.resolve())
+        with _write_locks_guard:
+            lock = _write_locks.setdefault(lock_key, threading.Lock())
+        with lock:
+            temp_name = ""
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=target.parent,
+                    prefix=f".{target.stem}.",
+                    suffix=".tmp.png",
+                    delete=False,
+                ) as temp:
+                    temp_name = temp.name
+                image.save(temp_name, format="PNG", optimize=True)
+                Path(temp_name).replace(target)
+            finally:
+                if temp_name:
+                    Path(temp_name).unlink(missing_ok=True)
+        height, width = array.shape
+        return TranslateMaskAsset(file=f"masks/{target.name}", width=width, height=height)
+
+    def clear_masks(self, page_id: str) -> None:
+        for kind in MASK_KINDS:
+            self.mask_path(page_id, kind).unlink(missing_ok=True)
 
     def export_path(self, name: str) -> Path:
         target = self.output_dir / name

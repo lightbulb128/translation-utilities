@@ -130,6 +130,7 @@ Full-resolution scans are never uploaded — detection reads the bounded proxy f
   cut/                  step 2 output (+ _align.json manifest)
   raw/                  step 4 source images — read only
   translate/            per-page editable annotation JSON (created by step 4)
+  translate/masks/      step 4 layout masks (1-bit PNG: text/onomatopoeia, bubble, panel)
   translate/_work-context.json
                         work summary and aggregate token usage
   embed/<page>.json     step 5 layer stack (bottom -> top)

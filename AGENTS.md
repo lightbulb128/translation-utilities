@@ -165,6 +165,17 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   summary (work context is manual now). Never reintroduce a per-page summary field
   into the detection schema for the local path; `TranslatePageDoc.summary` stays a
   human-editable note.
+- **Detection masks are persisted, at detection resolution.** Every detection run
+  writes one union 1-bit PNG per class — `translate/masks/<page>.text.png` (text +
+  onomatopoeia), `.bubble.png`, `.panel.png` — and records
+  `TranslatePageDoc.masks[kind] = {file, width, height}`. They are the detector's
+  working size (`VISION_DETECT_MAX_SIDE`, e.g. 1085×1600 for a 4092×6037 page), not
+  source pixels: upscale + dilate before using them as an inpaint mask, and never
+  treat them as a precise glyph cutout. `clear-detection` deletes the files and the
+  record. Serve them through `/api/translate/pages/{id}/mask?kind=`, and remember
+  the content-stamp rule: consumers must append `?v=<sourceVersion>` (see
+  `api.translateMaskUrl`), because the route sets a one-year cache header. Nothing
+  in Step 5/5b consumes them yet.
 - **Local models are optional and lazily loaded.** `backend/app/vision/` must not
   import torch/onnxruntime at module import time — `registry.py` reports
   availability with `importlib.util.find_spec` and only `_ensure()` imports the
@@ -482,6 +493,12 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   disables a model whose packages are missing. Verified on a colour cover and
   interior pages: ~2 s/page detection on a 5070 Ti, ~0.8 s/crop Baberu,
   ~0.1 s/crop manga-ocr.
+- Step 4 layout masks are kept for later embedding work: detection writes one union
+  1-bit PNG per class (`translate/masks/<page>.text|bubble|panel.png`, 3–7 KB each)
+  and records their size in the page sidecar; `/api/translate/pages/{id}/mask?kind=`
+  serves them, and clearing detection deletes them. They sit at the detector's
+  working resolution (e.g. 1085×1600), which is right for a dilate+blur inpaint seed
+  and for balloon-shaped fills, not for glyph-perfect cutouts.
 - Step 4 benchmarking: `python -m app.bench_vision <image>` runs the production
   detection request against every `models.json` profile and reports latency,
   tokens, regions and proxy size; `--models/--repeat/--timeout/--json` tune it.
@@ -645,6 +662,12 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   (the detector order is geometric, ellipsis-only bubbles are not detected at the
   recommended thresholds), an "unload local models" action to free VRAM, and OCR
   for a hand-drawn selection without re-detecting the page.
+- **Wire the saved layout masks into embed**: Step 5 could seed removal boxes from
+  detected text regions and constrain a Comfy patch to the bubble mask; Step 5b
+  could offer "use detected bubble" instead of a flood-fill click. The masks exist
+  now (`translate/masks/`, `api.translateMaskUrl`) — the missing work is the UI and
+  a decision on whether automatic seeding replaces the current manual-boxing rule.
+  Use them with dilate + blur, and never as a glyph cutout.
 - **Step 5 follow-ups**: per-text-block font/size presets, a "hide text" toggle for
   comparing against the scan, undo/redo for layer and mask edits, and batch
   removal across pages.

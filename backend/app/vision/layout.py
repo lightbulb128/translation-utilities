@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .base import LayoutRegion, VisionUnavailable
+from .base import LayoutMasks, LayoutRegion, LayoutResult, VisionUnavailable
 from .config import detect_max_side, device, model_dir
 from .reading_order import dedupe_regions
 
@@ -70,7 +70,7 @@ class KoharuLayoutDetector:
         )
         xyxy, masks, class_ids, scores = _unpack(detections)
         if xyxy.shape[0] == 0:
-            return []
+            return LayoutResult(regions=[])
 
         keep = [
             index
@@ -85,6 +85,7 @@ class KoharuLayoutDetector:
             if masks is not None
             else None
         )
+        union_masks = _union_masks(work.size, masks, class_ids, keep)
 
         regions: list[LayoutRegion] = []
         for index in keep:
@@ -120,7 +121,7 @@ class KoharuLayoutDetector:
                     score=float(scores[index]),
                 )
             )
-        return dedupe_regions(regions)
+        return LayoutResult(regions=dedupe_regions(regions), masks=union_masks)
 
     def _ensure_model(self):
         with self._lock:
@@ -206,8 +207,49 @@ def _unpack(detections):
     raise VisionUnavailable("unexpected layout detector output")
 
 
-def _inside_bubble(
-    box: tuple[float, float, float, float],
+def _union_masks(work_size, masks, class_ids, keep) -> LayoutMasks | None:
+    """Merge every kept detection into one boolean mask per class."""
+    if masks is None:
+        return None
+    width, height = work_size
+    buckets: dict[str, np.ndarray] = {}
+    for index in keep:
+        kind = _mask_kind(int(class_ids[index]))
+        if kind is None:
+            continue
+        array = buckets.setdefault(kind, np.zeros((height, width), dtype=bool))
+        array |= _fit_mask(np.asarray(masks[index], dtype=bool), width, height)
+    if not buckets:
+        return None
+    return LayoutMasks(
+        width=width,
+        height=height,
+        text=buckets.get("text"),
+        bubble=buckets.get("bubble"),
+        panel=buckets.get("panel"),
+    )
+
+
+def _mask_kind(class_id: int) -> str | None:
+    if class_id in (TEXT, ONOMATOPOEIA):
+        return "text"
+    if class_id == BUBBLE:
+        return "bubble"
+    if class_id == PANEL:
+        return "panel"
+    return None
+
+
+def _fit_mask(mask: np.ndarray, width: int, height: int) -> np.ndarray:
+    if mask.shape == (height, width):
+        return mask
+    resized = Image.fromarray(mask.astype(np.uint8) * 255).resize(
+        (width, height), Image.Resampling.NEAREST
+    )
+    return np.asarray(resized, dtype=bool)
+
+
+def _inside_bubble(    box: tuple[float, float, float, float],
     bubble_boxes: list[list[float]],
     bubble_masks: list[np.ndarray] | None,
 ) -> bool:

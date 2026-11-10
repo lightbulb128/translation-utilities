@@ -518,6 +518,21 @@ def _require_pages(store, page_ids: list[str]) -> None:
         raise HTTPException(status_code=404, detail="unknown page") from exc
 
 
+@app.get("/api/translate/pages/{page_id}/mask")
+def translate_page_mask(
+    page_id: str,
+    kind: str = Query("text", pattern="^(text|bubble|panel)$"),
+) -> FileResponse:
+    store = translate_store()
+    try:
+        path = store.mask_path(page_id, kind)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="mask not found") from None
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=31536000"})
+
+
 @app.get("/api/translate/pages/{page_id}/image")
 def translate_page_image(
     page_id: str,

@@ -179,14 +179,14 @@ def detect_page_layout(store: TranslateStore, page: TranslatePage, detector: Lay
     with Image.open(page.path) as source:
         image = source.convert("RGB")
         try:
-            regions = detector.detect(image)
+            result = detector.detect(image)
         finally:
             image.close()
     if _source_version(page) != source_version:
         raise ValueError("source image changed while detection was running")
 
     detected: list[TranslateBubble] = []
-    for region in sort_regions(regions, page.width):
+    for region in sort_regions(result.regions, page.width):
         if region.source == "panel":
             continue
         box = _clamped_box(region, page.width, page.height)
@@ -205,12 +205,23 @@ def detect_page_layout(store: TranslateStore, page: TranslatePage, detector: Lay
     document = store.load_document(page.id)
     human_bubbles = [bubble for bubble in document.bubbles if bubble.origin == "human" or bubble.edited]
     document.bubbles = _reorder_bubbles([*human_bubbles, *detected])
+    document.masks = _save_layout_masks(store, page, result.masks)
     document.detected = True
     document.detectionModel = detector.id
     document.detectionPromptVersion = None
     document.sourceVersion = source_version
     document.lastError = None
     store.save_document(page.id, document)
+
+
+def _save_layout_masks(store: TranslateStore, page: TranslatePage, masks) -> dict:
+    """Persist the detector's union masks next to the page annotations."""
+    if masks is None:
+        return {}
+    return {
+        kind: store.write_mask(page.id, kind, array)
+        for kind, array in masks.present().items()
+    }
 
 
 def detect_page(
@@ -307,12 +318,14 @@ def clear_detection(store: TranslateStore, page_id: str) -> TranslatePageDoc:
     document.bubbles = _reorder_bubbles(
         [bubble for bubble in document.bubbles if bubble.origin == "human" or bubble.edited]
     )
+    document.masks = {}
     document.detected = False
     document.detectionModel = None
     document.detectionPromptVersion = None
     document.lastError = None
     if not document.summaryEdited:
         document.summary = ""
+    store.clear_masks(page_id)
     store.save_document(page_id, document)
     return document
 

@@ -84,6 +84,14 @@ class TranslateBox(BaseModel):
     h: int = Field(ge=1)
 
 
+class TranslateMaskAsset(BaseModel):
+    """A saved layout mask, at the detector's working resolution."""
+
+    file: str
+    width: int = Field(ge=1)
+    height: int = Field(ge=1)
+
+
 class TranslateBubble(BaseModel):
     id: str
     box: TranslateBox
@@ -123,6 +131,7 @@ class TranslatePageDoc(BaseModel):
     summary: str = ""
     summaryEdited: bool = False
     bubbles: list[TranslateBubble] = Field(default_factory=list)
+    masks: dict[str, TranslateMaskAsset] = Field(default_factory=dict)
     detected: bool = False
     detectionModel: Optional[str] = None
     translationModel: Optional[str] = None

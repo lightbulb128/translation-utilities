@@ -3,15 +3,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
 import pytest
 from PIL import Image
 
 from app.jobs import Job
 from app.models import TranslateBubble
-from app.translate import detect_page_layout, ocr_pages
+from app.translate import clear_detection, detect_page_layout, ocr_pages
 from app.translate_store import TranslateStore
 from app.vision import registry, vision_status
-from app.vision.base import LayoutRegion
+from app.vision.base import LayoutMasks, LayoutRegion, LayoutResult
 from app.vision.ocr import infer_direction
 from app.vision.reading_order import dedupe_regions, sort_regions
 
@@ -30,13 +31,14 @@ def box(x: int, y: int, w: int, h: int, **kwargs) -> LayoutRegion:
 class FakeDetector:
     id = "fake-layout"
 
-    def __init__(self, regions: list[LayoutRegion]) -> None:
+    def __init__(self, regions: list[LayoutRegion], masks: LayoutMasks | None = None) -> None:
         self.regions = regions
+        self.masks = masks
         self.calls = 0
 
-    def detect(self, image: Image.Image) -> list[LayoutRegion]:
+    def detect(self, image: Image.Image) -> LayoutResult:
         self.calls += 1
-        return self.regions
+        return LayoutResult(regions=self.regions, masks=self.masks)
 
 
 class FakeRecognizer:
@@ -175,6 +177,56 @@ def test_layout_detection_creates_regions_in_reading_order(tmp_path: Path) -> No
     assert saved.bubbles[0].direction == "horizontal"
     assert all(item.order == index for index, item in enumerate(saved.bubbles))
     assert all(item.text == "" for item in saved.bubbles)
+
+
+def test_layout_detection_persists_union_masks(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    text = np.zeros((150, 100), dtype=bool)
+    text[20:60, 20:80] = True
+    bubbles = np.zeros((150, 100), dtype=bool)
+    bubbles[10:90, 10:90] = True
+    panels = np.ones((150, 100), dtype=bool)
+    detector = FakeDetector(
+        [box(20, 20, 100, 60, score=0.9)],
+        LayoutMasks(width=100, height=150, text=text, bubble=bubbles, panel=panels),
+    )
+
+    detect_page_layout(store, store.page("01"), detector)
+
+    saved = store.load_document("01")
+    assert set(saved.masks) == {"text", "bubble", "panel"}
+    assert saved.masks["text"].width == 100
+    assert saved.masks["text"].height == 150
+    for kind, asset in saved.masks.items():
+        path = tmp_path / "translate" / asset.file
+        assert path.is_file(), kind
+        assert path.name == f"01.{kind}.png"
+        with Image.open(path) as mask:
+            assert mask.mode == "1"
+    with Image.open(tmp_path / "translate" / saved.masks["text"].file) as mask:
+        assert mask.getpixel((30, 30)) == 255
+        assert mask.getpixel((5, 5)) == 0
+
+
+def test_clear_detection_removes_mask_files(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    detect_page_layout(
+        store,
+        store.page("01"),
+        FakeDetector([box(10, 10, 40, 40)], LayoutMasks(width=10, height=10, text=np.ones((10, 10), bool))),
+    )
+    assert (tmp_path / "translate" / "masks" / "01.text.png").is_file()
+
+    cleared = clear_detection(store, "01")
+
+    assert cleared.masks == {}
+    assert not (tmp_path / "translate" / "masks" / "01.text.png").exists()
+
+
+def test_layout_detection_without_masks_keeps_the_sidecar_clean(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    detect_page_layout(store, store.page("01"), FakeDetector([box(10, 10, 40, 40)]))
+    assert store.load_document("01").masks == {}
 
 
 def test_layout_detection_keeps_human_regions_and_clamps_boxes(tmp_path: Path) -> None:

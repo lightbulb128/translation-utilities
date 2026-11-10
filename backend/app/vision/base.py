@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
+import numpy as np
 from PIL import Image
 
 
@@ -28,10 +29,31 @@ class LayoutRegion:
         return {"x": self.x, "y": self.y, "w": self.w, "h": self.h}
 
 
+@dataclass(frozen=True)
+class LayoutMasks:
+    """Union masks for one page at the detector's working resolution (not source px)."""
+
+    width: int
+    height: int
+    text: np.ndarray | None = field(default=None, repr=False, compare=False)
+    bubble: np.ndarray | None = field(default=None, repr=False, compare=False)
+    panel: np.ndarray | None = field(default=None, repr=False, compare=False)
+
+    def present(self) -> dict[str, np.ndarray]:
+        names = ("text", "bubble", "panel")
+        return {name: getattr(self, name) for name in names if getattr(self, name) is not None}
+
+
+@dataclass(frozen=True)
+class LayoutResult:
+    regions: list[LayoutRegion]
+    masks: LayoutMasks | None = None
+
+
 class LayoutDetector(Protocol):
     id: str
 
-    def detect(self, image: Image.Image) -> list[LayoutRegion]: ...
+    def detect(self, image: Image.Image) -> LayoutResult: ...
 
 
 class TextRecognizer(Protocol):

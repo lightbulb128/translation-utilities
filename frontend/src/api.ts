@@ -63,6 +63,7 @@ export type SizeMode = 'any' | 'previous' | 'next' | 'custom'
 export type SizeSpec = { w: number; h: number }
 
 export type TranslateBox = { x: number; y: number; w: number; h: number }
+export type TranslateMaskAsset = { file: string; width: number; height: number }
 export type TranslateBubble = {
   id: string
   box: TranslateBox
@@ -83,6 +84,7 @@ export type TranslatePageDoc = {
   summary: string
   summaryEdited: boolean
   bubbles: TranslateBubble[]
+  masks: Record<string, TranslateMaskAsset>
   detected: boolean
   detectionModel: string | null
   translationModel: string | null
@@ -771,6 +773,9 @@ export const api = {
 
   translateImageUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version: string) =>
     `/api/translate/pages/${encodeURIComponent(pageId)}/image?size=${size}&v=${encodeURIComponent(version)}`,
+
+  translateMaskUrl: (pageId: string, kind: 'text' | 'bubble' | 'panel', version: string) =>
+    `/api/translate/pages/${encodeURIComponent(pageId)}/mask?kind=${kind}&v=${encodeURIComponent(version)}`,
 
   embedWorkspace: () => request<EmbedWorkspaceInfo>('/api/embed/pages'),
 
