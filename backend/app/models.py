@@ -156,6 +156,9 @@ class TranslatePageInfo(BaseModel):
     hasDocument: bool = False
     bubbleCount: int = 0
     detected: bool = False
+    detectionModel: Optional[str] = None
+    ocrModel: Optional[str] = None
+    ocrCount: int = 0
     translatedCount: int = 0
     staleSource: bool = False
     staleDetection: bool = False
@@ -173,8 +176,16 @@ class TranslateWorkspaceInfo(BaseModel):
 
 class TranslateDetectRequest(BaseModel):
     pageIds: list[str] = Field(min_length=1)
-    modelId: str = Field(min_length=1)
+    detectorId: str = Field(default="llm", min_length=1)
+    modelId: str = ""
     skipAnnotated: bool = False
+
+
+class TranslateOCRRequest(BaseModel):
+    pageIds: list[str] = Field(min_length=1)
+    ocrModelId: str = Field(default="llm", min_length=1)
+    modelId: str = ""
+    skipExisting: bool = True
 
 
 class TranslateRequest(BaseModel):
@@ -205,7 +216,8 @@ class LabelPlusExportRequest(BaseModel):
 
 class BubbleOCRRequest(BaseModel):
     bubbleId: str
-    modelId: str = Field(min_length=1)
+    ocrModelId: str = Field(default="llm", min_length=1)
+    modelId: str = ""
 
 
 # --------------------------------------------------------------------- embed

@@ -106,6 +106,9 @@ export type TranslatePageInfo = {
   hasDocument: boolean
   bubbleCount: number
   detected: boolean
+  detectionModel: string | null
+  ocrModel: string | null
+  ocrCount: number
   translatedCount: number
   staleSource: boolean
   staleDetection: boolean
@@ -131,6 +134,21 @@ export type LLMStatus = {
   configured: boolean
   models: LLMModelOption[]
   defaultModelId: string | null
+}
+
+export type VisionModelOption = {
+  id: string
+  label: string
+  available: boolean
+  downloaded: boolean
+  loaded: boolean
+  detail: string | null
+}
+export type VisionStatus = {
+  modelDir: string
+  device: 'cuda' | 'cpu'
+  detectors: VisionModelOption[]
+  ocrModels: VisionModelOption[]
 }
 
 export type EmbedBox = { x: number; y: number; w: number; h: number }
@@ -707,16 +725,24 @@ export const api = {
 
   llmStatus: () => request<LLMStatus>('/api/llm/status'),
 
+  visionStatus: () => request<VisionStatus>('/api/vision/status'),
+
   testLLM: (modelId: string) =>
     request<{ ok: boolean; model: string; inputTokens: number; outputTokens: number }>('/api/llm/test', {
       method: 'POST',
       body: JSON.stringify({ modelId }),
     }),
 
-  detectPages: (pageIds: string[], modelId: string, skipAnnotated = false) =>
+  detectPages: (pageIds: string[], detectorId: string, modelId: string, skipAnnotated = false) =>
     request<Job>('/api/translate/detect', {
       method: 'POST',
-      body: JSON.stringify({ pageIds, modelId, skipAnnotated }),
+      body: JSON.stringify({ pageIds, detectorId, modelId, skipAnnotated }),
+    }),
+
+  ocrPages: (pageIds: string[], ocrModelId: string, modelId: string, skipExisting = true) =>
+    request<Job>('/api/translate/ocr', {
+      method: 'POST',
+      body: JSON.stringify({ pageIds, ocrModelId, modelId, skipExisting }),
     }),
 
   runTranslation: (pageIds: string[], contextPages: number, modelId: string, skipTranslated = false) =>
@@ -735,10 +761,10 @@ export const api = {
       method: 'POST',
     }),
 
-  reocrBubble: (pageId: string, bubbleId: string, modelId: string) =>
+  reocrBubble: (pageId: string, bubbleId: string, ocrModelId: string, modelId: string) =>
     request<Job>(`/api/translate/pages/${encodeURIComponent(pageId)}/ocr`, {
       method: 'POST',
-      body: JSON.stringify({ bubbleId, modelId }),
+      body: JSON.stringify({ bubbleId, ocrModelId, modelId }),
     }),
 
   cancelJob: (id: string) => request<Job>(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),

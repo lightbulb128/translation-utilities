@@ -15,7 +15,7 @@ artifact:
 | ---- | ---- | ----- | ------ | ------ |
 | 2 | **Align & Crop** (`/align`) | `scan/` | `cut/` | implemented |
 | 3 | Clean (`/clean`) | `cut/` | `clean/` | out of scope — use a Photoshop batch |
-| 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | manual annotation and Responses API assistance |
+| 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | local layout + OCR models, LLM translation |
 | 5 | Embed (`/embed`) | `raw/` + `translate/` | `embed/` (PSD/PNG) | layered editor, ComfyUI patches |
 | 5b | **Embed v3** (`/embed3`) | `raw/` + `translate/` | `embed-v3/<page>.png` | selection cleanup, cached multi-font text, PNG only |
 | 6 | Organize (`/organize`) | `final/original/` | `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
@@ -71,13 +71,42 @@ Step 4 AI assistance reads model profiles from a repository-root `models.json`.
 Each entry is keyed by a selectable profile name and contains `model`, `endpoint`,
 and `api_key` strings. The endpoint may be the API base URL or the full
 `/responses` URL. The AI panel lists the profile name and model identifier; select
-which profile to use for detection, translation, OCR, and connection tests. The
-**Reload** button re-reads `models.json` without restarting the server (the file is
-read on every status request), so newly added or renamed profiles appear
-immediately. Keep `models.json` private; it is gitignored, and the API never
-returns endpoints or keys.
+which profile to use for translation, the optional vision fallbacks, and
+connection tests. The **Reload** button re-reads `models.json` without restarting
+the server (the file is read on every status request), so newly added or renamed
+profiles appear immediately. Keep `models.json` private; it is gitignored, and the
+API never returns endpoints or keys.
 
-An entry may also include an optional `additional_parameters` object whose keys
+### Local bubble detection and OCR
+
+Step 4 is three independent phases, each runnable for the current page or every
+page:
+
+1. **Bubble detection** — [Koharu Layout RF-DETR Seg 2XL
+   (1152)](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152)
+   finds text, onomatopoeia, bubbles and panels, then the app derives the
+   inside/outside-bubble type from the bubble masks and builds reading order from
+   the panel layout. A vision LLM (`models.json`) stays selectable as an
+   alternative detector.
+2. **OCR** — reads each detected crop with a local model:
+   [Baberu OCR](https://huggingface.co/genshiai-daichi/baberu-ocr) (115 M, ONNX,
+   ~0.8 s/crop) or [Manga OCR](https://huggingface.co/mayocream/manga-ocr)
+   (~0.1 s/crop). The vision-LLM reader is still available.
+3. **Translation** — the Responses API profiles above.
+
+The local models are optional: install them once with
+
+```powershell
+cd backend
+..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
+..\.venv\Scripts\python.exe -m pip install -r requirements-vision.txt
+```
+
+Weights download on first use into `.models/` (gitignored); everything else keeps
+working without them. `.env` tunes `VISION_DEVICE` (`auto`/`cuda`/`cpu`),
+`VISION_MODEL_DIR`, and `VISION_DETECT_MAX_SIDE` (layout input long edge).
+
+An entry in `models.json` may also include an optional `additional_parameters` object whose keys
 are copied verbatim into every Responses API request for that profile, e.g.
 `"additional_parameters": {"reasoning_effort": "low", "max_tokens": 4096}`.
 `model` and `input` are set by the app and cannot be replaced; a `text` object is

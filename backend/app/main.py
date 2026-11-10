@@ -47,6 +47,7 @@ from .models import (
     PageTransform,
     Settings,
     TranslateDetectRequest,
+    TranslateOCRRequest,
     TranslatePageDoc,
     TranslateRequest,
     TranslateWorkContext,
@@ -55,6 +56,8 @@ from .models import (
 )
 from . import labelplus
 from . import translate as translate_ops
+from . import vision as vision_ops
+from .vision import VisionUnavailable
 from . import upload_api
 from .embed3_api import create_router as create_embed3_router
 from .patch_api import router as patch_router
@@ -390,12 +393,15 @@ def _llm_provider(model_id: str) -> ResponsesProvider:
 @app.post("/api/translate/detect")
 def translate_detect(request: TranslateDetectRequest) -> dict:
     store = translate_store()
-    try:
-        for page_id in request.pageIds:
-            store.page(page_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="unknown page") from exc
-    provider = _llm_provider(request.modelId)
+    _require_pages(store, request.pageIds)
+    provider = None
+    if request.detectorId != vision_ops.LLM_OPTION:
+        try:
+            vision_ops.get_detector(request.detectorId)
+        except VisionUnavailable as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    else:
+        provider = _llm_provider(request.modelId)
     job = _jobs.submit(
         "translate-detect",
         lambda current: translate_ops.detect_pages(
@@ -404,6 +410,7 @@ def translate_detect(request: TranslateDetectRequest) -> dict:
             current,
             provider,
             skip_annotated=request.skipAnnotated,
+            detector_id=request.detectorId,
         ),
     )
     return job.snapshot()
@@ -412,11 +419,7 @@ def translate_detect(request: TranslateDetectRequest) -> dict:
 @app.post("/api/translate/run")
 def translate_run(request: TranslateRequest) -> dict:
     store = translate_store()
-    try:
-        for page_id in request.pageIds:
-            store.page(page_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="unknown page") from exc
+    _require_pages(store, request.pageIds)
     provider = _llm_provider(request.modelId)
     job = _jobs.submit(
         "translate",
@@ -432,22 +435,55 @@ def translate_run(request: TranslateRequest) -> dict:
     return job.snapshot()
 
 
-@app.post("/api/translate/pages/{page_id}/ocr")
-def translate_ocr(page_id: str, request: BubbleOCRRequest) -> dict:
+@app.post("/api/translate/ocr")
+def translate_ocr_run(request: TranslateOCRRequest) -> dict:
     store = translate_store()
-    try:
-        store.page(page_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="unknown page") from exc
-    provider = _llm_provider(request.modelId)
+    _require_pages(store, request.pageIds)
+    recognizer = None
+    provider = None
+    if request.ocrModelId != vision_ops.LLM_OPTION:
+        try:
+            recognizer = vision_ops.get_recognizer(request.ocrModelId)
+        except VisionUnavailable as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    else:
+        provider = _llm_provider(request.modelId)
     job = _jobs.submit(
         "translate-ocr",
-        lambda current: _run_ocr(store, page_id, request.bubbleId, current, provider),
+        lambda current: translate_ops.ocr_pages(
+            store,
+            request.pageIds,
+            current,
+            recognizer,
+            provider,
+            skip_existing=request.skipExisting,
+            ocr_model_id=request.ocrModelId,
+        ),
     )
     return job.snapshot()
 
 
-def _run_ocr(store, page_id: str, bubble_id: str, job, provider: ResponsesProvider) -> dict:
+@app.post("/api/translate/pages/{page_id}/ocr")
+def translate_ocr(page_id: str, request: BubbleOCRRequest) -> dict:
+    store = translate_store()
+    _require_pages(store, [page_id])
+    recognizer = None
+    provider = None
+    if request.ocrModelId != vision_ops.LLM_OPTION:
+        try:
+            recognizer = vision_ops.get_recognizer(request.ocrModelId)
+        except VisionUnavailable as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    else:
+        provider = _llm_provider(request.modelId)
+    job = _jobs.submit(
+        "translate-ocr",
+        lambda current: _run_ocr(store, page_id, request.bubbleId, current, provider, recognizer),
+    )
+    return job.snapshot()
+
+
+def _run_ocr(store, page_id: str, bubble_id: str, job, provider, recognizer=None) -> dict:
     job.progress(0, 1, page_id)
     job.stream = None
     result = translate_ops.ocr_bubble(
@@ -457,11 +493,29 @@ def _run_ocr(store, page_id: str, bubble_id: str, job, provider: ResponsesProvid
         job.id,
         provider,
         on_progress=job.report_stream,
+        recognizer=recognizer,
     )
     job.stream = None
     job.progress(1, 1, page_id)
     job.message = "text region re-read"
     return {**result, "pages": [page_id]}
+
+
+@app.get("/api/vision/status")
+def vision_status() -> dict:
+    try:
+        models = available_models()
+    except RuntimeError:
+        models = []
+    return vision_ops.vision_status(bool(models))
+
+
+def _require_pages(store, page_ids: list[str]) -> None:
+    try:
+        for page_id in page_ids:
+            store.page(page_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
 
 
 @app.get("/api/translate/pages/{page_id}/image")

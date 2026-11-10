@@ -101,6 +101,13 @@ class TranslateStore:
                     hasDocument=document.is_file(),
                     bubbleCount=len(page_doc.bubbles) if page_doc else 0,
                     detected=page_doc.detected if page_doc else False,
+                    detectionModel=page_doc.detectionModel if page_doc else None,
+                    ocrModel=page_doc.ocrModel if page_doc else None,
+                    ocrCount=(
+                        sum(bool(bubble.text.strip()) for bubble in page_doc.bubbles)
+                        if page_doc
+                        else 0
+                    ),
                     translatedCount=(
                         sum(bool(bubble.translation) for bubble in page_doc.bubbles)
                         if page_doc
@@ -110,6 +117,7 @@ class TranslateStore:
                     staleDetection=bool(
                         page_doc
                         and page_doc.detected
+                        and page_doc.detectionPromptVersion is not None
                         and page_doc.detectionPromptVersion != DETECT_PROMPT_VERSION
                     ),
                     staleTranslation=bool(

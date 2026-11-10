@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-09
+Last updated: 2026-11-11
 
 ## What this is
 
@@ -27,7 +27,7 @@ workflow is split into independent pages, one per pipeline step:
 | ---- | ----- | -------------- | ----- |
 | 2 Align & Crop | `/align` | `scan/` ↁE`cut/` | implemented |
 | 3 Clean | `/clean` | `cut/` ↁE`clean/` | out of scope |
-| 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | manual annotation + Responses API assistance |
+| 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | local layout + OCR models, LLM translation |
 | 5 Embed | `/embed` | `raw/` + `translate/` ↁE`embed/` | implemented (ComfyUI patches, PSD export) |
 | 5b Embed v3 | `/embed3` | `raw/` + `translate/` ↁE`embed-v3/*.png` | selection cleanup, cached text, PNG only |
 | 6 Organize | `/organize` | `final/original/` ↁE`final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
@@ -42,7 +42,9 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (171 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (184 today)
+..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
+..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
 cd backend;  ..\.venv\Scripts\python.exe -m app.upload.probe --folder final/compressed --limit 1
 ..\.venv\Scripts\python.exe -m playwright install chromium  # only if Chrome/Edge is absent
@@ -67,6 +69,10 @@ backend/app/
   geometry.py  rotation/crop math  Ethe single source of truth for frame sizes
   detect.py    sheet segmentation + edge-angle detection (returns a correction)
   imaging.py   decode / rotate+crop+scale / PNG encode
+  vision/      local Step 4 models: registry.py (options/status/lazy getters),
+               layout.py (Koharu RF-DETR Seg 2XL), ocr.py (Baberu ONNX, manga-ocr),
+               reading_order.py (panels + columns, dedupe), config.py (.models dir,
+               device, detection long edge)
   workspace.py pages, project.json state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
   organize.py  step 6 final/ grayscale, JPEG compression, censor split, batching
@@ -143,6 +149,30 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `cut/`. Source-empty returns a 409 with an empty detail. Its previews are
   separately cached under `.cache/translate/`; annotation boxes use original
   source-pixel coordinates and sidecars are atomically replaced.
+- **Step 4 is three phases: detect, OCR, translate.** Each phase runs for the
+  current page or every page (`/api/translate/detect`, `/api/translate/ocr`,
+  `/api/translate/run`) and each has its own model choice. Detection default is the
+  local Koharu RF-DETR layout model; OCR default is Baberu; translation uses
+  `models.json`. The vision LLM stays selectable as `llm` for detection and OCR.
+  All-page runs go through a confirm dialog that states how many pages/regions will
+  be rewritten; human-added or edited regions, text and locked translations are
+  always preserved (`origin == "human"` / `edited`).
+- **The layout model gives boxes, not text.** Koharu returns `text`,
+  `onomatopoeia`, `bubble` and `panel` boxes with masks. Kind comes from the bubble
+  masks (`bubble` coverage ≥ 60 % of the box), reading order from
+  `vision/reading_order.py` (panel rows top→bottom, panels right→left, columns
+  inside a panel), text direction from the crop aspect ratio, and there is no page
+  summary (work context is manual now). Never reintroduce a per-page summary field
+  into the detection schema for the local path; `TranslatePageDoc.summary` stays a
+  human-editable note.
+- **Local models are optional and lazily loaded.** `backend/app/vision/` must not
+  import torch/onnxruntime at module import time — `registry.py` reports
+  availability with `importlib.util.find_spec` and only `_ensure()` imports the
+  heavy stack, so `pytest` and the base app work without them. Weights live in
+  `.models/` (gitignored, `VISION_MODEL_DIR` overrides), download on first use, and
+  detection runs at `VISION_DETECT_MAX_SIDE` (default 1600) so instance masks stay
+  small. Baberu OCR is CPU-only on purpose: the CUDA onnxruntime provider needs
+  cuDNN, and 0.8 s/crop on CPU is enough for a page.
 - Step 4 model settings come from the repo-root `models.json`, keyed by profile
   id with `model`, `endpoint`, and `api_key` strings. Never log or expose
   endpoints or secret values; status responses may expose only profile ids and
@@ -425,20 +455,33 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 - Theme: dark (default) and light, toggled from every top bar and landing page,
   remembered per browser; Konva canvas chrome follows the theme via `--canvas-*`.
 - Step 4 `/translate`: editable text-region boxes, source/translated text, type,
-  reading order, page and work summaries; Responses API detection,
-  context-aware translation, per-region OCR, model/source staleness, token
-  accounting, partial retries and cooperative cancellation. Human-edited regions,
-  translations and summaries are protected when AI operations merge results.
+  reading order, and manual page/work context; local layout detection with a vision
+  LLM fallback, context-aware translation, per-region OCR (local models or LLM),
+  model/source staleness, token accounting, partial retries and cooperative
+  cancellation. Human-edited regions, text, translations and summaries are
+  protected when AI operations merge results.
 - Step 4 export: `translate/labelplus.txt` with one heading per page and one label
   block per region (index, relative top-center, 1 = inside / 2 = outside bubble,
   translated text). UTF-8 BOM + CRLF; overwrite needs confirmation.
 - Job bar elapsed timer: job snapshots carry `created` / `finished` timestamps, and
   `JobBar` ticks live while a job runs and keeps the total duration visible after
   it finishes (Step 2 keeps the finished bar briefly; Step 4 until dismissed).
-- Step 4 batch safety: "Detect all" skips pages that already have regions or a
-  summary, "Translate all" skips pages that already have any translation; per-page
-  detect/translate ask before re-running; "Clear detection" (keeps human/edited
-  regions and edited summaries) and "Clear translations" reset the current page.
+- Step 4 batch safety: every phase warns before rewriting existing work. Per-page
+  detect/OCR/translate ask first when the page already has regions, text or
+  translations; all-page buttons ask with the number of pages/regions affected.
+  Human-added or edited regions, typed text and locked translations are always
+  kept; "Clear detection" (keeps human/edited regions) and "Clear translations"
+  reset the current page.
+- Step 4 three-phase pipeline: bubble detection, OCR and translation are
+  independently runnable for the current page or every page, each with its own
+  model selector. Detection uses the local Koharu Layout RF-DETR Seg 2XL model
+  (text/onomatopoeia/bubble/panel boxes + masks), OCR uses Baberu (ONNX, CPU) or
+  manga-ocr, translation keeps the `models.json` profiles; the vision LLM stays
+  available as a selectable detector and OCR model. `/api/vision/status` reports
+  each local model's availability, weight download state and device, and the panel
+  disables a model whose packages are missing. Verified on a colour cover and
+  interior pages: ~2 s/page detection on a 5070 Ti, ~0.8 s/crop Baberu,
+  ~0.1 s/crop manga-ocr.
 - Step 4 benchmarking: `python -m app.bench_vision <image>` runs the production
   detection request against every `models.json` profile and reports latency,
   tokens, regions and proxy size; `--models/--repeat/--timeout/--json` tune it.
@@ -566,9 +609,11 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 171 backend tests (geometry, detection, generate/export, translation storage,
+- 184 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
-  LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
+  LabelPlus rendering and secret redaction, local vision registry/status,
+  panel-based reading order and duplicate merging, layout detection into bubbles,
+  OCR skip/overwrite/failure handling, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`, the
   plugin sidecar's plan/remove/mark contract and prompt extraction, step 5b
   bubble/hole selection, union/subtract, bounding-box mask parity with a
@@ -589,6 +634,17 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 - **Step 3 `/clean`**: deliberately out of scope  Ea Photoshop batch action does
   levels, background flattening and speck removal better than a hand-rolled page.
   The index page no longer lists it.
+- **Step 4 OCR models still to wire** (the registry and the `ocr.py` seam are ready):
+  [PaddleOCR-VL 1.6](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6) (0.9 B
+  document VLM; needs its `trust_remote_code` modelling code and tag sanitising) and
+  [Hayai OCR v2](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2)
+  (`trust_remote_code`, extra SigLIP2-NaFlex processor download; its card now points
+  at Hayai Nova). Watch for a `transformers` version clash when both are installed —
+  isolate the offender behind a worker process if needed.
+- **Step 4 follow-ups**: a manual "apply reading order" action after moving boxes
+  (the detector order is geometric, ellipsis-only bubbles are not detected at the
+  recommended thresholds), an "unload local models" action to free VRAM, and OCR
+  for a hand-drawn selection without re-detecting the page.
 - **Step 5 follow-ups**: per-text-block font/size presets, a "hide text" toggle for
   comparing against the scan, undo/redo for layer and mask edits, and batch
   removal across pages.

@@ -20,6 +20,9 @@ from .models import (
     TranslatePageDoc,
 )
 from .translate_store import TranslatePage, TranslateStore
+from .vision import LayoutDetector, LayoutRegion, TextRecognizer, get_detector, get_recognizer, sort_regions
+from .vision.ocr import infer_direction
+from .vision.registry import LLM_OPTION
 
 DETECTION_SCHEMA = {
     "name": "manga_page_annotations",
@@ -129,6 +132,7 @@ def detect_pages(
     job: Job,
     provider: Provider | None = None,
     skip_annotated: bool = False,
+    detector_id: str = LLM_OPTION,
 ) -> dict:
     selected = _validated_pages(store, page_ids)
     skipped: list[str] = []
@@ -140,7 +144,9 @@ def detect_pages(
             else:
                 pending.append(page)
         selected = pending
-    llm = provider or ResponsesProvider()
+    local = detector_id != LLM_OPTION
+    detector = get_detector(detector_id) if local else None
+    llm = None if local else (provider or ResponsesProvider())
     failed: list[str] = []
     completed: list[str] = []
     job.progress(0, len(selected))
@@ -150,7 +156,10 @@ def detect_pages(
         job.progress(index - 1, len(selected), page.name)
         job.stream = None
         try:
-            detect_page(store, page, job.id, llm, on_progress=job.report_stream)
+            if detector is not None:
+                detect_page_layout(store, page, detector)
+            else:
+                detect_page(store, page, job.id, llm, on_progress=job.report_stream)
         except Exception as exc:
             failed.append(page.id)
             job.errors.append(f"{page.name}: {type(exc).__name__}: {exc}")
@@ -162,6 +171,46 @@ def detect_pages(
     if job.cancel_requested:
         job.message += " (cancelled)"
     return {"pages": completed, "failedPageIds": failed, "skippedPageIds": skipped}
+
+
+def detect_page_layout(store: TranslateStore, page: TranslatePage, detector: LayoutDetector) -> None:
+    """Detect text areas with a local layout model (no OCR, no summary)."""
+    source_version = _source_version(page)
+    with Image.open(page.path) as source:
+        image = source.convert("RGB")
+        try:
+            regions = detector.detect(image)
+        finally:
+            image.close()
+    if _source_version(page) != source_version:
+        raise ValueError("source image changed while detection was running")
+
+    detected: list[TranslateBubble] = []
+    for region in sort_regions(regions, page.width):
+        if region.source == "panel":
+            continue
+        box = _clamped_box(region, page.width, page.height)
+        detected.append(
+            TranslateBubble(
+                id=uuid.uuid4().hex,
+                box=box,
+                kind=region.kind,
+                direction=infer_direction(box["w"], box["h"]),
+                order=len(detected),
+                text="",
+                origin="ai",
+            )
+        )
+
+    document = store.load_document(page.id)
+    human_bubbles = [bubble for bubble in document.bubbles if bubble.origin == "human" or bubble.edited]
+    document.bubbles = _reorder_bubbles([*human_bubbles, *detected])
+    document.detected = True
+    document.detectionModel = detector.id
+    document.detectionPromptVersion = None
+    document.sourceVersion = source_version
+    document.lastError = None
+    store.save_document(page.id, document)
 
 
 def detect_page(
@@ -435,27 +484,174 @@ def ocr_bubble(
     run_id: str,
     provider: Provider | None = None,
     on_progress: ProgressCallback | None = None,
+    recognizer: TextRecognizer | None = None,
 ) -> dict:
     page = store.page(page_id)
-    document = store.load_document(page_id)
+    return _ocr_one(
+        store,
+        page,
+        bubble_id,
+        run_id,
+        recognizer=recognizer,
+        provider=provider,
+        on_progress=on_progress,
+    )
+
+
+def ocr_pages(
+    store: TranslateStore,
+    page_ids: list[str],
+    job: Job,
+    recognizer: TextRecognizer | None = None,
+    provider: Provider | None = None,
+    skip_existing: bool = True,
+    ocr_model_id: str = LLM_OPTION,
+) -> dict:
+    """Read text for every page, skipping regions that already have text."""
+    selected = _validated_pages(store, page_ids)
+    if recognizer is None and provider is None:
+        provider = ResponsesProvider()
+    plans: list[tuple[TranslatePage, list[str]]] = []
+    skipped_regions = 0
+    for page in selected:
+        document = store.load_document(page.id)
+        targets = _ocr_targets(document, skip_existing)
+        target_ids = {bubble.id for bubble in targets}
+        skipped_regions += sum(
+            1
+            for bubble in document.bubbles
+            if bubble.text.strip() and bubble.id not in target_ids
+        )
+        plans.append((page, [bubble.id for bubble in targets]))
+    total = sum(len(ids) for _, ids in plans)
+    failed: list[str] = []
+    completed: list[str] = []
+    done = 0
+    job.progress(0, total)
+    for page, ids in plans:
+        if job.cancel_requested:
+            break
+        job.progress(done, total, page.name)
+        page_failed = False
+        if ids:
+            source = Image.open(page.path) if recognizer is not None else None
+            try:
+                for bubble_id in ids:
+                    if job.cancel_requested:
+                        break
+                    job.progress(done, total, page.name)
+                    try:
+                        _ocr_one(
+                            store,
+                            page,
+                            bubble_id,
+                            job.id,
+                            recognizer=recognizer,
+                            provider=provider,
+                            image=source,
+                        )
+                    except Exception as exc:
+                        page_failed = True
+                        job.errors.append(f"{page.name}: {type(exc).__name__}: {exc}")
+                        _record_error(store, page.id, exc)
+                    done += 1
+                    job.progress(done, total, page.name)
+            finally:
+                if source is not None:
+                    source.close()
+        completed.append(page.id)
+        if page_failed:
+            failed.append(page.id)
+    job.stream = None
+    job.message = f"read {done} region(s) on {len(completed) - len(failed)} of {len(selected)} page(s)"
+    if skip_existing and skipped_regions:
+        job.message += f"; {skipped_regions} region(s) already had text"
+    if ocr_model_id == LLM_OPTION:
+        job.message += " · LLM OCR"
+    if job.cancel_requested:
+        job.message += " (cancelled)"
+    return {"pages": completed, "failedPageIds": failed, "skippedPageIds": []}
+
+
+def _ocr_targets(document: TranslatePageDoc, skip_existing: bool) -> list[TranslateBubble]:
+    return [
+        bubble
+        for bubble in document.bubbles
+        if not bubble.edited and (not skip_existing or not bubble.text.strip())
+    ]
+
+
+def _ocr_one(
+    store: TranslateStore,
+    page: TranslatePage,
+    bubble_id: str,
+    run_id: str,
+    *,
+    recognizer: TextRecognizer | None = None,
+    provider: Provider | None = None,
+    image: Image.Image | None = None,
+    on_progress: ProgressCallback | None = None,
+) -> dict:
+    document = store.load_document(page.id)
     bubble = next((item for item in document.bubbles if item.id == bubble_id), None)
     if bubble is None:
         raise ValueError(f"unknown bubble id: {bubble_id}")
     source_version = _source_version(page)
+    text, direction, model_id, usage = _read_region(
+        store,
+        page,
+        bubble,
+        run_id,
+        recognizer=recognizer,
+        provider=provider,
+        image=image,
+        on_progress=on_progress,
+    )
+    if _source_version(page) != source_version:
+        raise ValueError("source image changed while OCR was running")
+    document = store.load_document(page.id)
+    current_bubble = next((item for item in document.bubbles if item.id == bubble_id), None)
+    if current_bubble is None or _ocr_source_state(current_bubble) != _ocr_source_state(bubble):
+        raise ValueError(f"text region {bubble_id} changed while OCR was running")
+    current_bubble.text = text
+    current_bubble.direction = direction
+    current_bubble.origin = "ai"
+    current_bubble.edited = False
+    document.ocrModel = model_id
+    document.ocrPromptVersion = OCR_PROMPT_VERSION if recognizer is None else None
+    document.lastError = None
+    store.save_document(page.id, document)
+    return {
+        "pageId": page.id,
+        "bubbleId": bubble_id,
+        "inputTokens": usage[0],
+        "outputTokens": usage[1],
+    }
+
+
+def _read_region(
+    store: TranslateStore,
+    page: TranslatePage,
+    bubble: TranslateBubble,
+    run_id: str,
+    *,
+    recognizer: TextRecognizer | None,
+    provider: Provider | None,
+    image: Image.Image | None,
+    on_progress: ProgressCallback | None,
+) -> tuple[str, str, str, tuple[int, int]]:
+    if recognizer is not None:
+        crop = _crop_region(image if image is not None else page.path, bubble)
+        text = recognizer.read(crop)
+        direction = infer_direction(bubble.box.w, bubble.box.h)
+        return text, direction, recognizer.id, (0, 0)
+
     llm = provider or ResponsesProvider()
     with Image.open(page.path) as source:
-        crop = source.crop(
-            (
-                bubble.box.x,
-                bubble.box.y,
-                bubble.box.x + bubble.box.w,
-                bubble.box.y + bubble.box.h,
-            )
-        ).convert("RGB")
+        crop = _crop_region(source, bubble)
         crop.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
         buffer = BytesIO()
         crop.save(buffer, format="JPEG", quality=92)
-
     prompt = (
         "Read the text in this manga text-region crop. Transcribe only visible text and preserve "
         "all line breaks exactly as shown: represent each line break with a newline character; "
@@ -473,31 +669,26 @@ def ocr_bubble(
         on_progress=on_progress,
     )
     store.archive_response(page.id, run_id, "ocr", reply.raw)
-    store.add_page_usage(page_id, reply.input_tokens, reply.output_tokens)
-    if _source_version(page) != source_version:
-        raise ValueError("source image changed while OCR was running")
+    store.add_page_usage(page.id, reply.input_tokens, reply.output_tokens)
     result = _json_object(reply.text)
     text = result.get("text")
     if not isinstance(text, str):
         raise ValueError("OCR response contains invalid text")
-    document = store.load_document(page_id)
-    current_bubble = next((item for item in document.bubbles if item.id == bubble_id), None)
-    if current_bubble is None or _ocr_source_state(current_bubble) != _ocr_source_state(bubble):
-        raise ValueError(f"text region {bubble_id} changed while OCR was running")
-    current_bubble.text = text
-    current_bubble.direction = result["direction"]
-    current_bubble.origin = "ai"
-    current_bubble.edited = False
-    document.ocrModel = llm.model
-    document.ocrPromptVersion = OCR_PROMPT_VERSION
-    document.lastError = None
-    store.save_document(page.id, document)
-    return {
-        "pageId": page_id,
-        "bubbleId": bubble_id,
-        "inputTokens": reply.input_tokens,
-        "outputTokens": reply.output_tokens,
-    }
+    return text, _bubble_direction(result.get("direction")), llm.model, (reply.input_tokens, reply.output_tokens)
+
+
+def _crop_region(source, bubble: TranslateBubble) -> Image.Image:
+    pad = max(4, round(max(bubble.box.w, bubble.box.h) * 0.03))
+    left = max(0, bubble.box.x - pad)
+    top = max(0, bubble.box.y - pad)
+    right = bubble.box.x + bubble.box.w + pad
+    bottom = bubble.box.y + bubble.box.h + pad
+    if isinstance(source, Image.Image):
+        width, height = source.size
+        return source.crop((left, top, min(width, right), min(height, bottom))).convert("RGB")
+    with Image.open(source) as opened:
+        width, height = opened.size
+        return opened.crop((left, top, min(width, right), min(height, bottom))).convert("RGB")
 
 
 def test_connection(provider: Provider | None = None) -> dict:
@@ -683,6 +874,15 @@ def _normalized_box(value: object, width: int, height: int) -> dict[str, int]:
     top = max(0, min(height - 1, round(y * height)))
     right = max(left + 1, min(width, round((x + box_w) * width)))
     bottom = max(top + 1, min(height, round((y + box_h) * height)))
+    return {"x": left, "y": top, "w": right - left, "h": bottom - top}
+
+
+def _clamped_box(region: LayoutRegion, width: int, height: int) -> dict[str, int]:
+    """Clamp a detector region to the page while keeping at least one pixel."""
+    left = max(0, min(width - 1, region.x))
+    top = max(0, min(height - 1, region.y))
+    right = max(left + 1, min(width, region.x + region.w))
+    bottom = max(top + 1, min(height, region.y + region.h))
     return {"x": left, "y": top, "w": right - left, "h": bottom - top}
 
 

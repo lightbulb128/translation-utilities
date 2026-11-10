@@ -1,4 +1,4 @@
-import type { Job, LLMStatus, TranslatePageDoc, TranslatePageInfo } from '../api'
+import type { Job, LLMStatus, TranslatePageDoc, TranslatePageInfo, VisionStatus } from '../api'
 import { TranslateControls } from './TranslateControls'
 
 type Props = {
@@ -7,7 +7,10 @@ type Props = {
   workSummary: string
   workUsage: { inputTokens: number; outputTokens: number }
   llm: LLMStatus | null
+  vision: VisionStatus | null
   selectedModelId: string
+  detectorId: string
+  ocrModelId: string
   job: Job | null
   contextPages: number
   testingLLM: boolean
@@ -19,8 +22,12 @@ type Props = {
   onTestLLM: () => void
   onReloadModels: () => void
   onModelChange: (modelId: string) => void
+  onDetectorChange: (modelId: string) => void
+  onOcrModelChange: (modelId: string) => void
   onDetectCurrent: () => void
   onDetectAll: () => void
+  onOcrCurrent: () => void
+  onOcrAll: () => void
   onTranslateCurrent: () => void
   onTranslateAll: () => void
   canClearDetection: boolean
@@ -39,7 +46,10 @@ export function TranslateLeftPanel({
   workSummary,
   workUsage,
   llm,
+  vision,
   selectedModelId,
+  detectorId,
+  ocrModelId,
   job,
   contextPages,
   testingLLM,
@@ -51,8 +61,12 @@ export function TranslateLeftPanel({
   onTestLLM,
   onReloadModels,
   onModelChange,
+  onDetectorChange,
+  onOcrModelChange,
   onDetectCurrent,
   onDetectAll,
+  onOcrCurrent,
+  onOcrAll,
   onTranslateCurrent,
   onTranslateAll,
   canClearDetection,
@@ -93,13 +107,9 @@ export function TranslateLeftPanel({
         ) : null}
         {document ? (
           <p className="mt-2 text-[9px] text-ink-600">
-            {document.detectionModel
-              ? `Detect: ${document.detectionModel} · ${document.detectionPromptVersion}`
-              : 'Not detected'}
-            {document.translationModel
-              ? ` · Translate: ${document.translationModel} · ${document.translationPromptVersion}`
-              : ''}
-            {document.ocrModel ? ` · OCR: ${document.ocrModel} · ${document.ocrPromptVersion}` : ''}
+            {document.detectionModel ? `Detect: ${document.detectionModel}` : 'Not detected'}
+            {document.translationModel ? ` · Translate: ${document.translationModel}` : ''}
+            {document.ocrModel ? ` · OCR: ${document.ocrModel}` : ''}
           </p>
         ) : null}
         {saveError ? (
@@ -115,7 +125,10 @@ export function TranslateLeftPanel({
       <div className="scroll-thin flex-1 overflow-y-auto">
         <TranslateControls
           llm={llm}
+          vision={vision}
           selectedModelId={selectedModelId}
+          detectorId={detectorId}
+          ocrModelId={ocrModelId}
           job={job}
           contextPages={contextPages}
           testing={testingLLM}
@@ -124,9 +137,13 @@ export function TranslateLeftPanel({
           onTest={onTestLLM}
           onReload={onReloadModels}
           onModelChange={onModelChange}
+          onDetectorChange={onDetectorChange}
+          onOcrModelChange={onOcrModelChange}
           onContextPagesChange={onContextPagesChange}
           onDetectCurrent={onDetectCurrent}
           onDetectAll={onDetectAll}
+          onOcrCurrent={onOcrCurrent}
+          onOcrAll={onOcrAll}
           onTranslateCurrent={onTranslateCurrent}
           onTranslateAll={onTranslateAll}
           canClearDetection={canClearDetection}

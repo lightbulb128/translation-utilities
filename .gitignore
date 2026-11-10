@@ -36,3 +36,5 @@ embed.json
 
 .ref/
 .fonts/
+# local vision model weights (Koharu layout, Baberu OCR, manga-ocr cache)
+.models/
