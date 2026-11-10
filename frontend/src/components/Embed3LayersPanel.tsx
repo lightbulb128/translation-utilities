@@ -1,0 +1,223 @@
+import { Download, Eye, EyeOff, Languages, Layers, Lock, Plus, Type } from 'lucide-react'
+import type { Embed3ExportStatus, Embed3PageDoc, Embed3PageInfo } from '../api'
+
+type Props = {
+  page: Embed3PageInfo
+  doc: Embed3PageDoc
+  selectedId: string | null
+  busy: boolean
+  importOverwrite: boolean
+  exportScope: 'page' | 'all'
+  exportStatus: Embed3ExportStatus | null
+  onSelect: (id: string | null) => void
+  onToggleVisible: (id: string) => void
+  onMoveLayer: (id: string, delta: number) => void
+  onRasterOpacity: (value: number) => void
+  onNewText: () => void
+  onImport: () => void
+  onImportOverwrite: (value: boolean) => void
+  onExportScope: (scope: 'page' | 'all') => void
+  onExport: () => void
+}
+
+const labelClass = 'text-[9px] uppercase tracking-wide text-ink-500'
+
+/** Synthetic layer id for the single raster edit layer (fills). */
+export const RASTER_LAYER_ID = 'raster'
+
+/** Opacity steps the raster layer row cycles through. */
+const RASTER_OPACITY_STEPS = [1, 0.7, 0]
+
+export function Embed3LayersPanel(props: Props) {
+  const { page, doc, selectedId } = props
+  const orderedTexts = [...doc.texts].reverse()
+  const rasterPercent = Math.round(doc.rasterOpacity * 100)
+  const cycleRasterOpacity = () => {
+    const index = RASTER_OPACITY_STEPS.findIndex((step) => Math.abs(step - doc.rasterOpacity) < 0.02)
+    props.onRasterOpacity(RASTER_OPACITY_STEPS[(index + 1) % RASTER_OPACITY_STEPS.length])
+  }
+
+  return (
+    <aside className="flex h-full w-[268px] shrink-0 flex-col border-r border-ink-800 bg-ink-900">
+      <div className="border-b border-ink-800 px-4 py-3">
+        <div className="flex items-baseline justify-between">
+          <h2 className="text-[12px] font-semibold text-ink-0">Embed v3</h2>
+          <span className="font-mono text-[10px] text-ink-500">
+            {page.width}×{page.height}
+            {page.dpi ? ` · ${Math.round(page.dpi)} dpi` : ''}
+          </span>
+        </div>
+        <div className="mt-2 flex gap-2">
+          <button
+            type="button"
+            onClick={props.onNewText}
+            disabled={props.busy}
+            className="flex flex-1 items-center justify-center gap-1 rounded-md border border-ink-700 bg-ink-850 px-2 py-1.5 text-[11px] text-ink-300 hover:border-ink-500 hover:text-ink-0 disabled:opacity-50"
+          >
+            <Plus size={12} /> New text
+          </button>
+          <button
+            type="button"
+            onClick={props.onImport}
+            disabled={props.busy || page.translatedCount === 0}
+            title={
+              page.translatedCount === 0
+                ? 'No translated bubbles on this page yet'
+                : 'Create text layers from the Step 4 translations of this page'
+            }
+            className="flex flex-1 items-center justify-center gap-1 rounded-md border border-ink-700 bg-ink-850 px-2 py-1.5 text-[11px] text-ink-300 hover:border-ink-500 hover:text-ink-0 disabled:opacity-50"
+          >
+            <Languages size={12} /> Import ({page.translatedCount})
+          </button>
+        </div>
+        <label className="mt-2 flex items-start gap-1.5 text-[10px] leading-snug text-ink-500">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={props.importOverwrite}
+            onChange={(event) => props.onImportOverwrite(event.target.checked)}
+          />
+          update text of layers imported before
+        </label>
+      </div>
+
+      <div className="flex items-center justify-between px-4 pb-1 pt-3">
+        <span className={labelClass}>Layers</span>
+        <span className="text-[9px] text-ink-600">
+          {doc.texts.length} text · {doc.fills.length} fill
+        </span>
+      </div>
+
+      <ul className="scroll-thin min-h-0 flex-1 overflow-y-auto pb-2">
+        <li className="flex items-center gap-2 px-4 py-1.5 text-[11px] text-ink-500">
+          <Lock size={12} />
+          <span className="flex-1">Background · source</span>
+          <span className="font-mono text-[9px] text-ink-600">{page.mode}</span>
+        </li>
+        <li className={selectedId === RASTER_LAYER_ID ? 'bg-ink-800' : ''}>
+          <div className="flex items-center gap-1.5 px-4 py-1.5">
+            <button
+              type="button"
+              onClick={() => props.onSelect(RASTER_LAYER_ID)}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left text-[11px] text-ink-300"
+            >
+              <Layers size={12} className="shrink-0 text-emerald-400 light:text-emerald-600" />
+              <span className={`flex-1 truncate ${selectedId === RASTER_LAYER_ID ? 'text-ink-0' : ''}`}>
+                Raster edits
+              </span>
+              <span className="shrink-0 font-mono text-[9px] text-ink-600">{doc.fills.length} fill</span>
+            </button>
+            <button
+              type="button"
+              onClick={cycleRasterOpacity}
+              disabled={props.busy}
+              title="Cycle layer opacity: 100% → 70% → 0%"
+              className={`shrink-0 rounded border border-ink-700 px-1.5 py-0.5 font-mono text-[9px] transition hover:border-ink-500 hover:text-ink-0 disabled:opacity-40 ${
+                rasterPercent === 0 ? 'text-ink-600' : 'text-ink-400'
+              }`}
+            >
+              {rasterPercent}%
+            </button>
+          </div>
+        </li>
+
+        {orderedTexts.length === 0 && (
+          <li className="px-4 py-3 text-center text-[10px] leading-relaxed text-ink-500">
+            No text yet. Import translations, or add text and click the page.
+          </li>
+        )}
+
+        {orderedTexts.map((layer) => {
+          const active = layer.id === selectedId
+          const index = doc.texts.findIndex((item) => item.id === layer.id)
+          const preview = layer.text.split('\n').find((line) => line.trim()) ?? 'Text'
+          return (
+            <li key={layer.id} className={`flex items-center gap-1.5 px-3 py-1.5 ${active ? 'bg-ink-800' : ''}`}>
+              <button
+                type="button"
+                onClick={() => props.onSelect(layer.id)}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              >
+                <Type size={12} className="shrink-0 text-accent-400" />
+                <span className={`truncate text-[11px] ${active ? 'text-ink-0' : 'text-ink-300'}`}>{preview}</span>
+                <span
+                  title={layer.needRender ? 'Needs render' : 'Rendered'}
+                  className={`ml-auto h-1.5 w-1.5 shrink-0 rounded-full ${
+                    layer.needRender || !layer.renderedKey ? 'bg-amber-400' : 'bg-emerald-400'
+                  }`}
+                />
+              </button>
+              <button
+                type="button"
+                title={layer.visible ? 'Hide layer' : 'Show layer'}
+                onClick={() => props.onToggleVisible(layer.id)}
+                className="text-ink-500 hover:text-ink-0"
+              >
+                {layer.visible ? <Eye size={12} /> : <EyeOff size={12} />}
+              </button>
+              <div className="flex flex-col">
+                <button
+                  type="button"
+                  title="Move up"
+                  disabled={index === doc.texts.length - 1}
+                  onClick={() => props.onMoveLayer(layer.id, 1)}
+                  className="text-[8px] leading-none text-ink-600 hover:text-ink-0 disabled:opacity-20"
+                >
+                  ▲
+                </button>
+                <button
+                  type="button"
+                  title="Move down"
+                  disabled={index === 0}
+                  onClick={() => props.onMoveLayer(layer.id, -1)}
+                  className="text-[8px] leading-none text-ink-600 hover:text-ink-0 disabled:opacity-20"
+                >
+                  ▼
+                </button>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+
+      <section className="border-t border-ink-800 px-4 py-3">
+        <div className="flex items-center justify-between">
+          <span className={labelClass}>Export PNG</span>
+          <span className="font-mono text-[9px] text-ink-600">embed-v3/</span>
+        </div>
+        <div className="mt-2 flex items-center gap-1.5">
+          <div className="flex rounded-md border border-ink-700 p-0.5">
+            {(['page', 'all'] as const).map((scope) => (
+              <button
+                key={scope}
+                type="button"
+                onClick={() => props.onExportScope(scope)}
+                className={`rounded px-2 py-0.5 text-[10px] transition ${
+                  props.exportScope === scope
+                    ? 'bg-accent-500/20 text-accent-300'
+                    : 'text-ink-400 hover:text-ink-100'
+                }`}
+              >
+                {scope === 'page' ? 'This page' : 'All pages'}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={props.onExport}
+            disabled={props.busy}
+            className="ml-auto flex items-center gap-1 rounded-md bg-accent-500 px-3 py-1.5 text-[11px] font-semibold text-on-accent transition hover:bg-accent-400 disabled:opacity-40"
+          >
+            <Download size={12} /> Export
+          </button>
+        </div>
+        {props.exportStatus && (
+          <p className="mt-1.5 text-[9px] leading-snug text-ink-600">
+            {props.exportStatus.existing} of {props.exportStatus.total} target file(s) already exist in{' '}
+            <span className="font-mono">{props.exportStatus.dir}</span>
+          </p>
+        )}
+      </section>
+    </aside>
+  )
+}

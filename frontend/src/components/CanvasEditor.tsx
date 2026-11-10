@@ -57,7 +57,7 @@ export function CanvasEditor({ page, onChange }: Props) {
   const { angle, crop } = page.transform
   const frame = useMemo(() => rotatedSize(angle, page.width, page.height), [angle, page.width, page.height])
   const hiRes = view.scale * page.width > 1500
-  const src = api.previewUrl(page.id, hiRes ? 'hi' : 'mid')
+  const src = api.previewUrl(page.id, hiRes ? 'hi' : 'mid', page.sourceVersion)
 
   useEffect(() => {
     let alive = true

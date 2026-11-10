@@ -713,3 +713,16 @@ def test_upload_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workspac
         "/api/upload/images", params={"folder": "../../etc"}
     )
     assert bad.status_code == 409
+
+
+def test_image_versions_track_file_content(workspace: Path) -> None:
+    first = selection.list_images(workspace, "final/compressed", True)
+    versions = {image["name"]: image["version"] for image in first["images"]}
+    assert all(versions.values())
+
+    # The thumbnail URL carries this version, so recompressing a page must change it.
+    make_image(workspace / "final" / "compressed" / "01.jpg", color=(10, 20, 30))
+    second = selection.list_images(workspace, "final/compressed", True)
+    updated = {image["name"]: image["version"] for image in second["images"]}
+    assert updated["01.jpg"] != versions["01.jpg"]
+    assert updated["02.jpg"] == versions["02.jpg"]

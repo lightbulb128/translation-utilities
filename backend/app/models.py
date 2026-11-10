@@ -33,6 +33,9 @@ class PageInfo(BaseModel):
     dpi: Optional[float] = None
     mode: str = "L"
     transform: PageTransform
+    # Source file stamp. Image URLs must carry it: page ids restart per workspace,
+    # so a URL without it is served from the browser cache for a year.
+    sourceVersion: str = ""
 
 
 class Settings(BaseModel):
@@ -343,6 +346,173 @@ class EmbedServiceStatus(BaseModel):
     message: str = ""
 
 
+# ----------------------------------------------------------------- embed v3
+
+
+class Embed3SelectionOp(BaseModel):
+    """One additive or subtractive selection step in source-pixel coordinates."""
+
+    kind: Literal["bubble", "rect"] = "bubble"
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
+    w: int = Field(default=1, ge=1)
+    h: int = Field(default=1, ge=1)
+    tolerance: int = Field(default=32, ge=0, le=255)
+    grow: int = Field(default=0, ge=0, le=32)
+    subtract: bool = False
+
+
+class Embed3Border(BaseModel):
+    # Fixed document pixels, so a ring keeps its weight when the font size changes.
+    color: str = "#ffffff"
+    width: float = Field(default=0.0, ge=0.0, le=500.0)
+
+
+class Embed3FillOp(BaseModel):
+    """A fill recorded with the exact selection it painted, so replay is stable."""
+
+    id: str
+    color: str = "sample"
+    selection: list[Embed3SelectionOp] = Field(default_factory=list)
+
+
+class Embed3TextLayer(BaseModel):
+    id: str
+    name: str = ""
+    visible: bool = True
+    opacity: float = Field(default=1.0, ge=0.0, le=1.0)
+    # Top-centre anchor. Imported text places this on the annotation box's top centre.
+    anchorX: float
+    y: float
+    # Offset of the anchor inside the rendered bitmap (set by the renderer).
+    anchorOffsetX: Optional[float] = None
+    anchorOffsetY: Optional[float] = None
+    text: str = ""
+    fontId: str = ""
+    fontSize: float = Field(default=48.0, gt=0)
+    color: str = "#000000"
+    vertical: bool = True
+    rotation: float = 0.0
+    features: list[str] = Field(default_factory=list)
+    lineHeight: float = Field(default=1.05, gt=0)
+    letterSpacing: float = 0.0
+    borders: list[Embed3Border] = Field(default_factory=list)
+    bubbleId: Optional[str] = None
+    renderedKey: str = ""
+    # Measured size of the last rasterised block.
+    w: int = Field(default=1, ge=0)
+    h: int = Field(default=1, ge=0)
+    # Derived: the persisted parameters no longer match the cached bitmap.
+    needRender: bool = False
+
+
+class Embed3PageDoc(BaseModel):
+    version: Literal[3] = 3
+    pageId: str
+    sourceFile: str
+    sourceVersion: str = ""
+    # Opacity of the single raster edit layer when composited over the scan.
+    rasterOpacity: float = Field(default=1.0, ge=0.0, le=1.0)
+    selection: list[Embed3SelectionOp] = Field(default_factory=list)
+    fills: list[Embed3FillOp] = Field(default_factory=list)
+    texts: list[Embed3TextLayer] = Field(default_factory=list)
+
+
+class Embed3SelectionRequest(BaseModel):
+    selection: list[Embed3SelectionOp] = Field(default_factory=list)
+
+
+class Embed3SelectionPreview(BaseModel):
+    url: str
+    hash: str
+    coverage: float
+    pixels: int
+    width: int
+    height: int
+
+
+class Embed3FillRequest(BaseModel):
+    color: str = "sample"
+    selection: Optional[list[Embed3SelectionOp]] = None
+
+
+class Embed3ImportRequest(BaseModel):
+    fontId: str = Field(min_length=1)
+    fontSize: float = Field(default=48.0, gt=0)
+    color: str = "#000000"
+    vertical: bool = True
+    rotation: float = 0.0
+    features: list[str] = Field(default_factory=list)
+    lineHeight: float = Field(default=1.05, gt=0)
+    letterSpacing: float = 0.0
+    borders: list[Embed3Border] = Field(default_factory=list)
+    overwrite: bool = False
+
+
+class Embed3Font(BaseModel):
+    id: str
+    name: str
+    family: str = ""
+    subfamily: str = ""
+    postscript: str = ""
+    features: list[str] = Field(default_factory=list)
+    outlines: str = "ttf"
+    sizeMb: float = 0.0
+
+
+class Embed3Fonts(BaseModel):
+    fonts: list[Embed3Font] = Field(default_factory=list)
+
+
+class Embed3PageInfo(BaseModel):
+    id: str
+    name: str
+    width: int
+    height: int
+    dpi: Optional[float] = None
+    mode: str = "L"
+    sourceVersion: str
+    hasDocument: bool = False
+    fillCount: int = 0
+    textCount: int = 0
+    renderedCount: int = 0
+    translatedCount: int = 0
+    hasExport: bool = False
+    staleSource: bool = False
+
+
+class Embed3WorkspaceInfo(BaseModel):
+    root: str
+    inputDir: str
+    outputDir: str
+    pages: list[Embed3PageInfo]
+
+
+class Embed3ServiceStatus(BaseModel):
+    fontCount: int = 0
+    fontReady: bool = False
+    outputDir: str = ""
+    message: str = ""
+
+
+class Embed3ImportResult(BaseModel):
+    created: list[str] = Field(default_factory=list)
+    updated: list[str] = Field(default_factory=list)
+    document: Embed3PageDoc
+
+
+class Embed3ExportRequest(BaseModel):
+    pageIds: list[str] = Field(default_factory=list)
+    overwrite: bool = False
+
+
+class Embed3ExportStatus(BaseModel):
+    dir: str
+    total: int
+    existing: int
+    samples: list[str] = Field(default_factory=list)
+
+
 # ------------------------------------------------------------------ organize
 
 
@@ -557,6 +727,8 @@ class UploadImage(BaseModel):
     height: Optional[int] = None
     excluded: bool = False
     reason: Optional[str] = None
+    # Thumbnail URL version: file paths repeat across workspaces.
+    version: str = "0"
 
 
 class UploadImageList(BaseModel):

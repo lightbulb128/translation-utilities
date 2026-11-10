@@ -145,7 +145,7 @@ export function EmbedCanvas(props: Props) {
     .filter((layer): layer is EmbedRasterLayer => layer.kind === 'raster')
     .map((layer) => `${layer.id}:${layer.mask ?? '-'}`)
     .join('|')
-  const baseUrl = api.embedImageUrl(page.id, 'hi')
+  const baseUrl = api.embedImageUrl(page.id, 'hi', page.sourceVersion)
   const baseImage = base.url === baseUrl ? base.image : null
   const pixelated = !!baseImage && (page.width * view.scale) / baseImage.naturalWidth > 1
   const editable = tool === 'select' && !panning && !spaceDown
@@ -239,7 +239,9 @@ export function EmbedCanvas(props: Props) {
       for (const layer of layers) {
         if (layer.kind !== 'raster') continue
         try {
-          const image = await loadImage(api.embedLayerImageUrl(page.id, layer.id, 0))
+          const image = await loadImage(
+            api.embedLayerImageUrl(page.id, layer.id, `${page.sourceVersion}:${layer.image}`),
+          )
           if (!alive) return
           const width = image.naturalWidth
           const height = image.naturalHeight
@@ -248,7 +250,9 @@ export function EmbedCanvas(props: Props) {
           context(gray).fillRect(0, 0, width, height)
           if (layer.mask) {
             try {
-              const maskImage = await loadImage(api.embedLayerMaskUrl(page.id, layer.id, 0))
+              const maskImage = await loadImage(
+                api.embedLayerMaskUrl(page.id, layer.id, `${page.sourceVersion}:${layer.mask}`),
+              )
               if (!alive) return
               context(gray).drawImage(maskImage, 0, 0, width, height)
             } catch {

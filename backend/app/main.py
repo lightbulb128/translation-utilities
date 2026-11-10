@@ -56,6 +56,7 @@ from .models import (
 from . import labelplus
 from . import translate as translate_ops
 from . import upload_api
+from .embed3_api import create_router as create_embed3_router
 from .patch_api import router as patch_router
 from .translate_store import EmptyRawDirectoryError, TranslateStore
 from .workspace import Workspace
@@ -87,7 +88,7 @@ def _remember_workspace(root: Path | None) -> None:
 def _restore_workspace() -> None:
     """Reopen the remembered workspace, staying closed when it no longer exists."""
     try:
-        raw = json.loads(LAST_WORKSPACE.read_text(encoding="utf-8"))
+        raw = json.loads(LAST_WORKSPACE.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
         return
     root = raw.get("root") if isinstance(raw, dict) else None
@@ -138,6 +139,7 @@ def workspace() -> Workspace:
 
 
 app.include_router(upload_api.create_router(workspace, _jobs))
+app.include_router(create_embed3_router(workspace, _jobs))
 
 
 @app.get("/api/health")

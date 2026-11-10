@@ -17,6 +17,7 @@ artifact:
 | 3 | Clean (`/clean`) | `cut/` | `clean/` | out of scope — use a Photoshop batch |
 | 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | manual annotation and Responses API assistance |
 | 5 | Embed (`/embed`) | `raw/` + `translate/` | `embed/` (PSD/PNG) | layered editor, ComfyUI patches |
+| 5b | **Embed v3** (`/embed3`) | `raw/` + `translate/` | `embed-v3/<page>.png` | selection cleanup, cached multi-font text, PNG only |
 | 6 | Organize (`/organize`) | `final/original/` | `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
 | 7 | Upload (`/upload`) | any folder under `final/` | platform image URLs / draft, or a browser handoff | Bilibili (API), Xiaohongshu and E-Hentai (browser) |
 
@@ -105,6 +106,8 @@ Full-resolution scans are never uploaded — detection reads the bounded proxy f
   embed/<page>.json     step 5 layer stack (bottom -> top)
   embed/layers/<page>/  patch pixels and erase masks (PNG)
   embed/export/         exported .psd / .png files
+  embed-v3/<page>.json  step 5b fills, current selection and text layers
+  embed-v3/<page>.png   step 5b flattened PNG export
   final/original/       step 6 finished translated pages (source)
   final/compressed/     step 6 JPEG outputs
   final/censored/       step 6 x/xc resolved copies
@@ -113,6 +116,7 @@ Full-resolution scans are never uploaded — detection reads the bounded proxy f
   .cache/preview/       downscaled JPEG proxies (regenerated as needed)
   .cache/translate/     step 4 image proxies
   .cache/embed/         step 5 proxies and rendered text
+  .cache/embed-v3/      step 5b previews, selection overlays, text and font caches
   .cache/llm/           raw Responses API results for inspection
   .cache/upload/        step 7 thumbnails for the selection grid
 ```
@@ -205,7 +209,7 @@ including ones whose translation is still empty, and the result is written as
 UTF-8 with BOM and CRLF like the reference project file. An existing file is only
 replaced after confirmation.
 
-Annotations remain editable JSON sidecars; Step 5 typesets them.
+Annotations remain editable JSON sidecars; Steps 5 and 5b typeset them.
 
 ## Step 5: Embed (layers, patches and PSD export)
 
@@ -296,6 +300,61 @@ in a dialog, and the patch arrives as a new pixel layer over the selection. It
 asks the local sidecar for both the crop plan and the removal
 (`.\ps-plugin\start-server.ps1`, `127.0.0.1:8010`), so nothing about ComfyUI is
 duplicated. Setup and limits: [ps-plugin/README.md](ps-plugin/README.md).
+
+## Step 5b: Embed v3 (selection cleanup and cached text)
+
+`/embed3` is the manual alternative to Step 5 and lives next to it. It also reads
+`<workspace>/raw/` only, keeps the source scan untouched, and writes flattened
+PNG pages to `embed-v3/`. There is no ComfyUI step and no PSD export in this tool.
+
+The layout is three columns: **layers on the left** (New text, Import, the layer
+list and PNG export), the page canvas in the middle, and **tools on the right**
+(selection controls plus the text settings). The text settings stay visible even
+when no text layer is selected, and in that state they edit the default style that
+`New text` and `Import` use; selecting a text layer edits that layer instead.
+
+- **Raster edits are selections.** The page has a background (the source scan) and
+  one raster layer. Two selection tools build a selection on the full-resolution
+  page: *Bubble* flood-fills the connected paper region around a click (with a
+  tolerance and grow setting, `10` and `2 px` by default) and adds enclosed holes, so
+  old lettering inside the region is covered; *Rectangle* adds a dragged box.
+  Repeated selections union;
+  hold Alt to subtract. **Fill** paints the current selection on the raster layer
+  with either the sampled paper colour (default) or a chosen colour. The selection
+  stays active after a fill until **Deselect**, exactly like a paint program.
+  All fills are stored as a replayable op log in `embed-v3/<page>.json`, and the
+  raster layer has its own opacity (select *Raster edits*, or click the percentage
+  button on its row to cycle 100 % → 70 % → 0 %) that fades every fill back toward
+  the untouched scan.
+- **Text layers are separate from pixels.** Every text layer has a font from the
+  repository's `.fonts/` folder, size, colour, vertical/horizontal orientation,
+  rotation, OpenType ligature switch, opacity and any number of border rings (fixed
+  document pixels, outermost ring first). The font picker always shows the same
+  horizontal `样例文字` sample so faces are easy to compare. Vertical text uses
+  HarfBuzz vertical forms and FreeType rasterisation, so `、。「」` keep their
+  vertical shapes. Rotation turns the block around its top-centre anchor, so the
+  text does not drift.
+- **Text renders automatically.** Any content or style change marks the layer
+  *needs render* and it is rasterised on the server ~0.3 s later, caching the PNG
+  under `.cache/embed-v3/text/`. The badge shows *needs render*, *rendering…* or the
+  bitmap size. The cached bitmap is what the canvas draws, so dragging a block never
+  re-renders it; while dragging the block is drawn at reduced opacity so the
+  original lettering shows through. Export renders any remaining dirty layer first.
+  If a render fails the layer stays *needs render*; the top bar's **Render pending**
+  button retries every stale layer.
+- **Import translations** creates one text layer per translated bubble on the
+  current page. It uses the last text style you edited, keeps the translation's
+  typed line breaks exactly (one newline = one column/line), and places the
+  rendered block's top-centre on the annotation box's top-centre. Existing imports
+  are skipped unless *update* is checked; updating keeps the existing position.
+- **Export** writes `embed-v3/<page>.png` at full resolution, as grayscale when the
+  scan has no colour (text and rings are desaturated to match). Existing files are
+  replaced only after confirmation. There is deliberately no PSD output here.
+
+Fonts are read recursively from the repo-root `.fonts/` directory. This needs
+`uharfbuzz` and `freetype-py` (both in `backend/requirements.txt`); `freetype-py`
+cannot open the Chinese font filenames on Windows, so faces are copied to an ASCII
+name under `.cache/embed-v3/fonts/` before loading.
 
 ## Step 6: Organize (final output packaging)
 
@@ -497,6 +556,20 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/translate/detect` | queue vision detection and page summaries |
 | POST | `/api/translate/run` | queue text-only translation with previous-page context |
 | POST | `/api/translate/pages/{id}/ocr` | re-read one text region |
+| GET | `/api/embed3/pages` | Step 5b page list and counts |
+| GET / PUT | `/api/embed3/pages/{id}` | load or save fills, selection and text layers |
+| GET | `/api/embed3/pages/{id}/source?size=` | cached source preview |
+| GET | `/api/embed3/pages/{id}/preview?size=` | flattened raster preview with fills |
+| POST | `/api/embed3/pages/{id}/selection` | `{selection}` → tinted overlay URL and coverage |
+| GET | `/api/embed3/pages/{id}/selection/{hash}.png` | cached selection overlay |
+| POST | `/api/embed3/pages/{id}/fill` | `{color, selection?}` → append a raster fill |
+| GET | `/api/embed3/fonts` | fonts found under `.fonts/` and their features |
+| GET | `/api/embed3/fonts/{id}/sample` | cached font sample PNG |
+| POST | `/api/embed3/pages/{id}/texts/{layer}/render` | rasterise and cache one text layer |
+| GET | `/api/embed3/pages/{id}/texts/{layer}.png` | cached text bitmap |
+| POST | `/api/embed3/pages/{id}/import-texts` | create/update layers from translated bubbles |
+| GET | `/api/embed3/export/status` | which `embed-v3/` PNGs already exist |
+| POST | `/api/embed3/export` | `{pageIds, overwrite}` → queue PNG export |
 | GET | `/api/organize/info` | `final/` folder counts |
 | GET | `/api/organize/grayscale` | scan `final/original/` for effective grayscale |
 | POST | `/api/organize/grayscale/apply` | `{names}` → overwrite as grayscale |
@@ -531,7 +604,10 @@ cancellation, token accounting and secret redaction. Step 5 adds layer sidecar
 and mask round-trips, text seeding and right-edge anchoring, Kontext crop
 planning, UI-graph workflow conversion, and a PSD round-trip parsed back with
 `psd-tools` (a dev dependency) to prove the type layers and masks are readable.
-Step 6 covers grayscale detection/conversion, JPEG compression and size caps,
+Step 5b covers bubble flood fill with hole filling, selection union/subtraction,
+replayable fills, top-centre import anchors with exact line breaks, render-cache
+invalidation, rotation around the top-centre anchor, border rings and flattened
+PNG export. Step 6 covers grayscale detection/conversion, JPEG compression and size caps,
 `x`/`xc` pairing across extensions, split input priority, merge keep/run rules
 (including `18-18` spreads), merge feasibility refusals, merge input priority, and
 the full Run-all pipeline. Step 7 adds folder discovery, censored exclusion,
@@ -559,6 +635,9 @@ and title/category plumbing through the browser job.
 - Step 5 requires a running ComfyUI instance for text removal (no fallback
   inpainter); type layers rely on the configured font being installed so
   Photoshop can re-render them.
+- Step 5b exports flattened PNG only: the text is rasterised and cannot be edited
+  as type in Photoshop afterwards. Its cached previews/renders accumulate under
+  `.cache/embed-v3/`; deleting that folder is always safe.
 - Step 7's Bilibili adapter uses direct cookie requests. Bilibili risk control can
   reject them (`-352` / HTTP 412); refresh the cookie and retry, or use
   `python -m app.upload.probe` to isolate the failing call. Xiaohongshu runs through

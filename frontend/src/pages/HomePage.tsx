@@ -1,4 +1,4 @@
-import { ArrowRight, Crop, Languages, Layers, PackageOpen, UploadCloud } from 'lucide-react'
+import { ArrowRight, Crop, Languages, Layers, PackageOpen, Sparkles, UploadCloud } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { Link } from '../components/Link'
 import { ThemeToggle } from '../components/ThemeToggle'
@@ -28,6 +28,13 @@ const ENTRIES: Entry[] = [
     title: 'Embed',
     description: 'Wipe background text with patches, typeset the translation, export layered PSDs.',
     icon: Layers,
+  },
+  {
+    path: '/embed3',
+    title: 'Embed v3',
+    description:
+      'Selection-based cleanup and cached multi-font text layers, exported as flattened PNG pages.',
+    icon: Sparkles,
   },
   {
     path: '/organize',

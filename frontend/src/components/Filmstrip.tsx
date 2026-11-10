@@ -37,7 +37,7 @@ export function Filmstrip({ pages, currentId, onSelect }: Props) {
           >
             <div className="h-[72px] w-full overflow-hidden rounded bg-ink-850">
               <img
-                src={api.previewUrl(page.id, 'thumb')}
+                src={api.previewUrl(page.id, 'thumb', page.sourceVersion)}
                 alt={page.name}
                 loading="lazy"
                 draggable={false}

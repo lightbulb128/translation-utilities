@@ -130,3 +130,25 @@ def test_export_writes_png_with_dpi_and_refuses_overwrite(workspace: Workspace) 
 
     align.export(workspace, ExportRequest(pageIds=["02"], overwrite=True), job)
     assert out.is_file()
+
+
+def test_page_source_version_versions_preview_urls(tmp_path: Path) -> None:
+    """Page ids restart per workspace, so preview URLs need the file stamp."""
+    scan = tmp_path / "scan"
+    scan.mkdir()
+    write_page(scan / "01.png", (300, 400), (0, 0), 0.0)
+    first = Workspace(tmp_path).info().pages[0]
+    assert first.sourceVersion
+
+    # A different scan under the same page id must get a different stamp.
+    other = tmp_path / "other"
+    (other / "scan").mkdir(parents=True)
+    write_page(other / "scan" / "01.png", (900, 1200), (0, 0), 0.2)
+    second = Workspace(other).info().pages[0]
+    assert second.id == first.id
+    assert second.sourceVersion != first.sourceVersion
+
+    # Rewriting the same path also changes it, so a replaced scan is re-fetched.
+    write_page(scan / "01.png", (300, 400), (2, 2), 0.3)
+    again = Workspace(tmp_path).info().pages[0]
+    assert again.sourceVersion != first.sourceVersion

@@ -9,3 +9,5 @@ opencv-python-headless>=4.9
 pillow>=10.3
 fonttools>=4.40
 playwright>=1.48
+uharfbuzz>=0.40
+freetype-py>=2.4

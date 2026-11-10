@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-07
+Last updated: 2026-11-09
 
 ## What this is
 
@@ -29,10 +29,11 @@ workflow is split into independent pages, one per pipeline step:
 | 3 Clean | `/clean` | `cut/` ↁE`clean/` | out of scope |
 | 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | manual annotation + Responses API assistance |
 | 5 Embed | `/embed` | `raw/` + `translate/` ↁE`embed/` | implemented (ComfyUI patches, PSD export) |
+| 5b Embed v3 | `/embed3` | `raw/` + `translate/` ↁE`embed-v3/*.png` | selection cleanup, cached text, PNG only |
 | 6 Organize | `/organize` | `final/original/` ↁE`final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
 | 7 Upload | `/upload` | any `final/*/` folder ↁEplatform URLs + optional draft | Bilibili API + Xiaohongshu/E-Hentai browser handoffs |
 
-`/` is an index page listing the five implemented tools in pipeline order. UI
+`/` is an index page listing the six implemented tools in pipeline order. UI
 chrome carries no step numbers (the numbering above is documentation only).
 
 ## Commands
@@ -41,7 +42,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
 .\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (150 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (171 today)
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
 cd backend;  ..\.venv\Scripts\python.exe -m app.upload.probe --folder final/compressed --limit 1
 ..\.venv\Scripts\python.exe -m playwright install chromium  # only if Chrome/Edge is absent
@@ -76,6 +77,10 @@ backend/app/
   embed_render.py step 5 compositing, text rendering, PSD/PNG export
   embed_text.py   vertical CJK layout + rasterisation (editor and PSD agree)
   embed_config.py embed.json (ComfyUI url/workflow, font, text size) defaults
+  embed3/       step 5b: fonts.py (inventory/faces), text.py (HarfBuzz layout),
+               raster.py (selections/fills), store.py (documents/caches),
+               render.py (flatten + PNG export)
+  embed3_api.py   step 5b /api/embed3 routes (router mounted by main.py)
   font_info.py    CLI: resolved PostScript name + font type/script for a font
   comfy.py     ComfyUI adapter: UI->API workflow conversion, queue, poll, crop plan
   patch_api.py Photoshop-plugin sidecar: /api/patch plan + remove on raw pixels
@@ -85,8 +90,9 @@ backend/app/
   jobs.py      in-process ThreadPoolExecutor job runner (polled by the UI)
 frontend/src/
   App.tsx      route switch (/ and tool pages), sets document.title
-  pages/       HomePage (index), AlignPage, TranslatePage, EmbedPage, OrganizePage and UploadPage
+  pages/       HomePage (index), AlignPage, TranslatePage, EmbedPage, Embed3Page, OrganizePage and UploadPage
   components/  CanvasEditor (Konva), Inspector (right panel), TopBar, Filmstrip…
+               Embed3Canvas/Embed3Sidebar/Embed3TextInspector/Embed3FontPicker…
                JobBar (shared job strip under the top bar), ConfirmAction
                TranslateLeftPanel (Step 4 page info, AI actions, work/page
                context), TranslateControls (Step 4 AI actions), TranslateInspector
@@ -113,11 +119,13 @@ Workspace on disk: `scan/` (never modified), `cut/` (step 2 output +
 `_align.json`), `raw/` (read-only Step 4/5 source), `translate/*.json` (manual
 annotation sidecars), `translate/_work-context.json` (work-wide summary),
 `embed/<page>.json` + `embed/layers/<page>/` (step 5 layers, patches, masks),
-`embed/export/` (PSD/PNG), `final/original/` (step 6 finished pages),
+`embed/export/` (PSD/PNG), `embed-v3/<page>.json` (step 5b fills, selection, text)
++ `embed-v3/<page>.png` (step 5b export), `final/original/` (step 6 finished pages),
 `final/compressed|censored|merged/` (step 6 generated output; also step 7 input),
 `project.json` (Step 2 transforms), `.cache/` (JPEG proxies, rendered text and
-step 7 thumbnails). Platform credentials live in the repo's `.state/upload/`,
-never inside the workspace.
+step 7 thumbnails). Step 5b fonts come from the repo-root `.fonts/` tree and its
+caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
+`.state/upload/`, never inside the workspace.
 
 ## Conventions that are easy to get wrong
 
@@ -163,6 +171,56 @@ never inside the workspace.
   Text removal is *manual*: the user boxes regions; nothing is derived from the
   translate boxes. `Sync text` only adds missing text layers and never moves or
   rewrites existing ones.
+- **Step 5b is selection-first, not tool-first.** `/embed3` keeps a background
+  (source), one raster edit layer, and separate text layers. The layer list lives
+  in the left panel; the right panel holds the selection tools and the text
+  settings. The text settings never disappear: with no text layer selected they
+  edit the default style used by `New text` and translation import. Bubble and
+  rectangle
+  selections union (Alt subtracts) and `Fill` paints the *current* selection; the
+  selection survives a fill until `Deselect`. Fills are stored as a replayable op
+  log (`embed-v3/<page>.json`), so undo/redo and a reloaded page rebuild the same
+  pixels without storing a full-page layer. Never write a selection directly into
+  the source scan. The raster layer carries `rasterOpacity` (default 1), which
+  blends the finished fill layer over the source when previewing and exporting.
+- **Step 5b selection latency depends on three caches.** A click re-sends the whole
+  accumulated selection, so without help every click re-flood-filled every bubble.
+  `Embed3Store.composite_array` memoises the decoded page with its fills replayed
+  (keyed by source stamp + fills signature, last 2 pages, ~77 MB each) and
+  `Embed3Store.selection_mask` reuses the previous accumulated mask when the new
+  operation list is that list plus one op (undo/another page/changed raster falls
+  back to a full rebuild, last 2 pages, ~25 MB each). `raster.bubble_mask` also
+  fills holes and grows only inside the selection's bounding box,
+  `raster.fill_array` blends the layer opacity with `cv2.addWeighted`, and
+  `raster.overlay_from_mask` writes the tint per plane instead of fancy-indexing
+  (90 ms → 12 ms on a full page). Selection overlay PNGs are written next to a
+  `.json` stats sidecar so a repeated request
+  (page reload, undo) returns coverage without rasterising anything. Do not go back
+  to replaying every fill or re-rasterising every bubble operation on each click.
+- **Step 5b text is rasterised and cached.** Fonts are read recursively from the
+  repo-root `.fonts/` tree; the picker previews them with a fixed horizontal
+  `样例文字` sample. HarfBuzz shapes (vertical `vert`/`vrt2`, optional
+  `liga`/`dlig`) and FreeType rasterises; `embed3/text.py` is the single layout
+  source for the editor and the PNG export. A layer's cached bitmap key covers
+  text, font file stamp, size, colour, orientation, rotation, features, spacing and
+  border rings; any change marks it `needRender` and the editor re-renders it after
+  a ~300 ms debounce (there is no manual Render button; *Render pending* in the top
+  bar retries layers whose render failed). Dragging draws the cached bitmap
+  at ~45 % opacity and never re-renders. Imported translations keep their typed
+  line breaks and anchor the rendered block's **top-centre** on the annotation
+  box's top-centre, using the last text style edited.
+- **Step 5b rotation is around the top-centre.** `_rotate_about_top_centre` returns
+  the anchor offset inside the rotated bitmap; both the editor and the exporter
+  place the bitmap with `anchorX - anchorOffsetX`, `y - anchorOffsetY`. Do not use
+  Pillow's plain `rotate(expand=True)` for text: it pivots around the centre and
+  makes rotated blocks drift away from their anchor.
+- **Step 5b border rings are fixed document pixels**, outermost first. They are
+  drawn with a distance transform so multiple rings stay crisp; they are not
+  em-relative.
+- **Step 5b exports flattened PNG only**, to `embed-v3/<page>.png`; there is no
+  PSD path in this tool. Grayscale scans stay `L` and text/ring colours are
+  desaturated. `.cache/embed-v3/` is disposable (previews, selection overlays,
+  text renders, font copies).
 - **Step 6 starts from `final/original/`.** Its generated folders are
   `final/compressed/`, `final/censored/` and `final/merged/`; every generated
   folder is replaced only after UI confirmation. Grayscale scanning samples pixels
@@ -270,6 +328,16 @@ never inside the workspace.
   without `image2` is a passthrough. Flux Kontext snaps inputs to ~1 MP
   buckets, so crops are padded to the nearest bucket aspect before queuing and
   cropped back afterwards; never resize the model output straight onto the box.
+- **Image URLs must be content-addressed.** Page ids and file paths restart in every
+  workspace, and the image routes send `Cache-Control: public, max-age=31536000`, so
+  a URL without a content stamp shows the previous workspace's pixels for a year —
+  even after a reload (`/api/pages/01/preview` was exactly that bug). Every page
+  carries `sourceVersion` (`mtime_ns-size`) and every builder in `api.ts` takes it:
+  align previews, embed page/layer images, embed3 source/preview (plus its counter),
+  translate images and upload thumbnails (`UploadImage.version`). Use the stamp, not
+  a counter, and add it to any new image route; only truly global assets (font
+  samples) and content-keyed URLs (embed3 text `renderedKey`, selection digests) are
+  exempt.
 - **Loopback only.** The backend holds filesystem access; keep it bound to
   127.0.0.1 and treat the opened workspace root as the security boundary.
 - **One shared type surface.** Changing a request/response means editing both
@@ -310,6 +378,15 @@ never inside the workspace.
 - **UI laws learned the hard way.** Konva transformer chrome is drawn in screen
   pixels  Epass plain `1` for `borderStrokeWidth`; our own shapes use
   `{ strokeWidth: 1, strokeScaleEnabled: false }` so they stay 1 px at any zoom.
+- **Never clamp a numeric field on every keystroke.** A controlled input whose
+  value is clamped while typing rewrites the text the operator is still entering
+  (typing `12` into a min-4 size becomes `4` then `42`). Step 5b uses
+  `Embed3NumberInput`: keep a local draft with **no** live apply and commit once on
+  Enter or blur (Escape reverts), reading the raw DOM value so a missing change
+  event cannot swallow the commit; clamp only at commit. The older tools still have
+  this pattern (`OrganizePage`'s clamped `NumberField`, `TranslateControls`' context
+  pages). Never disable those inputs on background work either — a re-render mid
+  entry steals focus (step 5b passes `textBusy`, not `busy`, to text style fields).
 - `workspace_example/` is gitignored (copyrighted scans). Its `cut/` folder is
   **generated output**, not ground truth  Eit was overwritten during development.
   Do not treat it as a reference fixture.
@@ -324,7 +401,8 @@ never inside the workspace.
   (gitignored, atomic replace) and dropped when the workspace is closed; the app
   lifespan reopens it at startup, so a page reload or a server restart lands in the
   same workspace. A missing, unreadable or vanished path just starts with nothing
-  open instead of failing startup.
+  open instead of failing startup, and the file is read as `utf-8-sig` so a
+  hand-edited file with a BOM still restores.
 - Step 2 page: Konva viewer (wheel zoom, Space or middle-drag pan, 1 px strokes),
   crop box with resize handles (moved by arrow keys or X/Y fields), independent
   X/Y stretch, ±15° slider.
@@ -410,6 +488,44 @@ never inside the workspace.
 - Step 5 text seeding can use one uniform font size (`text.defaultFontSize`)
   instead of fitting each bubble, and `python -m app.font_info` explains the
   `text` block for any font file.
+- Step 5b `/embed3`: keep the source scan as the background, build a union/subtract
+  selection with a tolerance/grow bubble flood fill (enclosed holes included) and
+  rectangle drags, then fill it with a sampled or chosen colour on one raster layer.
+  Selection defaults are tolerance `10` and grow `2 px`, both adjustable in the
+  right panel. Layers live in a left panel, tool and text settings in the right
+  panel, and the default text style stays editable with nothing selected. The
+  raster row carries a percentage button that cycles its opacity 100 % → 70 % → 0 %
+  (the right panel keeps a continuous slider).
+  Fills are a replayable op log; undo/redo covers fills, selection changes and text
+  edits; autosave, page switching and unload flush dirty pages.
+- Step 5b text: 27 fonts from `.fonts/` with cached samples, per-layer size/colour,
+  vertical/horizontal shaping, top-centre-anchored rotation, `liga`/`dlig` toggle,
+  multiple pixel-width border rings, layer ordering/visibility/opacity, automatic
+  render on every change (with a retry action for stale layers), and translation
+  import that keeps typed line breaks and the last-used style. Raster and text
+  layers both have their own
+  opacity. Export flattens to `embed-v3/<page>.png` as grayscale or RGB and
+  auto-renders dirty layers first.
+- Step 5b performance: on a real 4262×6052 page a bubble click answers in ~0.1–0.15 s
+  (a click that grabs the whole paper background selects ~21 M pixels and takes
+  ~0.3–0.5 s), a rectangle click in ~0.07 s, and a repeated selection (page reload,
+  undo) in ~0.02 s; the first click after opening a page takes 0.6–1.2 s while the
+  scan is decoded and its fills replayed. A 25-glyph block renders in ~4–52 ms at
+  24–96 px. Getting there needed the caches described under *Conventions*: the
+  composited page, the accumulated selection mask, bounding-box mask work, per-plane
+  overlay pixels and a stats sidecar next to each overlay PNG.
+- Step 5b numeric fields (`Embed3NumberInput`, used by size, line height, spacing,
+  rotation, border widths and text position) keep the typed text, apply nothing
+  while typing, and commit once on Enter or blur — Escape reverts — so entering
+  `12` into a min-4 field no longer becomes `42`. Text style fields stay enabled
+  while autosave and auto-render run, so a background re-render cannot steal focus
+  mid-entry.
+- Workspace switching never shows the previous workspace's pixels: every page-scoped
+  image URL carries a content stamp (`sourceVersion`, `UploadImage.version`), the
+  embed layer images use their patch/mask file name, and JSON requests are sent with
+  `cache: 'no-store'`. Before the fix `/api/pages/01/preview` had no version at all,
+  so a new folder's page 01 was served from the browser cache for a year — verified
+  with two workspaces whose page `01` produced a 3 KB and a 900 KB preview.
 - Photoshop plugin (`ps-plugin/`, UXP panel, PS 25+): select a region, confirm
   padding / feather / prompt in a dialog, and the Flux Kontext patch lands on a new
   `Comfy patch N` pixel layer over the selection. It talks to
@@ -450,11 +566,16 @@ never inside the workspace.
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 151 backend tests (geometry, detection, generate/export, translation storage,
+- 171 backend tests (geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, step 5 storage/masks/text seeding,
   crop planning, workflow conversion, PSD round-trip through `psd-tools`, the
-  plugin sidecar's plan/remove/mark contract and prompt extraction, step 6
+  plugin sidecar's plan/remove/mark contract and prompt extraction, step 5b
+  bubble/hole selection, union/subtract, bounding-box mask parity with a
+  full-page computation, prefix-cached selection masks, replayable fills,
+  top-centre import,
+  render-cache invalidation, rotation anchoring, border rings and PNG export,
+  step 6
   grayscale/compression/split/merge/run-all, step 7 selection/censored exclusion,
   credential redaction, the Bilibili adapter contract, partial upload results, the
   Xiaohongshu browser registry/limit/handoff shape, and E-Hentai registry,
@@ -471,6 +592,11 @@ never inside the workspace.
 - **Step 5 follow-ups**: per-text-block font/size presets, a "hide text" toggle for
   comparing against the scan, undo/redo for layer and mask edits, and batch
   removal across pages.
+- **Step 5b follow-ups**: a per-fill history list (not only Ctrl+Z), cache
+  garbage-collection for superseded text/preview/selection files, a real-page pass
+  on colour covers and dense dialogue pages, and an optional "keep stale bitmap
+  visible" editing mode. The "complete rasters are flattened" limitation is
+  deliberate: exporting editable PSD text would be a new tool, not a tweak.
 - **Step 6 follow-ups**: per-platform presets (quality / max KB / target), output
   thumbnails for each generated folder, and a dry-run report that lists the merge
   batches before writing them.

@@ -94,15 +94,17 @@ def list_images(root: Path, relative: str, exclude_censored: bool = True) -> dic
         if is_excluded:
             excluded += 1
         width, height = _dimensions(path)
+        stat = path.stat()
         images.append(
             {
                 "name": path.name,
                 "path": path.relative_to(root_path).as_posix(),
-                "bytes": path.stat().st_size,
+                "bytes": stat.st_size,
                 "width": width,
                 "height": height,
                 "excluded": is_excluded,
                 "reason": "censored variant" if is_excluded else None,
+                "version": f"{stat.st_mtime_ns}-{stat.st_size}",
             }
         )
     return {

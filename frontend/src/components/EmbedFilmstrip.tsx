@@ -40,7 +40,7 @@ export function EmbedFilmstrip({ pages, currentId, onSelect }: Props) {
           >
             <div className="h-[68px] w-full overflow-hidden rounded bg-ink-850">
               <img
-                src={api.embedImageUrl(page.id, 'thumb')}
+                src={api.embedImageUrl(page.id, 'thumb', page.sourceVersion)}
                 alt={page.name}
                 loading="lazy"
                 draggable={false}

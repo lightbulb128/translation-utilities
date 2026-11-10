@@ -19,7 +19,7 @@ from .bilibili import BilibiliAdapter
 def _workspace_root() -> Path:
     state = Path(__file__).resolve().parents[3] / ".state" / "workspace.json"
     try:
-        raw = json.loads(state.read_text(encoding="utf-8"))
+        raw = json.loads(state.read_text(encoding="utf-8-sig"))
         root = Path(raw["root"])
     except (OSError, KeyError, TypeError, json.JSONDecodeError):
         raise SystemExit("no workspace is remembered; open one in the app first")

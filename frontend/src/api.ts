@@ -17,6 +17,8 @@ export type PageInfo = {
   dpi: number | null
   mode: string
   transform: PageTransform
+  /** Source file stamp; every image URL must carry it or the browser serves stale pixels. */
+  sourceVersion: string
 }
 
 export type Settings = {
@@ -225,6 +227,128 @@ export type EmbedExportStatus = {
   samples: string[]
 }
 
+export type Embed3SelectionOp = {
+  kind: 'bubble' | 'rect'
+  x: number
+  y: number
+  w: number
+  h: number
+  tolerance: number
+  grow: number
+  subtract: boolean
+}
+
+export type Embed3Border = { color: string; width: number }
+
+export type Embed3FillOp = {
+  id: string
+  color: string
+  selection: Embed3SelectionOp[]
+}
+
+export type Embed3TextLayer = {
+  id: string
+  name: string
+  visible: boolean
+  opacity: number
+  anchorX: number
+  y: number
+  anchorOffsetX?: number | null
+  anchorOffsetY?: number | null
+  text: string
+  fontId: string
+  fontSize: number
+  color: string
+  vertical: boolean
+  rotation: number
+  features: string[]
+  lineHeight: number
+  letterSpacing: number
+  borders: Embed3Border[]
+  bubbleId?: string | null
+  renderedKey: string
+  w: number
+  h: number
+  needRender: boolean
+}
+
+export type Embed3PageDoc = {
+  version: 3
+  pageId: string
+  sourceFile: string
+  sourceVersion: string
+  rasterOpacity: number
+  selection: Embed3SelectionOp[]
+  fills: Embed3FillOp[]
+  texts: Embed3TextLayer[]
+}
+
+export type Embed3PageInfo = {
+  id: string
+  name: string
+  width: number
+  height: number
+  dpi: number | null
+  mode: string
+  sourceVersion: string
+  hasDocument: boolean
+  fillCount: number
+  textCount: number
+  renderedCount: number
+  translatedCount: number
+  hasExport: boolean
+  staleSource: boolean
+}
+
+export type Embed3WorkspaceInfo = {
+  root: string
+  inputDir: string
+  outputDir: string
+  pages: Embed3PageInfo[]
+}
+
+export type Embed3ServiceStatus = {
+  fontCount: number
+  fontReady: boolean
+  outputDir: string
+  message: string
+}
+
+export type Embed3Font = {
+  id: string
+  name: string
+  family: string
+  subfamily: string
+  postscript: string
+  features: string[]
+  outlines: 'ttf' | 'cff'
+  sizeMb: number
+}
+
+export type Embed3Fonts = { fonts: Embed3Font[] }
+
+export type Embed3SelectionPreview = {
+  url: string
+  hash: string
+  coverage: number
+  pixels: number
+  width: number
+  height: number
+}
+
+export type Embed3ImportResult = {
+  created: string[]
+  updated: string[]
+  document: Embed3PageDoc
+}
+
+export type Embed3ExportStatus = {
+  dir: string
+  total: number
+  existing: number
+  samples: string[]
+}
+
 export type OrganizeFolderInfo = {
   path: string
   exists: boolean
@@ -416,6 +540,8 @@ export type UploadImage = {
   height: number | null
   excluded: boolean
   reason: string | null
+  /** File stamp used to version the thumbnail URL. */
+  version: string
 }
 
 export type UploadImageList = {
@@ -472,7 +598,9 @@ function isJsonResponse(response: Response) {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { headers: JSON_HEADERS, ...init })
+  // JSON always describes the currently open workspace; never let the browser
+  // replay a cached body from a previous one.
+  const response = await fetch(path, { cache: 'no-store', headers: JSON_HEADERS, ...init })
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
     try {
@@ -548,8 +676,8 @@ export const api = {
 
   job: (id: string) => request<Job>(`/api/jobs/${id}`),
 
-  previewUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi') =>
-    `/api/pages/${encodeURIComponent(pageId)}/preview?size=${size}`,
+  previewUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version: string) =>
+    `/api/pages/${encodeURIComponent(pageId)}/preview?size=${size}&v=${encodeURIComponent(version)}`,
 
   translateWorkspace: () => request<TranslateWorkspaceInfo>('/api/translate/pages'),
 
@@ -667,20 +795,93 @@ export const api = {
       `/api/embed/export/status?format=${format}&pageIds=${encodeURIComponent(pageIds.join(','))}`,
     ),
 
-  embedImageUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi') =>
-    `/api/embed/pages/${encodeURIComponent(pageId)}/image?size=${size}`,
+  embedImageUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version: string) =>
+    `/api/embed/pages/${encodeURIComponent(pageId)}/image?size=${size}&v=${encodeURIComponent(version)}`,
 
-  embedLayerImageUrl: (pageId: string, layerId: string, version: number) =>
-    `/api/embed/pages/${encodeURIComponent(pageId)}/layers/${encodeURIComponent(layerId)}/image?v=${version}`,
+  embedLayerImageUrl: (pageId: string, layerId: string, version: string) =>
+    `/api/embed/pages/${encodeURIComponent(pageId)}/layers/${encodeURIComponent(layerId)}/image?v=${encodeURIComponent(version)}`,
 
-  embedLayerMaskUrl: (pageId: string, layerId: string, version: number) =>
-    `/api/embed/pages/${encodeURIComponent(pageId)}/layers/${encodeURIComponent(layerId)}/mask?v=${version}`,
+  embedLayerMaskUrl: (pageId: string, layerId: string, version: string) =>
+    `/api/embed/pages/${encodeURIComponent(pageId)}/layers/${encodeURIComponent(layerId)}/mask?v=${encodeURIComponent(version)}`,
 
   embedTextUrl: (pageId: string, layer: EmbedTextLayer, version: number) => {
     const key = [layer.text, layer.fontSize, layer.lineHeight, layer.columnGap, layer.color, version]
       .join('|')
     return `/api/embed/pages/${encodeURIComponent(pageId)}/layers/${encodeURIComponent(layer.id)}/text?v=${encodeURIComponent(key)}`
   },
+
+  embed3Status: () => request<Embed3ServiceStatus>('/api/embed3/status'),
+
+  embed3Fonts: () => request<Embed3Fonts>('/api/embed3/fonts'),
+
+  embed3FontSampleUrl: (fontId: string, text: string, size: number, vertical: boolean) =>
+    `/api/embed3/fonts/${encodeURIComponent(fontId)}/sample?text=${encodeURIComponent(text)}&size=${size}&vertical=${vertical}`,
+
+  embed3Workspace: () => request<Embed3WorkspaceInfo>('/api/embed3/pages'),
+
+  embed3Page: (pageId: string) =>
+    request<Embed3PageDoc>(`/api/embed3/pages/${encodeURIComponent(pageId)}`),
+
+  saveEmbed3Page: (document: Embed3PageDoc) =>
+    request<Embed3PageDoc>(`/api/embed3/pages/${encodeURIComponent(document.pageId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(document),
+    }),
+
+  embed3SourceUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version = 0, stamp = '') =>
+    `/api/embed3/pages/${encodeURIComponent(pageId)}/source?size=${size}&v=${version}&s=${encodeURIComponent(stamp)}`,
+
+  embed3PreviewUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version = 0, stamp = '') =>
+    `/api/embed3/pages/${encodeURIComponent(pageId)}/preview?size=${size}&v=${version}&s=${encodeURIComponent(stamp)}`,
+
+  embed3Selection: (pageId: string, selection: Embed3SelectionOp[], size: 'thumb' | 'mid' | 'hi' = 'hi') =>
+    request<Embed3SelectionPreview>(
+      `/api/embed3/pages/${encodeURIComponent(pageId)}/selection?size=${size}`,
+      { method: 'POST', body: JSON.stringify({ selection }) },
+    ),
+
+  embed3Fill: (pageId: string, color: string, selection?: Embed3SelectionOp[]) =>
+    request<Embed3PageDoc>(`/api/embed3/pages/${encodeURIComponent(pageId)}/fill`, {
+      method: 'POST',
+      body: JSON.stringify({ color, selection: selection ?? null }),
+    }),
+
+  embed3RenderText: (pageId: string, layerId: string) =>
+    request<Embed3TextLayer>(
+      `/api/embed3/pages/${encodeURIComponent(pageId)}/texts/${encodeURIComponent(layerId)}/render`,
+      { method: 'POST' },
+    ),
+
+  embed3TextUrl: (pageId: string, layerId: string, key: string) =>
+    `/api/embed3/pages/${encodeURIComponent(pageId)}/texts/${encodeURIComponent(layerId)}.png?v=${encodeURIComponent(key)}`,
+
+  embed3ImportTexts: (pageId: string, requestBody: {
+    fontId: string
+    fontSize: number
+    color: string
+    vertical: boolean
+    rotation: number
+    features: string[]
+    lineHeight: number
+    letterSpacing: number
+    borders: Embed3Border[]
+    overwrite: boolean
+  }) =>
+    request<Embed3ImportResult>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts`, {
+      method: 'POST',
+      body: JSON.stringify(requestBody),
+    }),
+
+  embed3Export: (pageIds: string[], overwrite = false) =>
+    request<Job>('/api/embed3/export', {
+      method: 'POST',
+      body: JSON.stringify({ pageIds, overwrite }),
+    }),
+
+  embed3ExportStatus: (pageIds: string[]) =>
+    request<Embed3ExportStatus>(
+      `/api/embed3/export/status?pageIds=${encodeURIComponent(pageIds.join(','))}`,
+    ),
 
   organizeInfo: () => request<OrganizeInfo>('/api/organize/info'),
 
@@ -767,8 +968,8 @@ export const api = {
       `/api/upload/images?folder=${encodeURIComponent(folder)}&excludeCensored=${excludeCensored ? 'true' : 'false'}`,
     ),
 
-  uploadImageUrl: (path: string, size = 320) =>
-    `/api/upload/image?path=${encodeURIComponent(path)}&size=${size}`,
+  uploadImageUrl: (path: string, size = 320, version = '') =>
+    `/api/upload/image?path=${encodeURIComponent(path)}&size=${size}&v=${encodeURIComponent(version)}`,
 
   startUpload: (options: UploadStartOptions) =>
     request<Job>('/api/upload/jobs', {

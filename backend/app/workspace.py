@@ -27,6 +27,15 @@ def _safe_name(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", value) or "page"
 
 
+def _source_version(path: Path) -> str:
+    """Content stamp for preview URLs, matching the preview cache file key."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return "0"
+    return f"{stat.st_mtime_ns}-{stat.st_size}"
+
+
 @dataclass
 class Page:
     id: str
@@ -143,6 +152,7 @@ class Workspace:
                     dpi=page.dpi,
                     mode=page.mode,
                     transform=self._transforms[page.id],
+                    sourceVersion=_source_version(page.path),
                 )
                 for page in self.pages
             ],

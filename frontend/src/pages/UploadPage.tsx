@@ -809,7 +809,7 @@ export function UploadPage() {
                       />
                       <div className="relative aspect-[3/4] overflow-hidden rounded bg-ink-850">
                         <img
-                          src={api.uploadImageUrl(image.path, 320)}
+                          src={api.uploadImageUrl(image.path, 320, image.version)}
                           alt={image.name}
                           loading="lazy"
                           className="h-full w-full object-cover"

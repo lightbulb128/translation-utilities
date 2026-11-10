@@ -1,0 +1,347 @@
+"""HTTP routes for Embed v3 (manual selection-based lettering)."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Callable
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
+from PIL import Image
+
+from .embed3 import render as render_page
+from .embed3 import text as text_engine
+from .embed3.fonts import CACHE_ROOT, font_stamp, registry
+from .embed3.store import Embed3Store, EmptyRawDirectoryError, new_fill_id
+from .jobs import Jobs
+from .models import (
+    Embed3ExportRequest,
+    Embed3ExportStatus,
+    Embed3FillOp,
+    Embed3FillRequest,
+    Embed3Font,
+    Embed3Fonts,
+    Embed3ImportRequest,
+    Embed3ImportResult,
+    Embed3PageDoc,
+    Embed3SelectionPreview,
+    Embed3SelectionRequest,
+    Embed3ServiceStatus,
+    Embed3TextLayer,
+    Embed3WorkspaceInfo,
+)
+from .workspace import Workspace
+
+SAMPLE_TEXT = "样例文字"
+SAMPLE_VERSION = 1
+
+
+def _sample_path(font_id: str, text: str, size: int, vertical: bool) -> Path:
+    try:
+        stamp = font_stamp(registry.get(font_id))
+    except KeyError:
+        stamp = "0-0"
+    digest = hashlib.sha1(
+        f"v{SAMPLE_VERSION}\x00{font_id}\x00{stamp}\x00{text}\x00{size}\x00{vertical}".encode("utf-8")
+    ).hexdigest()[:16]
+    return CACHE_ROOT / "samples" / f"{font_id}-{size}-{'v' if vertical else 'h'}-{digest}.png"
+
+
+def _write_sample(font_id: str, text: str, size: int, vertical: bool, target: Path) -> None:
+    face = registry.face(font_id)
+    block = text_engine.render(face, text, size=float(size), vertical=vertical)
+    # The render is cropped to ink; keep a small margin so glyph edges never
+    # touch the preview border.
+    pad = max(4, size // 6)
+    padded = Image.new("RGBA", (block.image.width + pad * 2, block.image.height + pad * 2), (0, 0, 0, 0))
+    padded.paste(block.image, (pad, pad))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_suffix(".tmp.png")
+    padded.save(temp, format="PNG")
+    temp.replace(target)
+
+
+def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRouter:
+    router = APIRouter(prefix="/api/embed3", tags=["embed3"])
+
+    def store() -> Embed3Store:
+        try:
+            return Embed3Store(get_workspace().root)
+        except EmptyRawDirectoryError as exc:
+            raise HTTPException(status_code=409, detail="") from exc
+
+    def unknown_page(page_id: str) -> HTTPException:
+        return HTTPException(status_code=404, detail=f"unknown page: {page_id}")
+
+    # ------------------------------------------------------------- status
+
+    @router.get("/status", response_model=Embed3ServiceStatus)
+    def status() -> dict:
+        fonts = registry.fonts()
+        output = ""
+        try:
+            output = str(store().output_dir)
+        except HTTPException:
+            pass
+        if fonts:
+            message = f"{len(fonts)} font(s) available in .fonts/"
+        else:
+            message = "no fonts found under .fonts/; text cannot be rendered"
+        return {
+            "fontCount": len(fonts),
+            "fontReady": bool(fonts),
+            "outputDir": output,
+            "message": message,
+        }
+
+    @router.get("/fonts", response_model=Embed3Fonts)
+    def fonts() -> dict:
+        return {
+            "fonts": [
+                Embed3Font(
+                    id=font.id,
+                    name=font.name,
+                    family=font.family,
+                    subfamily=font.subfamily,
+                    postscript=font.postscript,
+                    features=list(font.features),
+                    outlines=font.outlines,
+                    sizeMb=round(font.size_mb, 1),
+                )
+                for font in registry.fonts()
+            ]
+        }
+
+    @router.get("/fonts/{font_id}/sample")
+    def font_sample(
+        font_id: str,
+        text: str = Query(SAMPLE_TEXT),
+        size: int = Query(44, ge=10, le=200),
+        vertical: bool = Query(True),
+    ) -> FileResponse:
+        try:
+            registry.get(font_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="unknown font") from exc
+        target = _sample_path(font_id, text, size, vertical)
+        if not target.is_file():
+            _write_sample(font_id, text, size, vertical, target)
+        return FileResponse(
+            target,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    # -------------------------------------------------------------- pages
+
+    @router.get("/pages", response_model=Embed3WorkspaceInfo)
+    def pages() -> dict:
+        return store().info().model_dump()
+
+    def load(page_id: str) -> tuple[Embed3Store, Embed3PageDoc]:
+        current = store()
+        try:
+            return current, current.load_document(page_id)
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+
+    @router.get("/pages/{page_id}", response_model=Embed3PageDoc)
+    def page(page_id: str) -> dict:
+        _current, document = load(page_id)
+        return document.model_dump(exclude_none=True)
+
+    @router.put("/pages/{page_id}", response_model=Embed3PageDoc)
+    def save_page(page_id: str, document: Embed3PageDoc) -> dict:
+        current = store()
+        if document.pageId != page_id:
+            raise HTTPException(status_code=422, detail="document pageId does not match the path")
+        try:
+            saved = current.save_document(page_id, document)
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return saved.model_dump(exclude_none=True)
+
+    @router.get("/pages/{page_id}/source")
+    def source(
+        page_id: str,
+        size: str = Query("mid", pattern="^(thumb|mid|hi)$"),
+    ) -> FileResponse:
+        current = store()
+        try:
+            target = current.ensure_preview(page_id, size, source_only=True)
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+        return FileResponse(
+            target,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=31536000"},
+        )
+
+    @router.get("/pages/{page_id}/preview")
+    def preview(
+        page_id: str,
+        size: str = Query("mid", pattern="^(thumb|mid|hi)$"),
+    ) -> FileResponse:
+        current = store()
+        try:
+            target = current.ensure_preview(page_id, size)
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+        return FileResponse(
+            target,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=31536000"},
+        )
+
+    # ---------------------------------------------------------- selection
+
+    @router.post("/pages/{page_id}/selection", response_model=Embed3SelectionPreview)
+    def selection(
+        page_id: str,
+        request: Embed3SelectionRequest,
+        size: str = Query("hi", pattern="^(thumb|mid|hi)$"),
+    ) -> dict:
+        current = store()
+        try:
+            target, coverage, pixels = current.selection_preview(page_id, request.selection, size)
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+        digest = target.stem.rsplit("-", 1)[-1]
+        url = f"/api/embed3/pages/{page_id}/selection/{digest}.png?size={size}&v={digest}"
+        return {
+            "url": url,
+            "hash": digest,
+            "coverage": coverage,
+            "pixels": pixels,
+            "width": current.page(page_id).width,
+            "height": current.page(page_id).height,
+        }
+
+    @router.get("/pages/{page_id}/selection/{digest}.png")
+    def selection_image(
+        page_id: str,
+        digest: str,
+        size: str = Query("hi", pattern="^(thumb|mid|hi)$"),
+    ) -> FileResponse:
+        current = store()
+        try:
+            target = current.selection_path(page_id, size, digest)
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail="unknown selection") from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="unknown selection")
+        return FileResponse(
+            target,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=31536000"},
+        )
+
+    @router.post("/pages/{page_id}/fill", response_model=Embed3PageDoc)
+    def fill(page_id: str, request: Embed3FillRequest) -> dict:
+        current = store()
+        _current, document = load(page_id)
+        chosen = request.selection if request.selection is not None else document.selection
+        if not chosen:
+            raise HTTPException(status_code=400, detail="create a selection before filling")
+        if str(request.color).strip().lower() != "sample":
+            try:
+                text_engine.parse_color(str(request.color))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        document.selection = list(chosen)
+        document.fills.append(
+            Embed3FillOp(id=new_fill_id(), color=request.color, selection=list(chosen))
+        )
+        return current.save_document(page_id, document).model_dump(exclude_none=True)
+
+    # --------------------------------------------------------------- text
+
+    @router.post("/pages/{page_id}/texts/{layer_id}/render", response_model=Embed3TextLayer)
+    def render_text(page_id: str, layer_id: str) -> dict:
+        current = store()
+        try:
+            document, _layer = current.render_text(page_id, layer_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="unknown text layer") from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        layer = next((item for item in document.texts if item.id == layer_id), None)
+        if layer is None:
+            raise HTTPException(status_code=404, detail="unknown text layer")
+        return layer.model_dump(exclude_none=True)
+
+    @router.get("/pages/{page_id}/texts/{layer_id}.png")
+    def text_image(page_id: str, layer_id: str) -> FileResponse:
+        current = store()
+        try:
+            target = current.text_image_path(page_id, layer_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="this text layer is not rendered yet") from exc
+        return FileResponse(
+            target,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=31536000"},
+        )
+
+    @router.post("/pages/{page_id}/import-texts", response_model=Embed3ImportResult)
+    def import_texts(page_id: str, request: Embed3ImportRequest) -> dict:
+        current = store()
+        try:
+            registry.get(request.fontId)
+        except KeyError as exc:
+            raise HTTPException(status_code=400, detail="unknown font") from exc
+        try:
+            created, updated, document = current.import_texts(page_id, request)
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "created": created,
+            "updated": updated,
+            "document": document.model_dump(exclude_none=True),
+        }
+
+    # ------------------------------------------------------------- export
+
+    def _ids(store_instance: Embed3Store, requested: list[str]) -> list[str]:
+        return [pid for pid in requested if pid in store_instance.by_id] or [
+            page.id for page in store_instance.pages
+        ]
+
+    @router.get("/export/status", response_model=Embed3ExportStatus)
+    def export_status(pageIds: str = "") -> dict:
+        current = store()
+        return current.export_status([pid for pid in pageIds.split(",") if pid])
+
+    @router.post("/export")
+    def export(request: Embed3ExportRequest) -> dict:
+        current = store()
+        ids = _ids(current, request.pageIds)
+        existing = [
+            current.export_path(pid).name
+            for pid in ids
+            if current.export_path(pid).exists()
+        ]
+        if existing and not request.overwrite:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{len(existing)} PNG file(s) already exist in {current.output_dir}",
+            )
+
+        def work(job) -> dict:
+            job.progress(0, len(ids), "starting")
+            files: list[str] = []
+            for index, page_id in enumerate(ids, start=1):
+                job.check_cancelled()
+                result = render_page.export_page(current, page_id)
+                files.append(result["filename"])
+                job.progress(index, len(ids), result["filename"])
+            return {"files": files, "dir": str(current.output_dir)}
+
+        return jobs.submit("embed3-export", work).snapshot()
+
+    return router
