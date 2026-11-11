@@ -49,6 +49,7 @@ from . import vision as vision_ops
 from .vision import VisionUnavailable
 from . import upload_api
 from .embed3_api import create_router as create_embed3_router
+from .inpaint_api import router as inpaint_router
 from .patch_api import router as patch_router
 from .translate_store import EmptyRawDirectoryError, TranslateStore
 from .workspace import Workspace
@@ -118,6 +119,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(patch_router)
+app.include_router(inpaint_router)
 
 _jobs = Jobs(workers=2)
 _dialog_lock = threading.Lock()

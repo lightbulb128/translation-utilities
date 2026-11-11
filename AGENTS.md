@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-12 (removed the Step 5 embed v1 page and its utilities)
+Last updated: 2026-11-12 (local mask-filling API with LaMa, AOT, RORem and FLUX.2)
 
 ## What this is
 
@@ -43,10 +43,13 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1 download_models     # prefetch Koharu, Baberu OCR and Manga OCR
 .\dev.ps1                     # compatibility wrapper for run.ps1 dev
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (226 collected; known launcher failure below)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (238 collected; known launcher failure below)
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
+cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --status
+cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --model lama --download
+cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --model lama --image page.png --mask mask.png --output clean.png
 cd backend;  ..\.venv\Scripts\python.exe -m app.upload.probe --folder final/compressed --limit 1
 ..\.venv\Scripts\python.exe -m playwright install chromium  # only if Chrome/Edge is absent
 .\ps-plugin\start-server.ps1                             # plugin sidecar, 127.0.0.1:8010
@@ -74,6 +77,13 @@ backend/app/
                layout.py (Koharu RF-DETR Seg 2XL), ocr.py (Baberu ONNX, manga-ocr),
                reading_order.py (panels + columns, dedupe), config.py (.models dir,
                device, detection long edge)
+  inpaint/     local text removal shared by the API and the Photoshop handoff:
+               registry.py (lama/aot/rorem/flux2 options and lazy loading),
+               pipeline.py (512 px mask tiling + 128 px context, core-only
+               compositing), torch_models.py (LaMa FFC and AOT ports),
+               sd_cpp.py (RORem/FLUX.2 through stable-diffusion.cpp),
+               download.py (weights and the pinned sd-cli runtime)
+  inpaint_api.py  /api/inpaint status, remove and unload routes
   workspace.py pages, project.json state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
   organize.py  step 6 final/ grayscale, JPEG compression, censor split, batching
@@ -387,6 +397,21 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   their logged-in Chrome; it is stored in `.state/upload/ehentai.json` and injected
   into the handoff context for `.e-hentai.org` before navigation (Set-Cookie
   attributes are filtered out).
+- **Local inpainting is mask-first and shared.** `backend/app/inpaint/` owns all
+  four models (`lama`, `aot`, `rorem`, `flux2`) and `/api/inpaint` is the only
+  entry point; do not add a second mask-filling path in the Photoshop sidecar.
+  `pipeline.inpaint_tiled` packs connected mask components into ≤512 px cores
+  with a 128 px context ring and writes back only masked pixels in the core.
+  Flat components whose surrounding ring is uniform are filled with its median
+  colour first (`flatFill`, default on), which keeps white balloons clean and
+  avoids model seams.
+  LaMa/AOT are direct Torch ports whose state-dict names match
+  `mayocream/lama-manga` and `mayocream/aot-inpainting`; RORem/FLUX.2 run the
+  pinned stable-diffusion.cpp CLI (`INPAINT_SD_CLI` overrides the managed copy).
+  Keep heavy imports lazy (`registry.py` reports availability with
+  `importlib.util.find_spec`), and never load a model just to build
+  `/api/inpaint/status`. Weights live in `.models/inpaint/`; the mask is a
+  grayscale PNG where white means replace.
 - **ComfyUI workflow conversion** is widget-order based: a UI graph is mapped to
   the `/prompt` API shape, `LoadImageOutput` becomes an upload-capable
   `LoadImage`, and `SaveImage.filename_prefix` is set per job. `ImageStitch`
@@ -460,6 +485,16 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
+- Local text-removal backend: `/api/inpaint/status`, `/api/inpaint/remove` and
+  `/api/inpaint/unload`, plus `python -m app.inpaint` for status, downloads and
+  one-off page runs. Four models are selectable: LaMa Manga and AOT Inpainting
+  as direct Torch ports matching the published safetensors, and RORem mixed /
+  FLUX.2 Klein 4B as GGUF models through a pinned stable-diffusion.cpp CLI. All
+  share the 512 px core / 128 px context mask tiling from koharu, plus a
+  flat-colour prefill for uniform balloon rings. All four models were verified
+  end-to-end on synthetic and real manga crops (LaMa/AOT direct, RORem on a full
+  page crop, FLUX.2 on single bubbles); the generative models run through the
+  downloaded stable-diffusion.cpp CUDA runtime.
 - Removed the old Step 5 `/embed` page and its utilities: `embed_store.py`,
   `embed_render.py`, `embed_text.py`, `psd.py`, `font_info.py`,
   `psd_templates/`, the `/api/embed/*` routes, the v1 `Embed*` models, the PSD
@@ -729,7 +764,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 226 backend tests (launcher arguments/help, model prefetch/cache/environment/
+- 238 backend tests (launcher arguments/help, model prefetch/cache/environment/
   failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
@@ -751,12 +786,13 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   step 6 grayscale/compression/split/merge/run-all, step 7
   selection/censored exclusion, credential redaction, the Bilibili adapter
   contract, partial upload results, the Xiaohongshu browser registry/limit/
-  handoff shape, and E-Hentai registry, category, size/format/count, title,
+  handoff shape, E-Hentai registry, category, size/format/count, title,
   batch-splitting, fake-page gallery create/append/login-guard flows, and cookie
-  parsing/injection).
+  parsing/injection, and local inpainting mask tiling, flat-colour prefill, the
+  `/api/inpaint` contract and the RORem/FLUX.2 stable-diffusion.cpp command line).
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
-  Latest full backend run: 225 passed, one pre-existing failure in
+  Latest full backend run: 237 passed, one pre-existing failure in
   `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
   from HEAD. The 84 embed/patch/vision tests pass; frontend build passes with the
   existing bundle-size warning.
@@ -806,13 +842,20 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   CDP option if the user prefers their everyday Chrome profile. If direct
   Bilibili cookies hit risk control, add a browser-CDP mode behind the same
   `PlatformAdapter.open()` seam.
-- **Photoshop plugin follow-ups**: batch mode (run over every selection in a
-  layer / all selected layers), a seed field, an inline before/after preview
-  before inserting. It installs with `ps-plugin\install.ps1` (user fallback plugin
-  folder, no UDT); publishing to the Marketplace would need a registered plugin id
-  plus UDT → Package → `.ccx` (`ps-plugin/dist/`, gitignored), which only installs
-  through Creative Cloud on CC-managed Photoshop builds. Verify the imaging calls
-  on a CMYK page — only grayscale and RGB documents have been exercised.
+- **Photoshop plugin follow-ups**: move `ps-plugin/` and `patch_api.py` from the
+  ComfyUI workflow to `/api/inpaint` (model selector, prompt fields, mask from the
+  selection), keeping the raw-pixel JSON contract. Then batch mode (run over
+  every selection in a layer / all selected layers), a seed field, and an inline
+  before/after preview before inserting. It installs with `ps-plugin\install.ps1`
+  (user fallback plugin folder, no UDT); publishing to the Marketplace would need
+  a registered plugin id plus UDT → Package → `.ccx` (`ps-plugin/dist/`,
+  gitignored), which only installs through Creative Cloud on CC-managed
+  Photoshop builds. Verify the imaging calls on a CMYK page — only grayscale and
+  RGB documents have been exercised.
+- **Inpainting follow-ups**: a persistent stable-diffusion.cpp server to avoid
+  reloading RORem/FLUX.2 per 512 px tile, flat-region pre-fill for uniform
+  balloons (koharu's text-mask + polygon path), one sd-cli run for a whole mask
+  when it fits, and a UI/model selector in the browser.
 - **Perspective correction**: 4-point warp alongside angle+crop. `PageTransform` is
   versioned via `project.json`; add fields with defaults so saved state still loads.
 - **Undo/redo** in the editor (currently only per-page Reset).

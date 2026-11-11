@@ -260,7 +260,74 @@ replaced after confirmation.
 
 Annotations remain editable JSON sidecars; Step 5b typesets them.
 
+## Local text-removal models (mask filling)
+
+The backend can reconstruct artwork under a mask with four local models ported
+from [koharu-rs](https://github.com/koharu-rs/koharu):
+
+| Model id | Kind | Weights | Notes |
+| -------- | ---- | ------- | ----- |
+| `lama` | direct | `mayocream/lama-manga` (204 MB) | default, fast, no prompt |
+| `aot` | direct | `mayocream/aot-inpainting` (23 MB) | fast, no prompt |
+| `rorem` | generative | RORem mixed SDXL Q4 (2 GB) + SDXL VAE/CLIP | manga-focused positive/negative prompts |
+| `flux2` | generative | FLUX.2 Klein 4B Q4 (2.6 GB) + Qwen3-4B + VAE | prompt-driven reconstruction |
+
+Direct models run in Torch; the two generative models run through a pinned
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) CLI. Both
+paths use the same tiling contract: connected mask regions are packed into 512 px
+cores with a 128 px context ring, and only masked pixels are written back.
+
+### Install and download
+
+```powershell
+# Torch models use the optional vision dependencies.
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt
+
+cd backend
+..\.venv\Scripts\python.exe -m app.inpaint --status
+..\.venv\Scripts\python.exe -m app.inpaint --model lama --download
+..\.venv\Scripts\python.exe -m app.inpaint --all --download   # includes both generative models
+```
+
+Model files live under `.models/inpaint/` (`VISION_MODEL_DIR` retargets the
+tree). The managed stable-diffusion.cpp runtime is a Windows CUDA 12 build in
+`.models/inpaint/sd-cpp/`; set `INPAINT_SD_CLI` to a local `sd-cli` binary on
+other platforms. `VISION_DEVICE=cpu` forces CPU for the Torch models.
+
+### API
+
+| Method | Route | Purpose |
+| ------ | ----- | ------- |
+| `GET` | `/api/inpaint/status` | model availability, downloads, device, defaults |
+| `POST` | `/api/inpaint/remove` | fill a mask, return a base64 PNG |
+| `POST` | `/api/inpaint/unload` | release one model (or every model) from memory |
+
+`POST /api/inpaint/remove` accepts a base64 PNG `image`, a base64 grayscale
+`mask` (white = replace) and `model`, plus optional `prompt`, `negativePrompt`,
+`steps`, `guidanceScale`, `strength`, `resolution` (RORem 512/1024), `seed`,
+`tileSize`, `tileContext`, `flatFill` and `timeout`. Image and mask must have the
+same dimensions. `flatFill` (default true) replaces a mask component with its
+surrounding median colour when that ring is flat, which keeps white balloons
+clean and skips model inference for them. The CLI runs the same code path:
+
+```powershell
+..\.venv\Scripts\python.exe -m app.inpaint --model lama --image page.png --mask mask.png --output cleaned.png
+```
+
+### Direct model notes
+
+LaMa and AOT load the published safetensors directly; their PyTorch module names
+match the checkpoints, so no conversion step is needed. On CUDA they use bf16
+(FFT boundaries stay fp32 for LaMa), and fall back to fp32 on CPU. The generative
+models load from GGUF with the same split component layout koharu uses: RORem
+needs the SDXL version marker, VAE, CLIP-L and CLIP-G; FLUX.2 Klein needs the
+`flux2` VAE format, Qwen3 text encoder and `--offload-to-cpu`.
+
 ## ComfyUI text removal (Photoshop plugin)
+
+> The ComfyUI path below remains available for the current Photoshop panel. The
+> local models above are the replacement path; the panel will move to
+> `/api/inpaint` next.
 
 The Flux Kontext removal workflow is used by the Photoshop panel only; no web page
 talks to ComfyUI. Configure it in the repo-root `embed.json` (gitignored; see
@@ -675,6 +742,9 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | GET | `/api/upload/image?path=&size=` | cached thumbnail |
 | POST | `/api/upload/jobs` | queue an upload; poll with `/api/jobs/{id}` |
 | GET / DELETE | `/api/jobs/{id}` | poll or cancel a job |
+| GET | `/api/inpaint/status` | local text-removal model availability and defaults |
+| POST | `/api/inpaint/remove` | fill a mask with `lama`, `aot`, `rorem` or `flux2` |
+| POST | `/api/inpaint/unload` | release one or every inpainting model |
 
 ## Tests
 
@@ -690,6 +760,9 @@ model-output validation, merge/edit preservation, prompt staleness, retries,
 cancellation, token accounting and secret redaction. The Photoshop sidecar adds
 Kontext crop planning, UI-graph workflow conversion, and its plan/remove/prompt
 contract.
+The local inpainting tests cover mask tiling/merging, core-only compositing,
+the API contract, and the stable-diffusion.cpp command line for RORem and
+FLUX.2 Klein.
 Step 5b covers bubble flood fill with hole filling, selection union/subtraction,
 replayable fills, source-centred smart import with exact explicit line breaks, render-cache
 invalidation, rotation around the top-centre anchor, border rings and flattened
@@ -718,8 +791,9 @@ and title/category plumbing through the browser job.
   are part of the automated test suite.
 - Cancellation is cooperative between model calls; an in-flight HTTP request is
   allowed to finish. Pricing is not estimated from token counts.
-- The Photoshop plugin needs a running ComfyUI instance (no fallback inpainter)
-  plus its local sidecar on `127.0.0.1:8010`.
+- The current Photoshop panel still calls a running ComfyUI instance through its
+  local sidecar on `127.0.0.1:8010`. The backend's local `/api/inpaint` models are
+  independent of ComfyUI and the panel will move to them next.
 - Step 5b exports flattened PNG only: the text is rasterised and cannot be edited
   as type in Photoshop afterwards. Its cached previews/renders accumulate under
   `.cache/embed-v3/`; deleting that folder is always safe.
