@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import tempfile
@@ -285,6 +286,16 @@ class TranslateStore:
     def write_mask(self, page_id: str, kind: str, mask) -> TranslateMaskAsset:
         """Persist a boolean mask as a 1-bit PNG (white = covered)."""
         target = self.mask_path(page_id, kind)
+        return self._write_mask(target, mask)
+
+    def write_instance_mask(self, page_id: str, mask: np.ndarray) -> TranslateMaskAsset:
+        self.page(page_id)
+        array = np.asarray(mask, dtype=bool)
+        digest = hashlib.sha256(str(array.shape).encode() + np.packbits(array).tobytes()).hexdigest()
+        target = self.mask_dir() / f"{_safe_name(page_id)}.instance-{digest}.png"
+        return self._write_mask(target, array)
+
+    def _write_mask(self, target: Path, mask) -> TranslateMaskAsset:
         target.parent.mkdir(parents=True, exist_ok=True)
         array = np.asarray(mask, dtype=bool)
         image = Image.fromarray((array.astype(np.uint8) * 255), mode="L").convert("1")
@@ -312,6 +323,8 @@ class TranslateStore:
     def clear_masks(self, page_id: str) -> None:
         for kind in MASK_KINDS:
             self.mask_path(page_id, kind).unlink(missing_ok=True)
+        for path in self.mask_dir().glob(f"{_safe_name(page_id)}.instance-*.png"):
+            path.unlink()
 
     def export_path(self, name: str) -> Path:
         target = self.output_dir / name

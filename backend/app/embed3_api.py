@@ -23,6 +23,7 @@ from .models import (
     Embed3Font,
     Embed3Fonts,
     Embed3ImportRequest,
+    Embed3ImportApplyRequest,
     Embed3ImportResult,
     Embed3PageDoc,
     Embed3SelectionPreview,
@@ -209,6 +210,8 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
             target, coverage, pixels = current.selection_preview(page_id, request.selection, size)
         except KeyError as exc:
             raise unknown_page(page_id) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         digest = target.stem.rsplit("-", 1)[-1]
         url = f"/api/embed3/pages/{page_id}/selection/{digest}.png?size={size}&v={digest}"
         return {
@@ -255,7 +258,10 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
         document.fills.append(
             Embed3FillOp(id=new_fill_id(), color=request.color, selection=list(chosen))
         )
-        return current.save_document(page_id, document).model_dump(exclude_none=True)
+        try:
+            return current.save_document(page_id, document).model_dump(exclude_none=True)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # --------------------------------------------------------------- text
 
@@ -294,16 +300,34 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
         except KeyError as exc:
             raise HTTPException(status_code=400, detail="unknown font") from exc
         try:
-            created, updated, document = current.import_texts(page_id, request)
+            result = current.prepare_import(page_id, request)
+            if not request.preview:
+                result = current.apply_import(page_id, result.token, False)
         except KeyError as exc:
             raise unknown_page(page_id) from exc
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {
-            "created": created,
-            "updated": updated,
-            "document": document.model_dump(exclude_none=True),
-        }
+        return result.model_dump(exclude_none=True)
+
+    @router.post("/pages/{page_id}/import-texts/apply", response_model=Embed3ImportResult)
+    def apply_import(page_id: str, request: Embed3ImportApplyRequest) -> dict:
+        current = store()
+        try:
+            return current.apply_import(page_id, request.token, request.includeCleanup).model_dump(exclude_none=True)
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/import-preview/{key}.jpg")
+    def import_preview(key: str) -> FileResponse:
+        try:
+            target = store().import_asset_path(key, "jpg")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="import preview has expired; prepare it again")
+        return FileResponse(target, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000"})
 
     # ------------------------------------------------------------- export
 

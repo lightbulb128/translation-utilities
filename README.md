@@ -220,17 +220,23 @@ buffered request.
 Re-detection replaces prior unedited AI regions but preserves human-created or
 human-edited regions and a manually edited page summary. Editing a region's original text, type, direction, or box marks it as
 human-edited.
-Translation fills empty/unlocked translations; changing a translation locks it
-against later AI runs. Use the lock control to opt an existing translation back
-into translation. Re-reading original text updates source fields but preserves
-the translation.
+**OCR this page** reads only boxes whose original text is empty (whitespace counts
+as empty), including empty manually edited boxes. **Clear OCR text** asks for
+confirmation, then clears all original text on this page, including manual edits;
+boxes, translations and translation locks are kept. Per-region re-OCR remains
+available when you deliberately want to replace one existing original text.
+**Translate this page** only fills entries with nonempty original text and an
+empty translation, regardless of lock state on an empty field. Existing
+translations are kept even when unlocked. With no eligible entries, it completes
+without calling the model. Changing a translation still locks it against the
+other AI translation operations.
 
 Batch actions never redo work silently. **Detect all** only visits pages with no
 regions and no summary, and **Detect this page** asks before re-detecting a page
 that already has annotations. **Translate all** only visits pages with no
 translation at all (a page where some regions are translated is left unchanged),
-and **Translate this page** asks before translating a page that already has
-translations. **Clear detection** removes the AI regions and detection metadata
+while **Translate this page** fills only missing translations without rewriting
+existing ones. **Clear detection** removes the AI regions and detection metadata
 from the current page while keeping human/edited regions and an edited summary;
 **Clear translations** empties and unlocks every translation on the current page.
 
@@ -358,8 +364,9 @@ PNG pages to `embed-v3/`. There is no ComfyUI step and no PSD export in this too
 The layout is three columns: **layers on the left** (New text, Import, the layer
 list and PNG export), the page canvas in the middle, and **tools on the right**
 (selection controls plus the text settings). The text settings stay visible even
-when no text layer is selected, and in that state they edit the default style that
-`New text` and `Import` use; selecting a text layer edits that layer instead.
+when no text layer is selected, and in that state they edit the default style for
+`New text`; selecting a text layer edits that layer instead. Smart import uses
+only the selected font, never the other current style settings.
 
 - **Raster edits are selections.** The page has a background (the source scan) and
   one raster layer. Two selection tools build a selection on the full-resolution
@@ -374,6 +381,8 @@ when no text layer is selected, and in that state they edit the default style th
   raster layer has its own opacity (select *Raster edits*, or click the percentage
   button on its row to cycle 100 % → 70 % → 0 %) that fades every fill back toward
   the untouched scan.
+  The fill history under *Raster edits* lets you hide, restore or delete individual
+  fills; these changes also support undo/redo.
 - **Text layers are separate from pixels.** Every text layer has a font from the
   repository's `.fonts/` folder, size, colour, vertical/horizontal orientation,
   rotation, OpenType ligature switch, opacity and any number of border rings (fixed
@@ -390,17 +399,39 @@ when no text layer is selected, and in that state they edit the default style th
   original lettering shows through. Export renders any remaining dirty layer first.
   If a render fails the layer stays *needs render*; the top bar's **Render pending**
   button retries every stale layer.
-- **Import translations** creates one text layer per translated bubble on the
-  current page. It uses the last text style you edited, keeps the translation's
-  typed line breaks exactly (one newline = one column/line), and places the
-  rendered block's top-centre on the annotation box's top-centre. Existing imports
-  are skipped unless *update* is checked; updating keeps the existing position.
+- **Smart import** proposes one text layer per translated entry on the current
+  page. Only the operator-selected font is inherited. Source-pixel analysis
+  estimates direction, character size, line pitch, small rotations and text colour.
+  Chinese word segmentation (local `jieba`) and punctuation penalties guide line
+  breaks; wrapping and font size are fitted together using the actual font's
+  HarfBuzz/FreeType metrics. Explicit translation newlines remain unchanged; automatic
+  wrapping changes only the imported layer, never the translation sidecar.
+  Placement favours the original text centre and checks rendered ink against the
+  inset balloon mask, or the annotation box when masks are unavailable.
+  Review the page preview and warnings, then **Apply import** or **Cancel**.
+  Existing layers are untouched unless *re-layout previously imported layers* is
+  checked; that option explicitly replaces their text, position and typography.
+  Applying is undoable, and a proposal is rejected if the source, translations,
+  chosen font or embedding document changed while it was being reviewed.
+- **Optional detected-text cleanup** is a separate checkbox in the import preview.
+  New Koharu detections preserve per-instance text and balloon masks linked to the
+  translation entry, rather than relying on its displayed index or class-wide
+  mask unions. Safe, uniform balloon backgrounds get a suggested solid-colour fill.
+  Textured backgrounds, uncertain boundaries and balloons shared by multiple entries
+  are skipped with warnings. Older pages still import text using their boxes;
+  re-detect them to enable associated-mask cleanup. Detection masks are coarse
+  text areas, not glyph cutouts. Accepted cleanup masks are snapshotted as
+  content-addressed 1-bit PNGs in `embed-v3/masks/`, so clearing/re-running detection
+  cannot change an existing fill. Raster previews carry a persistent content stamp
+  so reloading cannot show an older, pre-cleanup browser-cached image.
+  Source scans are never modified.
 - **Export** writes `embed-v3/<page>.png` at full resolution, as grayscale when the
   scan has no colour (text and rings are desaturated to match). Existing files are
   replaced only after confirmation. There is deliberately no PSD output here.
 
 Fonts are read recursively from the repo-root `.fonts/` directory. This needs
-`uharfbuzz` and `freetype-py` (both in `backend/requirements.txt`); `freetype-py`
+`uharfbuzz` and `freetype-py` (both in `backend/requirements.txt`); `jieba` is also
+required for smart wrapping. `freetype-py`
 cannot open the Chinese font filenames on Windows, so faces are copied to an ASCII
 name under `.cache/embed-v3/fonts/` before loading.
 
@@ -603,6 +634,7 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/llm/test` | verify the Responses API connection |
 | POST | `/api/translate/detect` | queue vision detection and page summaries |
 | POST | `/api/translate/run` | queue text-only translation with previous-page context |
+| POST | `/api/translate/pages/{id}/clear-ocr` | clear original text and OCR metadata; preserve boxes/translations |
 | POST | `/api/translate/pages/{id}/ocr` | re-read one text region |
 | GET | `/api/embed3/pages` | Step 5b page list and counts |
 | GET / PUT | `/api/embed3/pages/{id}` | load or save fills, selection and text layers |
@@ -615,7 +647,9 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | GET | `/api/embed3/fonts/{id}/sample` | cached font sample PNG |
 | POST | `/api/embed3/pages/{id}/texts/{layer}/render` | rasterise and cache one text layer |
 | GET | `/api/embed3/pages/{id}/texts/{layer}.png` | cached text bitmap |
-| POST | `/api/embed3/pages/{id}/import-texts` | create/update layers from translated bubbles |
+| POST | `/api/embed3/pages/{id}/import-texts` | `{fontId, overwrite?, preview?}`; smart layout, warnings and optional cleanup suggestions |
+| POST | `/api/embed3/pages/{id}/import-texts/apply` | `{token, includeCleanup?}`; apply an unchanged preview proposal |
+| GET | `/api/embed3/import-preview/{key}.jpg` | content-keyed page preview, at most 1600 px long edge |
 | GET | `/api/embed3/export/status` | which `embed-v3/` PNGs already exist |
 | POST | `/api/embed3/export` | `{pageIds, overwrite}` → queue PNG export |
 | GET | `/api/organize/info` | `final/` folder counts |
@@ -653,7 +687,7 @@ and mask round-trips, text seeding and right-edge anchoring, Kontext crop
 planning, UI-graph workflow conversion, and a PSD round-trip parsed back with
 `psd-tools` (a dev dependency) to prove the type layers and masks are readable.
 Step 5b covers bubble flood fill with hole filling, selection union/subtraction,
-replayable fills, top-centre import anchors with exact line breaks, render-cache
+replayable fills, source-centred smart import with exact explicit line breaks, render-cache
 invalidation, rotation around the top-centre anchor, border rings and flattened
 PNG export. Step 6 covers grayscale detection/conversion, JPEG compression and size caps,
 `x`/`xc` pairing across extensions, split input priority, merge keep/run rules

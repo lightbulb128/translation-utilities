@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-11 (unified launcher and model downloads)
+Last updated: 2026-11-11 (incremental current-page OCR/translation and clear OCR text)
 
 ## What this is
 
@@ -44,7 +44,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1 download_models     # prefetch Koharu, Baberu OCR and Manga OCR
 .\dev.ps1                     # compatibility wrapper for run.ps1 dev
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (204 collected)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (229 collected; known launcher failure below)
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
@@ -87,7 +87,8 @@ backend/app/
   embed_config.py embed.json (ComfyUI url/workflow, font, text size) defaults
   embed3/       step 5b: fonts.py (inventory/faces), text.py (HarfBuzz layout),
                raster.py (selections/fills), store.py (documents/caches),
-               render.py (flatten + PNG export)
+               render.py (flatten + PNG export), smart.py (source analysis,
+               segmented wrapping and font-metric fitting)
   embed3_api.py   step 5b /api/embed3 routes (router mounted by main.py)
   font_info.py    CLI: resolved PostScript name + font type/script for a font
   comfy.py     ComfyUI adapter: UI->API workflow conversion, queue, poll, crop plan
@@ -176,8 +177,14 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   treat them as a precise glyph cutout. `clear-detection` deletes the files and the
   record. Serve them through `/api/translate/pages/{id}/mask?kind=`, and remember
   the content-stamp rule: consumers must append `?v=<sourceVersion>` (see
-  `api.translateMaskUrl`), because the route sets a one-year cache header. Nothing
-  in Step 5/5b consumes them yet.
+  `api.translateMaskUrl`), because the route sets a one-year cache header.
+  Koharu also preserves content-keyed per-instance masks in that directory:
+  `TranslateBubble.detection` records the source stamp, original box, score,
+  text-mask asset and containing balloon-mask asset. Identity survives reading
+  order changes; multiple entries may share a balloon. Step 5b uses these instance
+  associations, not union masks; moved boxes or stale sources must not reuse them.
+  Clearing detection clears the associations and instance files, including on
+  retained human-edited entries. Already accepted Embed v3 masks are independent.
 - **Local models are optional and lazily loaded.** `backend/app/vision/` must not
   import torch/onnxruntime at module import time — `registry.py` reports
   availability with `importlib.util.find_spec` and only `_ensure()` imports the
@@ -218,7 +225,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   (source), one raster edit layer, and separate text layers. The layer list lives
   in the left panel; the right panel holds the selection tools and the text
   settings. The text settings never disappear: with no text layer selected they
-  edit the default style used by `New text` and translation import. Bubble and
+  edit the default style used by `New text`; smart import uses only its font. Bubble and
   rectangle
   selections union (Alt subtracts) and `Fill` paints the *current* selection; the
   selection survives a fill until `Deselect`. Fills are stored as a replayable op
@@ -249,9 +256,28 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   border rings; any change marks it `needRender` and the editor re-renders it after
   a ~300 ms debounce (there is no manual Render button; *Render pending* in the top
   bar retries layers whose render failed). Dragging draws the cached bitmap
-  at ~45 % opacity and never re-renders. Imported translations keep their typed
-  line breaks and anchor the rendered block's **top-centre** on the annotation
-  box's top-centre, using the last text style edited.
+  at ~45 % opacity and never re-renders. Imported translations keep explicit typed
+  line breaks. `smart.py` infers direction, scale, line pitch, small rotation and
+  colour from source pixels, then uses local jieba segmentation, punctuation
+  penalties and the actual font metrics to wrap and fit the translation. Placement
+  favours the original text centre while checking ink against the safe balloon
+  interior (box fallback). Never inherit operator size, colour, orientation,
+  rotation, spacing, ligatures or borders during import.
+- **Step 5b smart import is preview/apply.** Import previews do not save proposed
+  text or fills. They show at most 1600 px previews, warnings and an opt-in cleanup
+  checkbox. Apply validates the source, font, translation snapshot and embedding
+  document before an atomic write; the UI blocks competing edits while reviewing
+  and records the apply in undo history. Existing layers are skipped unless the
+  operator explicitly requests re-layout, which replaces typography and position.
+  Safe uniform backgrounds get solid-fill suggestions; shared balloons, textured
+  backgrounds and missing/unsafe masks require manual cleanup.
+- **Step 5b cleanup stays on one raster layer.** Mask selections reference immutable
+  SHA-256 assets under `embed-v3/masks/`, not disposable caches or live translation
+  masks. Fill replay, preview, export and prefix-cached selections all use the same
+  asset loader. Each fill can be hidden or deleted from the history list.
+  `Embed3PageDoc.rasterVersion` is derived from source and fills/opacity, never
+  trusted from the client or persisted. Raster-preview URLs include it so a reload
+  cannot reuse pre-cleanup pixels when the local preview counter resets.
 - **Step 5b rotation is around the top-centre.** `_rotate_about_top_centre` returns
   the anchor offset inside the rotated bitmap; both the editor and the exporter
   place the bitmap with `anchorX - anchorOffsetX`, `y - anchorOffsetY`. Do not use
@@ -492,11 +518,20 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `JobBar` ticks live while a job runs and keeps the total duration visible after
   it finishes (Step 2 keeps the finished bar briefly; Step 4 until dismissed).
 - Step 4 batch safety: every phase warns before rewriting existing work. Per-page
-  detect/OCR/translate ask first when the page already has regions, text or
-  translations; all-page buttons ask with the number of pages/regions affected.
+  detection asks first when the page already has regions; current-page OCR fills
+  only empty original text, and current-page translation fills only empty
+  translations with nonempty original text (including on retry). Existing text
+  and unlocked translations are not replaced by these current-page actions.
+  All-page buttons retain their existing confirmation/overwrite behavior.
   Human-added or edited regions, typed text and locked translations are always
   kept; "Clear detection" (keeps human/edited regions) and "Clear translations"
   reset the current page.
+- Step 4 **Clear OCR text** confirms before emptying all original text, including
+  manual edits, and resets OCR metadata. Boxes, edit flags, translations and their
+  locks remain unchanged; empty edited boxes are eligible for the fill-missing
+  OCR action. Per-region re-OCR is still an explicit replacement operation.
+  `/api/translate/run` uses `missingOnly` for per-entry fill-missing behavior,
+  separate from the existing whole-page `skipTranslated` option.
 - Step 4 three-phase pipeline: bubble detection, OCR and translation are
   independently runnable for the current page or every page, each with its own
   model selector. Detection uses the local Koharu Layout RF-DETR Seg 2XL model
@@ -507,12 +542,13 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   disables a model whose packages are missing. Verified on a colour cover and
   interior pages: ~2 s/page detection on a 5070 Ti, ~0.8 s/crop Baberu,
   ~0.1 s/crop manga-ocr.
-- Step 4 layout masks are kept for later embedding work: detection writes one union
+- Step 4 layout masks are kept for embedding work: detection writes one union
   1-bit PNG per class (`translate/masks/<page>.text|bubble|panel.png`, 3–7 KB each)
   and records their size in the page sidecar; `/api/translate/pages/{id}/mask?kind=`
   serves them, and clearing detection deletes them. They sit at the detector's
-  working resolution (e.g. 1085×1600), which is right for a dilate+blur inpaint seed
-  and for balloon-shaped fills, not for glyph-perfect cutouts.
+  working resolution (e.g. 1085×1600), not glyph-perfect cutouts. Per-instance masks
+  and containing-balloon associations are also persisted on translation entries;
+  Step 5b uses these for source-guided layout and conservative solid-fill cleanup.
 - Step 4 benchmarking: `python -m app.bench_vision <image>` runs the production
   detection request against every `models.json` profile and reports latency,
   tokens, regions and proxy size; `--models/--repeat/--timeout/--json` tune it.
@@ -576,10 +612,17 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   vertical/horizontal shaping, top-centre-anchored rotation, `liga`/`dlig` toggle,
   multiple pixel-width border rings, layer ordering/visibility/opacity, automatic
   render on every change (with a retry action for stale layers), and translation
-  import that keeps typed line breaks and the last-used style. Raster and text
+  smart import that keeps explicit line breaks and inherits only the chosen font.
+  Raster and text
   layers both have their own
   opacity. Export flattens to `embed-v3/<page>.png` as grayscale or RGB and
   auto-renders dirty layers first.
+- Step 5b smart import: source-derived typography and colour, Chinese segmented
+  wrapping with punctuation penalties, actual-font fitting against balloon masks,
+  non-destructive preview/apply with stale-proposal rejection and undo, optional
+  safe solid fills stored as independent immutable masks, and per-fill hide/delete
+  history. Older documents use box fitting until re-detected; model-based inpainting
+  and real-page accuracy tuning remain deferred.
 - Step 5b performance: on a real 4262×6052 page a bubble click answers in ~0.1–0.15 s
   (a click that grabs the whole paper background selects ~21 M pixels and takes
   ~0.3–0.5 s), a rectangle click in ~0.07 s, and a repeated selection (page reload,
@@ -640,7 +683,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 204 backend tests (launcher arguments/help, model prefetch/cache/environment/
+- 229 backend tests (launcher arguments/help, model prefetch/cache/environment/
   failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
@@ -650,7 +693,10 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   plugin sidecar's plan/remove/mark contract and prompt extraction, step 5b
   bubble/hole selection, union/subtract, bounding-box mask parity with a
   full-page computation, prefix-cached selection masks, replayable fills,
-  top-centre import,
+  source-centred smart import, instance identity through deduplication/reading order,
+  segmented wrapping and explicit breaks, ignored operator styles, inferred
+  orientation/rotation/colour, ink containment, missing-glyph errors, optional
+  cleanup snapshots and replay, preview cancellation and stale-proposal rejection,
   render-cache invalidation, rotation anchoring, border rings and PNG export,
   step 6
   grayscale/compression/split/merge/run-all, step 7 selection/censored exclusion,
@@ -660,9 +706,18 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   create/append/login-guard flows, and cookie parsing/injection).
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
+  Latest full backend run: 228 passed, one pre-existing failure in
+  `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
+  from HEAD. The 54 embedding/vision tests pass; frontend build passes with the
+  existing bundle-size warning.
+  Synthetic-page browser checks cover preview/cancel/apply, font-only import,
+  fill visibility/deletion, import undo/redo and persistence after reload.
 
 ### TODO
 
+- **Existing launcher test mismatch**: the launcher test and old compatibility
+  documentation still reference the removed `dev.ps1`; reconcile that separately
+  from smart import.
 - **Step 3 `/clean`**: deliberately out of scope  Ea Photoshop batch action does
   levels, background flattening and speck removal better than a hand-rolled page.
   The index page no longer lists it.
@@ -677,19 +732,19 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   (the detector order is geometric, ellipsis-only bubbles are not detected at the
   recommended thresholds), an "unload local models" action to free VRAM, and OCR
   for a hand-drawn selection without re-detecting the page.
-- **Wire the saved layout masks into embed**: Step 5 could seed removal boxes from
-  detected text regions and constrain a Comfy patch to the bubble mask; Step 5b
-  could offer "use detected bubble" instead of a flood-fill click. The masks exist
-  now (`translate/masks/`, `api.translateMaskUrl`) — the missing work is the UI and
-  a decision on whether automatic seeding replaces the current manual-boxing rule.
-  Use them with dilate + blur, and never as a glyph cutout.
+- **Step 5 layout-mask integration**: seed removal boxes from detected text regions
+  and constrain Comfy patches to balloon masks after deciding how this interacts
+  with manual boxing. Step 5b now consumes associated instance masks for layout
+  and optional solid fills; an independent "use detected balloon" selection action
+  remains optional. Never treat detector masks as glyph cutouts.
 - **Step 5 follow-ups**: per-text-block font/size presets, a "hide text" toggle for
   comparing against the scan, undo/redo for layer and mask edits, and batch
   removal across pages.
-- **Step 5b follow-ups**: a per-fill history list (not only Ctrl+Z), cache
-  garbage-collection for superseded text/preview/selection files, a real-page pass
-  on colour covers and dense dialogue pages, and an optional "keep stale bitmap
-  visible" editing mode. The "complete rasters are flattened" limitation is
+- **Step 5b follow-ups**: model-based inpainting saved as immutable patch assets,
+  finer glyph-mask refinement, furigana filtering, shared-balloon joint fitting,
+  a real-page pass to tune source analysis and wrapping on colour covers and dense
+  dialogue, cache/obsolete-instance/proposal garbage collection, and an optional
+  "keep stale bitmap visible" editing mode. The "complete rasters are flattened" limitation is
   deliberate: exporting editable PSD text would be a new tool, not a tweak.
 - **Step 6 follow-ups**: per-platform presets (quality / max KB / target), output
   thumbnails for each generated folder, and a dry-run report that lists the merge

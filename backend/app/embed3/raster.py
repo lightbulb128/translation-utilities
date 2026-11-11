@@ -8,7 +8,7 @@ the fill records the selection it used, so replaying the page is deterministic.
 from __future__ import annotations
 
 import math
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 import cv2
 import numpy as np
@@ -18,6 +18,7 @@ from ..models import Embed3SelectionOp
 from .text import parse_color
 
 SELECTION_TINT = (56, 132, 255, 112)
+MaskLoader = Callable[[str], np.ndarray]
 
 
 def source_rgb(image: Image.Image) -> np.ndarray:
@@ -91,17 +92,36 @@ def rect_mask(shape: tuple[int, int], op: Embed3SelectionOp) -> np.ndarray:
     return mask
 
 
-def op_mask(image: np.ndarray, op: Embed3SelectionOp) -> np.ndarray:
+def op_mask(
+    image: np.ndarray, op: Embed3SelectionOp, mask_loader: MaskLoader | None = None
+) -> np.ndarray:
+    if op.kind == "mask":
+        if mask_loader is None or op.mask is None:
+            raise ValueError("saved mask selections require an asset loader")
+        patch = mask_loader(op.mask)
+        if patch.shape != (op.h, op.w):
+            raise ValueError("saved mask dimensions do not match the selection")
+        if op.x >= image.shape[1] or op.y >= image.shape[0]:
+            raise ValueError("saved mask selection is outside the page")
+        out = np.zeros(image.shape[:2], dtype=bool)
+        x1 = min(image.shape[1], op.x + op.w)
+        y1 = min(image.shape[0], op.y + op.h)
+        if x1 > op.x and y1 > op.y:
+            out[op.y:y1, op.x:x1] = patch[:y1 - op.y, :x1 - op.x]
+        return out
     if op.kind == "rect":
         return rect_mask(image.shape[:2], op)
     return bubble_mask(image, op)
 
 
-def selection_mask(image: np.ndarray, selection: Sequence[Embed3SelectionOp]) -> np.ndarray:
+def selection_mask(
+    image: np.ndarray, selection: Sequence[Embed3SelectionOp],
+    mask_loader: MaskLoader | None = None,
+) -> np.ndarray:
     height, width = image.shape[:2]
     mask = np.zeros((height, width), bool)
     for op in selection:
-        step = op_mask(image, op)
+        step = op_mask(image, op, mask_loader)
         if op.subtract:
             mask &= ~step
         else:
@@ -128,7 +148,10 @@ def resolve_color(image: np.ndarray, mask: np.ndarray, color: str) -> tuple[int,
     return parse_color(str(color))
 
 
-def fill_array(image: Image.Image, fills: Iterable, opacity: float = 1.0) -> np.ndarray:
+def fill_array(
+    image: Image.Image, fills: Iterable, opacity: float = 1.0,
+    mask_loader: MaskLoader | None = None,
+) -> np.ndarray:
     """Replay fills in order, resolving 'sample' against the pixels at that step.
 
     ``opacity`` blends the finished raster layer over the untouched source, which
@@ -141,10 +164,12 @@ def fill_array(image: Image.Image, fills: Iterable, opacity: float = 1.0) -> np.
         return source
     pixels = source.copy()
     for fill in steps:
+        if not getattr(fill, "visible", True):
+            continue
         selection = list(getattr(fill, "selection", []) or [])
         if not selection:
             continue
-        mask = selection_mask(pixels, selection)
+        mask = selection_mask(pixels, selection, mask_loader)
         if not mask.any():
             continue
         pixels[mask] = resolve_color(pixels, mask, str(getattr(fill, "color", "sample")))

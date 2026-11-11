@@ -26,6 +26,8 @@ type Props = {
   onTranslateAll: () => void
   canClearDetection: boolean
   canClearTranslation: boolean
+  canClearOcr: boolean
+  onClearOcr: () => void
   onClearDetection: () => void
   onClearTranslation: () => void
 }
@@ -64,6 +66,8 @@ export function TranslateControls({
   onTranslateAll,
   canClearDetection,
   canClearTranslation,
+  canClearOcr,
+  onClearOcr,
   onClearDetection,
   onClearTranslation,
 }: Props) {
@@ -174,6 +178,11 @@ export function TranslateControls({
             <ScanText size={12} /> All pages
           </button>
         </div>
+        {canClearOcr ? (
+          <button type="button" onClick={onClearOcr} disabled={busy} className={clearClass}>
+            <Eraser size={12} /> Clear OCR text
+          </button>
+        ) : null}
       </section>
 
       <section className="space-y-3 border-b border-ink-800 px-4 py-3">
@@ -222,7 +231,9 @@ export function TranslateControls({
         </label>
         {testMessage ? <p role="status" className="text-[10px] text-ink-400">{testMessage}</p> : null}
         <div className="grid grid-cols-2 gap-2">
-          <button type="button" onClick={onTranslateCurrent} disabled={!translateReady} className={primaryClass}>
+          <button type="button" onClick={onTranslateCurrent} disabled={!translateReady}
+            title="Translate regions with original text and no translation; existing translations are kept"
+            className={primaryClass}>
             <Languages size={12} /> This page
           </button>
           <button

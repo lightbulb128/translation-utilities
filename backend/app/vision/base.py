@@ -24,6 +24,8 @@ class LayoutRegion:
     kind: str = "outside_bubble"
     source: str = "text"
     score: float = 0.0
+    text_mask: np.ndarray | None = field(default=None, repr=False, compare=False)
+    bubble_mask: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     def as_box(self) -> dict[str, int]:
         return {"x": self.x, "y": self.y, "w": self.w, "h": self.h}

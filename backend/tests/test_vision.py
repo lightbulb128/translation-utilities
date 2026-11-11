@@ -9,7 +9,7 @@ from PIL import Image
 
 from app.jobs import Job
 from app.models import TranslateBubble
-from app.translate import clear_detection, detect_page_layout, ocr_pages
+from app.translate import clear_detection, clear_ocr, detect_page_layout, ocr_pages
 from app.translate_store import TranslateStore
 from app.vision import registry, vision_status
 from app.vision.base import LayoutMasks, LayoutRegion, LayoutResult
@@ -229,6 +229,44 @@ def test_layout_detection_without_masks_keeps_the_sidecar_clean(tmp_path: Path) 
     assert store.load_document("01").masks == {}
 
 
+def test_koharu_instances_stay_associated_through_deduplication_and_reading_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from app.vision.layout import KoharuLayoutDetector
+
+    store = make_store(tmp_path)
+    boxes = np.array([
+        [25, 50, 180, 400], [220, 50, 375, 400],
+        [70, 120, 130, 240], [70, 120, 130, 240], [250, 120, 310, 240],
+    ])
+    masks = np.zeros((5, 300, 200), dtype=bool)
+    for index, (left, top, right, bottom) in enumerate(boxes):
+        masks[index, top // 2:bottom // 2, left // 2:right // 2] = True
+    predictions = SimpleNamespace(
+        xyxy=boxes, mask=masks, class_id=np.array([2, 2, 0, 1, 0]),
+        confidence=np.array([0.95, 0.95, 0.9, 0.6, 0.9]),
+    )
+    model = SimpleNamespace(predict=lambda *args, **kwargs: predictions)
+    monkeypatch.setattr(KoharuLayoutDetector, "_ensure_model", lambda self: model)
+    detect_page_layout(store, store.page("01"), KoharuLayoutDetector())
+    entries = store.load_document("01").bubbles
+    assert len(entries) == 2
+    assert [entry.box.x for entry in entries] == [250, 70]
+    for entry in entries:
+        detection = entry.detection
+        assert detection is not None
+        assert detection.textMask is not None and detection.bubbleMask is not None
+        assert detection.source == "text"
+        assert detection.textMask.width == 400
+        with Image.open(tmp_path / "translate" / detection.textMask.file) as mask:
+            assert mask.getpixel((entry.box.x + 10, entry.box.y + 10)) != 0
+            assert mask.getpixel((80 if entry.box.x == 250 else 260, 140)) == 0
+        with Image.open(tmp_path / "translate" / detection.bubbleMask.file) as mask:
+            assert mask.getpixel((entry.box.x + 10, entry.box.y + 10)) != 0
+            assert mask.getpixel((80 if entry.box.x == 250 else 260, 140)) == 0
+
+
 def test_layout_detection_keeps_human_regions_and_clamps_boxes(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     document = store.load_document("01")
@@ -289,6 +327,41 @@ def test_ocr_page_overwrites_ai_text_but_keeps_edits(tmp_path: Path) -> None:
     assert by_id["read"].edited is False
     assert by_id["edited"].text == "手で直した"
     assert recognizer.crops == 1
+
+
+def test_missing_ocr_includes_empty_edited_boxes_and_whitespace(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    document.bubbles = [
+        bubble("human", 0, " \n ", origin="human", edited=True),
+        bubble("existing", 1, "already read"),
+    ]
+    store.save_document("01", document)
+    recognizer = FakeRecognizer(lambda _: "new OCR")
+    ocr_pages(store, ["01"], Job("translate-ocr"), recognizer, skip_existing=True)
+    saved = store.load_document("01")
+    assert [entry.text for entry in saved.bubbles] == ["new OCR", "already read"]
+    assert saved.bubbles[0].origin == "human" and saved.bubbles[0].edited
+    assert recognizer.crops == 1
+
+
+def test_clear_ocr_preserves_regions_translations_and_edit_flags(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    document.bubbles = [bubble("human", 0, "manual", origin="human", edited=True)]
+    document.bubbles[0].translation = "existing translation"
+    document.bubbles[0].translationLocked = True
+    document.ocrModel = "old-ocr"
+    document.ocrPromptVersion = "old-prompt"
+    before = document.bubbles[0].model_dump()
+    store.save_document("01", document)
+    cleared = clear_ocr(store, "01")
+    assert cleared.bubbles[0].model_dump() == {**before, "text": ""}
+    assert cleared.ocrModel is None and cleared.ocrPromptVersion is None
+    assert store.load_document("01").bubbles[0].text == ""
+    recognizer = FakeRecognizer(lambda _: "read again")
+    ocr_pages(store, ["01"], Job("translate-ocr"), recognizer, skip_existing=True)
+    assert store.load_document("01").bubbles[0].text == "read again"
 
 
 def test_ocr_failure_is_reported_per_page(tmp_path: Path) -> None:

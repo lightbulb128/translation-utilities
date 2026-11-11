@@ -1,4 +1,4 @@
-import { Download, Eye, EyeOff, Languages, Layers, Lock, Plus, Type } from 'lucide-react'
+import { Download, Eye, EyeOff, Languages, Layers, Lock, Plus, Trash2, Type } from 'lucide-react'
 import type { Embed3ExportStatus, Embed3PageDoc, Embed3PageInfo } from '../api'
 
 type Props = {
@@ -16,6 +16,8 @@ type Props = {
   onNewText: () => void
   onImport: () => void
   onImportOverwrite: (value: boolean) => void
+  onToggleFill: (id: string) => void
+  onDeleteFill: (id: string) => void
   onExportScope: (scope: 'page' | 'all') => void
   onExport: () => void
 }
@@ -63,11 +65,11 @@ export function Embed3LayersPanel(props: Props) {
             title={
               page.translatedCount === 0
                 ? 'No translated bubbles on this page yet'
-                : 'Create text layers from the Step 4 translations of this page'
+                : 'Preview automatic layout using only the selected font, not the current text style'
             }
             className="flex flex-1 items-center justify-center gap-1 rounded-md border border-ink-700 bg-ink-850 px-2 py-1.5 text-[11px] text-ink-300 hover:border-ink-500 hover:text-ink-0 disabled:opacity-50"
           >
-            <Languages size={12} /> Import ({page.translatedCount})
+            <Languages size={12} /> Smart import ({page.translatedCount})
           </button>
         </div>
         <label className="mt-2 flex items-start gap-1.5 text-[10px] leading-snug text-ink-500">
@@ -77,7 +79,7 @@ export function Embed3LayersPanel(props: Props) {
             checked={props.importOverwrite}
             onChange={(event) => props.onImportOverwrite(event.target.checked)}
           />
-          update text of layers imported before
+          re-layout previously imported layers (replaces their text, position and style)
         </label>
       </div>
 
@@ -120,6 +122,26 @@ export function Embed3LayersPanel(props: Props) {
             </button>
           </div>
         </li>
+
+        {[...doc.fills].reverse().map((fill) => (
+          <li key={fill.id} className="flex items-center gap-2 py-1 pl-9 pr-4 text-[10px] text-ink-500">
+            <span className="min-w-0 flex-1 truncate">
+              {fill.bubbleId ? 'Auto cleanup' : 'Manual fill'} · {fill.color}
+            </span>
+            <button type="button" disabled={props.busy}
+              title={fill.visible === false ? 'Show fill' : 'Hide fill'}
+              aria-label={fill.visible === false ? 'Show fill' : 'Hide fill'}
+              onClick={() => props.onToggleFill(fill.id)}
+              className="hover:text-ink-0 disabled:opacity-40">
+              {fill.visible === false ? <EyeOff size={12} /> : <Eye size={12} />}
+            </button>
+            <button type="button" disabled={props.busy} title="Delete fill" aria-label="Delete fill"
+              onClick={() => props.onDeleteFill(fill.id)}
+              className="hover:text-red-400 light:hover:text-red-600 disabled:opacity-40">
+              <Trash2 size={12} />
+            </button>
+          </li>
+        ))}
 
         {orderedTexts.length === 0 && (
           <li className="px-4 py-3 text-center text-[10px] leading-relaxed text-ink-500">

@@ -42,6 +42,7 @@ export function TranslatePage() {
   const [testMessage, setTestMessage] = useState<string | null>(null)
   const [job, setJob] = useState<Job | null>(null)
   const [lastJobAction, setLastJobAction] = useState<'detect' | 'ocr' | 'translate' | null>(null)
+  const [lastMissingOnly, setLastMissingOnly] = useState(false)
   const [ocrTargetId, setOcrTargetId] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [opening, setOpening] = useState(false)
@@ -67,6 +68,7 @@ export function TranslatePage() {
   const hasTranslations = Boolean(
     document && document.bubbles.some((bubble) => bubble.translation.trim() !== ''),
   )
+  const hasOcrText = Boolean(document?.bubbles.some((bubble) => bubble.text.trim() !== ''))
   const failedJobPages = job?.result?.failedPageIds
   const retryable = Array.isArray(failedJobPages) && failedJobPages.length > 0
 
@@ -407,7 +409,7 @@ export function TranslatePage() {
       operation: 'detect' | 'translate' | 'ocr',
       pageIds: string[],
       bubbleId?: string,
-      options?: { skipExisting?: boolean },
+      options?: { skipExisting?: boolean; missingOnly?: boolean },
     ) => {
       if (!pageIds.length || (job && (job.status === 'queued' || job.status === 'running'))) return
       if ((operation === 'detect' && detectorId === 'llm') || (operation === 'ocr' && ocrModelId === 'llm')) {
@@ -425,13 +427,14 @@ export function TranslatePage() {
       try {
         await flushDirty()
         setLastJobAction(operation)
+        setLastMissingOnly(options?.missingOnly ?? false)
         if (operation === 'ocr' && bubbleId) setOcrTargetId(bubbleId)
         else if (operation === 'ocr') setOcrTargetId(null)
         const started =
           operation === 'detect'
             ? await api.detectPages(pageIds, detectorId, selectedModelId, options?.skipExisting ?? false)
             : operation === 'translate'
-              ? await api.runTranslation(pageIds, contextPages, selectedModelId, options?.skipExisting ?? false)
+              ? await api.runTranslation(pageIds, contextPages, selectedModelId, options?.skipExisting ?? false, options?.missingOnly ?? false)
               : bubbleId
                 ? await api.reocrBubble(pageIds[0], bubbleId, ocrModelId, selectedModelId)
                 : await api.ocrPages(pageIds, ocrModelId, selectedModelId, options?.skipExisting ?? false)
@@ -448,7 +451,7 @@ export function TranslatePage() {
       operation: 'detect' | 'translate' | 'ocr',
       pageIds: string[],
       bubbleId?: string,
-      options?: { skipExisting?: boolean },
+      options?: { skipExisting?: boolean; missingOnly?: boolean },
     ) => {
       if (!pageIds.length || (job && (job.status === 'queued' || job.status === 'running'))) return
       const skipExisting = options?.skipExisting ?? false
@@ -513,7 +516,7 @@ export function TranslatePage() {
             return
           }
         }
-        if (operation === 'translate') {
+        if (operation === 'translate' && !options?.missingOnly) {
           const translated = single
             ? targetDocument
               ? targetDocument.bubbles.filter((bubble) => bubble.translation.trim() !== '').length
@@ -632,11 +635,11 @@ export function TranslatePage() {
     const pageIds = job.result.failedPageIds.filter((id): id is string => typeof id === 'string')
     if (lastJobAction === 'detect') void startOperation('detect', pageIds)
     if (lastJobAction === 'ocr') void startOperation('ocr', pageIds, undefined, { skipExisting: true })
-    if (lastJobAction === 'translate') void startOperation('translate', pageIds)
-  }, [job, lastJobAction, startOperation])
+    if (lastJobAction === 'translate') void startOperation('translate', pageIds, undefined, { missingOnly: lastMissingOnly })
+  }, [job, lastJobAction, lastMissingOnly, startOperation])
 
   const clearPageArtifacts = useCallback(
-    async (kind: 'detection' | 'translation') => {
+    async (kind: 'detection' | 'translation' | 'ocr') => {
       if (!currentId) return
       const pageId = currentId
       setConfirmAction(null)
@@ -650,6 +653,7 @@ export function TranslatePage() {
           return next
         })
         if (kind === 'detection') await api.clearTranslateDetection(pageId)
+        else if (kind === 'ocr') await api.clearTranslateOcr(pageId)
         else await api.clearTranslateTranslation(pageId)
         await refreshAnnotations([pageId])
       } catch (error) {
@@ -799,12 +803,22 @@ export function TranslatePage() {
           onOcrModelChange={setOcrModelId}
           onDetectCurrent={() => currentId && runOperation('detect', [currentId])}
           onDetectAll={() => runOperation('detect', info.pages.map((item) => item.id))}
-          onOcrCurrent={() => currentId && runOperation('ocr', [currentId])}
+          onOcrCurrent={() => currentId && runOperation('ocr', [currentId], undefined, { skipExisting: true })}
           onOcrAll={() => runOperation('ocr', info.pages.map((item) => item.id))}
-          onTranslateCurrent={() => currentId && runOperation('translate', [currentId])}
+          onTranslateCurrent={() => currentId && runOperation('translate', [currentId], undefined, { missingOnly: true })}
           onTranslateAll={() => runOperation('translate', info.pages.map((item) => item.id))}
           canClearDetection={hasAiDetection}
           canClearTranslation={hasTranslations}
+          canClearOcr={hasOcrText}
+          onClearOcr={() =>
+            setConfirmAction({
+              title: 'Clear OCR text?',
+              message:
+                'Empties all original text on this page, including manually edited text. Boxes, translations and their locks are kept. OCR can then read the empty boxes again.',
+              confirmLabel: 'Clear OCR text',
+              confirm: () => void clearPageArtifacts('ocr'),
+            })
+          }
           onClearDetection={() =>
             setConfirmAction({
               title: 'Clear detection results?',

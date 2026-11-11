@@ -92,6 +92,15 @@ class TranslateMaskAsset(BaseModel):
     height: int = Field(ge=1)
 
 
+class TranslateDetection(BaseModel):
+    sourceVersion: str
+    box: TranslateBox
+    source: str = "text"
+    score: float = 0.0
+    textMask: Optional[TranslateMaskAsset] = None
+    bubbleMask: Optional[TranslateMaskAsset] = None
+
+
 class TranslateBubble(BaseModel):
     id: str
     box: TranslateBox
@@ -103,6 +112,7 @@ class TranslateBubble(BaseModel):
     translationLocked: bool = True
     origin: Literal["human", "ai"] = "human"
     edited: bool = False
+    detection: Optional[TranslateDetection] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -202,6 +212,7 @@ class TranslateRequest(BaseModel):
     contextPages: int = Field(default=3, ge=0, le=50)
     modelId: str = Field(min_length=1)
     skipTranslated: bool = False
+    missingOnly: bool = False
 
 
 class LLMModelOption(BaseModel):
@@ -373,7 +384,8 @@ class EmbedServiceStatus(BaseModel):
 class Embed3SelectionOp(BaseModel):
     """One additive or subtractive selection step in source-pixel coordinates."""
 
-    kind: Literal["bubble", "rect"] = "bubble"
+    kind: Literal["bubble", "rect", "mask"] = "bubble"
+    mask: Optional[str] = None
     x: int = Field(ge=0)
     y: int = Field(ge=0)
     w: int = Field(default=1, ge=1)
@@ -381,6 +393,15 @@ class Embed3SelectionOp(BaseModel):
     tolerance: int = Field(default=32, ge=0, le=255)
     grow: int = Field(default=0, ge=0, le=32)
     subtract: bool = False
+
+    @model_validator(mode="after")
+    def validate_mask(self):
+        if self.kind == "mask" and (
+            self.mask is None or len(self.mask) != 64
+            or any(char not in "0123456789abcdef" for char in self.mask)
+        ):
+            raise ValueError("mask selections require a SHA-256 asset key")
+        return self
 
 
 class Embed3Border(BaseModel):
@@ -395,6 +416,8 @@ class Embed3FillOp(BaseModel):
     id: str
     color: str = "sample"
     selection: list[Embed3SelectionOp] = Field(default_factory=list)
+    bubbleId: Optional[str] = None
+    visible: bool = True
 
 
 class Embed3TextLayer(BaseModel):
@@ -432,6 +455,7 @@ class Embed3PageDoc(BaseModel):
     pageId: str
     sourceFile: str
     sourceVersion: str = ""
+    rasterVersion: str = ""
     # Opacity of the single raster edit layer when composited over the scan.
     rasterOpacity: float = Field(default=1.0, ge=0.0, le=1.0)
     selection: list[Embed3SelectionOp] = Field(default_factory=list)
@@ -459,15 +483,8 @@ class Embed3FillRequest(BaseModel):
 
 class Embed3ImportRequest(BaseModel):
     fontId: str = Field(min_length=1)
-    fontSize: float = Field(default=48.0, gt=0)
-    color: str = "#000000"
-    vertical: bool = True
-    rotation: float = 0.0
-    features: list[str] = Field(default_factory=list)
-    lineHeight: float = Field(default=1.05, gt=0)
-    letterSpacing: float = 0.0
-    borders: list[Embed3Border] = Field(default_factory=list)
     overwrite: bool = False
+    preview: bool = False
 
 
 class Embed3Font(BaseModel):
@@ -520,6 +537,16 @@ class Embed3ImportResult(BaseModel):
     created: list[str] = Field(default_factory=list)
     updated: list[str] = Field(default_factory=list)
     document: Embed3PageDoc
+    warnings: list[str] = Field(default_factory=list)
+    cleanup: list[Embed3FillOp] = Field(default_factory=list)
+    token: str = ""
+    previewUrl: str = ""
+    cleanupPreviewUrl: str = ""
+
+
+class Embed3ImportApplyRequest(BaseModel):
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    includeCleanup: bool = False
 
 
 class Embed3ExportRequest(BaseModel):

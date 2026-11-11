@@ -71,7 +71,7 @@ export function Embed3Canvas(props: Props) {
 
   const baseUrl = showOriginal
     ? api.embed3SourceUrl(page.id, 'hi', previewVersion, page.sourceVersion)
-    : api.embed3PreviewUrl(page.id, 'hi', previewVersion, page.sourceVersion)
+    : api.embed3PreviewUrl(page.id, 'hi', previewVersion, `${page.sourceVersion}:${doc.rasterVersion}`)
   const pixelated = !!base && (page.width * view.scale) / base.naturalWidth > 1
 
   useEffect(() => {

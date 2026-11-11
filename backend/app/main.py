@@ -335,6 +335,17 @@ def clear_translate_translation(page_id: str) -> dict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@app.post("/api/translate/pages/{page_id}/clear-ocr")
+def clear_translate_ocr(page_id: str) -> dict:
+    store = translate_store()
+    try:
+        return translate_ops.clear_ocr(store, page_id).model_dump()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="unknown page") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.put("/api/translate/context")
 def save_translate_work_context(context: UpdateTranslateWorkContext) -> dict:
     try:
@@ -430,6 +441,7 @@ def translate_run(request: TranslateRequest) -> dict:
             current,
             provider,
             skip_translated=request.skipTranslated,
+            missing_only=request.missingOnly,
         ),
     )
     return job.snapshot()

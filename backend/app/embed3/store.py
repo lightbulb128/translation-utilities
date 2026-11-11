@@ -27,15 +27,21 @@ import numpy as np
 from .. import imaging
 from ..models import (
     Embed3PageDoc,
+    Embed3FillOp,
+    Embed3ImportRequest,
+    Embed3ImportResult,
     Embed3PageInfo,
     Embed3SelectionOp,
     Embed3TextLayer,
     Embed3WorkspaceInfo,
     TranslatePageDoc,
+    TranslateMaskAsset,
 )
 from ..workspace import IMAGE_EXTENSIONS, natural_key
 from . import raster
 from . import text as text_engine
+from . import smart
+from . import render as render_page
 from .fonts import font_stamp, registry
 
 PREVIEW_SIZES = {"thumb": 320, "mid": 1600, "hi": 3200}
@@ -178,10 +184,49 @@ class Embed3Store:
         return self.output_dir / f"{_safe_name(page_id)}.png"
 
     def text_cache_path(self, key: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{20}", key):
+            raise ValueError("invalid rendered text key")
         target = self.cache_dir / "text" / f"{key}.png"
         if not target.resolve().is_relative_to(self.cache_dir.resolve()):
             raise ValueError("text cache must stay inside the workspace")
         return target
+
+    def mask_asset_path(self, key: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{64}", key):
+            raise ValueError("invalid mask asset key")
+        target = self.output_dir / "masks" / f"{key}.png"
+        if not target.resolve().is_relative_to(self.root):
+            raise ValueError("mask assets must stay inside the workspace")
+        return target
+
+    def save_mask(self, mask: np.ndarray, x: int, y: int) -> Embed3SelectionOp:
+        rows, cols = np.nonzero(mask)
+        if not len(rows):
+            raise ValueError("cannot save an empty cleanup mask")
+        left, top = int(cols.min()), int(rows.min())
+        patch = mask[top:int(rows.max()) + 1, left:int(cols.max()) + 1]
+        key = hashlib.sha256(str(patch.shape).encode() + np.packbits(patch).tobytes()).hexdigest()
+        target = self.mask_asset_path(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with _lock_for(target):
+            if not target.is_file():
+                image = Image.fromarray(patch.astype(np.uint8) * 255).convert("1")
+                with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".png", delete=False) as temp:
+                    name = Path(temp.name)
+                try:
+                    image.save(name, format="PNG")
+                    name.replace(target)
+                finally:
+                    name.unlink(missing_ok=True)
+        return Embed3SelectionOp(kind="mask", mask=key, x=x + left, y=y + top, w=patch.shape[1], h=patch.shape[0])
+
+    def load_mask(self, key: str) -> np.ndarray:
+        with Image.open(self.mask_asset_path(key)) as image:
+            mask = np.asarray(image.convert("L")) > 0
+        actual = hashlib.sha256(str(mask.shape).encode() + np.packbits(mask).tobytes()).hexdigest()
+        if actual != key:
+            raise ValueError("saved cleanup mask is corrupt")
+        return mask
 
     def preview_path(self, page_id: str, size: str, version: str) -> Path:
         long_edge = PREVIEW_SIZES.get(size)
@@ -210,6 +255,9 @@ class Embed3Store:
             document.sourceVersion = self.source_version(page_id)
         for layer in document.texts:
             self.refresh_text_state(layer)
+        document.rasterVersion = hashlib.sha256(
+            self.composite_signature(page_id, document).encode("utf-8")
+        ).hexdigest()[:20]
         return document
 
     def refresh_text_state(self, layer: Embed3TextLayer) -> None:
@@ -238,13 +286,18 @@ class Embed3Store:
             if not layer.id or layer.id in seen:
                 raise ValueError(f"duplicate text layer id: {layer.id}")
             seen.add(layer.id)
+        for op in [*document.selection, *(op for fill in document.fills for op in fill.selection)]:
+            if op.kind == "mask" and op.mask is not None:
+                with Image.open(self.mask_asset_path(op.mask)) as mask:
+                    if mask.size != (op.w, op.h):
+                        raise ValueError("saved mask dimensions do not match the selection")
         if not document.sourceVersion:
             document.sourceVersion = self.source_version(page_id)
         target = self.document_path(page_id)
         target.parent.mkdir(parents=True, exist_ok=True)
         payload = document.model_dump_json(
             indent=2,
-            exclude={"texts": {"__all__": {"needRender"}}},
+            exclude={"rasterVersion": True, "texts": {"__all__": {"needRender"}}},
         )
         with _lock_for(target):
             _atomic_write(target, payload)
@@ -253,52 +306,186 @@ class Embed3Store:
     # ---------------------------------------------------------- translation
 
     def translated_bubbles(self, page_id: str) -> list:
-        path = self.translate_dir / f"{_safe_name(page_id)}.json"
-        if not path.is_file():
-            return []
-        try:
-            document = TranslatePageDoc.model_validate_json(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        return [bubble for bubble in document.bubbles if bubble.translation.strip()]
+        document = self.translation_document(page_id)
+        return [bubble for bubble in document.bubbles if bubble.translation.strip()] if document else []
 
-    def import_texts(self, page_id: str, request) -> tuple[list[str], list[str], Embed3PageDoc]:
+    def translation_document(self, page_id: str) -> TranslatePageDoc | None:
+        self.page(page_id)
+        path = self.translate_dir / f"{_safe_name(page_id)}.json"
+        if not path.resolve().is_relative_to(self.root):
+            raise ValueError("translation documents must stay inside the workspace")
+        if not path.is_file():
+            return None
+        return TranslatePageDoc.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def _detection_mask(
+        self, asset: TranslateMaskAsset | None, bounds: tuple[int, int, int, int], page: Embed3Page,
+    ) -> np.ndarray | None:
+        if asset is None:
+            return None
+        path = self.translate_dir / asset.file
+        if not path.resolve().is_relative_to(self.translate_dir.resolve()) or not path.resolve().is_relative_to(self.root):
+            raise ValueError("detection mask must stay inside the workspace translation directory")
+        with Image.open(path) as image:
+            if image.size != (asset.width, asset.height):
+                raise ValueError("detection mask dimensions do not match its metadata")
+            x, y, right, bottom = bounds
+            extent = (x * asset.width / page.width, y * asset.height / page.height,
+                      right * asset.width / page.width, bottom * asset.height / page.height)
+            crop = image.convert("L").transform(
+                (right - x, bottom - y), Image.Transform.EXTENT, extent, Image.Resampling.NEAREST,
+            )
+        return np.asarray(crop) > 0
+
+    def prepare_import(self, page_id: str, request: Embed3ImportRequest) -> Embed3ImportResult:
+        page = self.page(page_id)
+        version = self.source_version(page_id)
+        document_version = self.document_version(page_id)
         document = self.load_document(page_id)
+        if self.document_version(page_id) != document_version:
+            raise ValueError("embedding edits changed while preparing the import")
+        translation = self.translation_document(page_id)
+        result = Embed3ImportResult(created=[], updated=[], document=document)
+        if translation is None:
+            raise ValueError("this page has no translation document")
+        if translation.pageId != page_id or translation.sourceFile != page.name:
+            raise ValueError("translation page and source file must match")
+        if translation.sourceVersion and translation.sourceVersion != version:
+            raise ValueError("translation source has changed; review or re-detect the page before importing")
+        if document.sourceVersion != version:
+            raise ValueError("embedding source has changed; reopen and review the document before importing")
+        face = registry.face(request.fontId)
+        pixels = np.asarray(self.base_image(page_id))
         existing_by_bubble = {
             layer.bubbleId: layer for layer in document.texts if layer.bubbleId
         }
-        created: list[str] = []
-        updated: list[str] = []
-        for bubble in sorted(self.translated_bubbles(page_id), key=lambda item: item.order):
-            text = bubble.translation.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
-            if not text.strip():
+        for bubble in sorted(translation.bubbles, key=lambda item: item.order):
+            if not bubble.translation.strip():
                 continue
             existing = existing_by_bubble.get(bubble.id)
             if existing is not None and not request.overwrite:
                 continue
-            if existing is None:
-                existing = Embed3TextLayer(
-                    id=new_text_id(),
-                    anchorX=bubble.box.x + bubble.box.w / 2.0,
-                    y=float(bubble.box.y),
-                    bubbleId=bubble.id,
-                )
-                document.texts.append(existing)
-                created.append(existing.id)
+            box = bubble.box
+            pad_x, pad_y = max(8, box.w // 2), max(8, box.h // 2)
+            bounds = (max(0, box.x - pad_x), max(0, box.y - pad_y),
+                      min(page.width, box.x + box.w + pad_x), min(page.height, box.y + box.h + pad_y))
+            if bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
+                raise ValueError(f"translation region {bubble.id} is outside the source page")
+            detection = bubble.detection
+            valid = detection is not None and detection.sourceVersion == version and detection.box == box
+            text_asset = detection.textMask if valid and detection else None
+            balloon_asset = detection.bubbleMask if valid and detection else None
+            if not valid:
+                result.warnings.append(f"{bubble.order + 1}: No current instance association; re-detect to enable cleanup.")
+            shared = bool(balloon_asset and sum(
+                other.detection is not None and other.detection.bubbleMask == balloon_asset
+                for other in translation.bubbles
+            ) > 1)
+            analysis = smart.analyse(
+                pixels[bounds[1]:bounds[3], bounds[0]:bounds[2]], bubble, bounds[0], bounds[1],
+                self._detection_mask(text_asset, bounds, page),
+                self._detection_mask(balloon_asset, bounds, page),
+                shared_balloon=shared,
+            )
+            proposed = smart.fit_text(face, bubble, analysis)
+            proposed.id = existing.id if existing else new_text_id()
+            if existing:
+                proposed.name, proposed.visible, proposed.opacity = existing.name, existing.visible, existing.opacity
+                document.texts[document.texts.index(existing)] = proposed
+                result.updated.append(proposed.id)
             else:
-                updated.append(existing.id)
-            existing.text = text
-            existing.fontId = request.fontId
-            existing.fontSize = request.fontSize
-            existing.color = request.color
-            existing.vertical = request.vertical
-            existing.rotation = request.rotation
-            existing.features = list(request.features)
-            existing.lineHeight = request.lineHeight
-            existing.letterSpacing = request.letterSpacing
-            existing.borders = list(request.borders)
-            self.render_layer(existing)
-        return created, updated, self.save_document(page_id, document)
+                document.texts.append(proposed)
+                result.created.append(proposed.id)
+            self.render_layer(proposed)
+            result.warnings.extend(f"{bubble.order + 1}: {warning}" for warning in analysis.warnings)
+            if analysis.removal is not None and not any(fill.bubbleId == bubble.id for fill in document.fills):
+                selection = self.save_mask(analysis.removal, analysis.x, analysis.y)
+                result.cleanup.append(Embed3FillOp(
+                    id=new_fill_id(), color=analysis.background, selection=[selection], bubbleId=bubble.id,
+                ))
+        if self.source_version(page_id) != version:
+            raise ValueError("source changed while preparing the import")
+        if request.preview:
+            result.previewUrl = self.import_preview(page_id, document)
+            with_cleanup = document.model_copy(deep=True)
+            with_cleanup.fills.extend(result.cleanup)
+            result.cleanupPreviewUrl = self.import_preview(page_id, with_cleanup)
+        payload = json.dumps({
+            "base": document_version,
+            "font": [request.fontId, font_stamp(face.info)],
+            "translation": translation.model_dump(mode="json"),
+            "result": result.model_dump(mode="json"),
+        }, sort_keys=True, ensure_ascii=False)
+        result.token = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        path = self.import_asset_path(result.token, "json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _lock_for(path):
+            _atomic_write(path, payload)
+        return result
+
+    def document_version(self, page_id: str) -> str:
+        path = self.document_path(page_id)
+        return hashlib.sha256(path.read_bytes() if path.is_file() else b"").hexdigest()
+
+    def import_asset_path(self, key: str, extension: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{64}", key) or extension not in {"json", "jpg"}:
+            raise ValueError("invalid import preview key")
+        path = self.cache_dir / "import" / f"{key}.{extension}"
+        if not path.resolve().is_relative_to(self.root):
+            raise ValueError("import previews must stay inside the workspace")
+        return path
+
+    def import_preview(self, page_id: str, document: Embed3PageDoc) -> str:
+        key = hashlib.sha256(document.model_dump_json().encode("utf-8")).hexdigest()
+        path = self.import_asset_path(key, "jpg")
+        with _lock_for(path):
+            if not path.is_file():
+                image, _rendered = render_page.flatten(self, self.page(page_id), document)
+                image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temp = path.with_suffix(".tmp.jpg")
+                image.save(temp, format="JPEG", quality=90)
+                temp.replace(path)
+        return f"/api/embed3/import-preview/{key}.jpg"
+
+    def apply_import(self, page_id: str, token: str, include_cleanup: bool) -> Embed3ImportResult:
+        payload = self.import_asset_path(token, "json").read_text(encoding="utf-8")
+        if hashlib.sha256(payload.encode("utf-8")).hexdigest() != token:
+            raise ValueError("import proposal is corrupt")
+        proposal = json.loads(payload)
+        result = Embed3ImportResult.model_validate(proposal["result"])
+        if result.document.pageId != page_id:
+            raise ValueError("import proposal belongs to another page")
+        if self.source_version(page_id) != result.document.sourceVersion:
+            raise ValueError("source changed; prepare a new import preview")
+        translation = self.translation_document(page_id)
+        if translation is None or translation.model_dump(mode="json") != proposal["translation"]:
+            raise ValueError("translations changed; prepare a new import preview")
+        font_id, stamp = proposal["font"]
+        if font_stamp(registry.get(font_id)) != stamp:
+            raise ValueError("font changed; prepare a new import preview")
+        if include_cleanup:
+            for fill in result.cleanup:
+                for op in fill.selection:
+                    if op.mask is not None:
+                        self.load_mask(op.mask)
+            result.document.fills.extend(result.cleanup)
+        target = self.document_path(page_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with _lock_for(target):
+            if self.document_version(page_id) != proposal["base"]:
+                raise ValueError("embedding edits changed; prepare a new import preview")
+            _atomic_write(target, result.document.model_dump_json(
+                indent=2, exclude={"rasterVersion": True, "texts": {"__all__": {"needRender"}}},
+            ))
+        result.document = self.load_document(page_id)
+        return result
+
+    def import_texts(self, page_id: str, request: Embed3ImportRequest) -> tuple[list[str], list[str], Embed3PageDoc]:
+        result = self.prepare_import(page_id, request)
+        if not request.preview:
+            result = self.apply_import(page_id, result.token, False)
+        return result.created, result.updated, result.document
 
     # --------------------------------------------------------------- text
 
@@ -389,6 +576,7 @@ class Embed3Store:
             self.base_image(page_id),
             document.fills,
             opacity=document.rasterOpacity,
+            mask_loader=self.load_mask,
         )
         pixels.flags.writeable = False
         with _composite_guard:
@@ -421,7 +609,7 @@ class Embed3Store:
             if previous_keys == keys:
                 return previous_mask
             if len(keys) == len(previous_keys) + 1 and previous_keys == keys[:-1]:
-                step = raster.op_mask(image, selection[-1])
+                step = raster.op_mask(image, selection[-1], self.load_mask)
                 mask = previous_mask.copy()
                 if selection[-1].subtract:
                     mask &= ~step
@@ -429,7 +617,7 @@ class Embed3Store:
                     mask |= step
                 self._remember_selection(key, signature, keys, mask)
                 return mask
-        mask = raster.selection_mask(image, selection)
+        mask = raster.selection_mask(image, selection, self.load_mask)
         self._remember_selection(key, signature, keys, mask)
         return mask
 

@@ -59,7 +59,7 @@ class KoharuLayoutDetector:
         self._model = None
         self._lock = threading.Lock()
 
-    def detect(self, image: Image.Image) -> list[LayoutRegion]:
+    def detect(self, image: Image.Image) -> LayoutResult:
         model = self._ensure_model()
         # Detection runs at a bounded long edge; instance masks for a full-resolution
         # page would need gigabytes of booleans.
@@ -83,7 +83,7 @@ class KoharuLayoutDetector:
         bubble_indices = [index for index in keep if int(class_ids[index]) == BUBBLE]
         bubble_boxes = [xyxy[index].tolist() for index in bubble_indices]
         bubble_masks = (
-            [np.asarray(masks[index], dtype=bool) for index in bubble_indices]
+            [_fit_mask(np.asarray(masks[index], dtype=bool), *work.size) for index in bubble_indices]
             if masks is not None
             else None
         )
@@ -109,7 +109,7 @@ class KoharuLayoutDetector:
                 continue
             if right - left < MIN_BOX_SIDE or bottom - top < MIN_BOX_SIDE:
                 continue
-            inside = _inside_bubble(
+            owner = _bubble_owner(
                 (left, top, right, bottom), bubble_boxes, bubble_masks
             )
             regions.append(
@@ -118,9 +118,14 @@ class KoharuLayoutDetector:
                     y=max(0, round(top / scale)),
                     w=max(1, round((right - left) / scale)),
                     h=max(1, round((bottom - top) / scale)),
-                    kind="inside_bubble" if inside else "outside_bubble",
+                    kind="inside_bubble" if owner is not None else "outside_bubble",
                     source="onomatopoeia" if class_id == ONOMATOPOEIA else "text",
                     score=float(scores[index]),
+                    text_mask=(
+                        _fit_mask(np.asarray(masks[index], dtype=bool), *work.size)
+                        if masks is not None else None
+                    ),
+                    bubble_mask=bubble_masks[owner] if bubble_masks is not None and owner is not None else None,
                 )
             )
         return LayoutResult(regions=dedupe_regions(regions), masks=union_masks)
@@ -249,11 +254,13 @@ def _fit_mask(mask: np.ndarray, width: int, height: int) -> np.ndarray:
     return np.asarray(resized, dtype=bool)
 
 
-def _inside_bubble(    box: tuple[float, float, float, float],
+def _bubble_owner(
+    box: tuple[float, float, float, float],
     bubble_boxes: list[list[float]],
     bubble_masks: list[np.ndarray] | None,
-) -> bool:
+) -> int | None:
     left, top, right, bottom = box
+    candidates: list[tuple[float, float, int]] = []
     for index, bubble in enumerate(bubble_boxes):
         if right <= bubble[0] or left >= bubble[2] or bottom <= bubble[1] or top >= bubble[3]:
             continue
@@ -261,7 +268,8 @@ def _inside_bubble(    box: tuple[float, float, float, float],
             center_x = (left + right) / 2
             center_y = (top + bottom) / 2
             if bubble[0] <= center_x <= bubble[2] and bubble[1] <= center_y <= bubble[3]:
-                return True
+                area = (bubble[2] - bubble[0]) * (bubble[3] - bubble[1])
+                candidates.append((1.0, -area, index))
             continue
         mask = bubble_masks[index]
         height, width = mask.shape[:2]
@@ -269,6 +277,7 @@ def _inside_bubble(    box: tuple[float, float, float, float],
         x1 = max(x0 + 1, min(width, int(right)))
         y0 = max(0, min(height - 1, int(top)))
         y1 = max(y0 + 1, min(height, int(bottom)))
-        if float(mask[y0:y1, x0:x1].mean()) >= BUBBLE_COVERAGE:
-            return True
-    return False
+        coverage = float(mask[y0:y1, x0:x1].mean())
+        if coverage >= BUBBLE_COVERAGE:
+            candidates.append((coverage, -float(mask.sum()), index))
+    return max(candidates)[2] if candidates else None

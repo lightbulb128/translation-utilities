@@ -17,6 +17,7 @@ from .models import (
     OCR_PROMPT_VERSION,
     TRANSLATE_PROMPT_VERSION,
     TranslateBubble,
+    TranslateDetection,
     TranslatePageDoc,
 )
 from .translate_store import TranslatePage, TranslateStore
@@ -199,6 +200,14 @@ def detect_page_layout(store: TranslateStore, page: TranslatePage, detector: Lay
                 order=len(detected),
                 text="",
                 origin="ai",
+                detection=TranslateDetection(
+                    sourceVersion=source_version,
+                    box=box,
+                    source=region.source,
+                    score=region.score,
+                    textMask=store.write_instance_mask(page.id, region.text_mask) if region.text_mask is not None else None,
+                    bubbleMask=store.write_instance_mask(page.id, region.bubble_mask) if region.bubble_mask is not None else None,
+                ),
             )
         )
 
@@ -319,6 +328,8 @@ def clear_detection(store: TranslateStore, page_id: str) -> TranslatePageDoc:
         [bubble for bubble in document.bubbles if bubble.origin == "human" or bubble.edited]
     )
     document.masks = {}
+    for bubble in document.bubbles:
+        bubble.detection = None
     document.detected = False
     document.detectionModel = None
     document.detectionPromptVersion = None
@@ -326,6 +337,17 @@ def clear_detection(store: TranslateStore, page_id: str) -> TranslatePageDoc:
     if not document.summaryEdited:
         document.summary = ""
     store.clear_masks(page_id)
+    store.save_document(page_id, document)
+    return document
+
+
+def clear_ocr(store: TranslateStore, page_id: str) -> TranslatePageDoc:
+    document = store.load_document(page_id)
+    for bubble in document.bubbles:
+        bubble.text = ""
+    document.ocrModel = None
+    document.ocrPromptVersion = None
+    document.lastError = None
     store.save_document(page_id, document)
     return document
 
@@ -350,6 +372,7 @@ def translate_pages(
     provider: Provider | None = None,
     bubble_ids: dict[str, list[str]] | None = None,
     skip_translated: bool = False,
+    missing_only: bool = False,
 ) -> dict:
     selected = _validated_pages(store, page_ids)
     skipped: list[str] = []
@@ -379,6 +402,7 @@ def translate_pages(
                 llm,
                 bubble_ids.get(page.id) if bubble_ids else None,
                 on_progress=job.report_stream,
+                missing_only=missing_only,
             )
         except Exception as exc:
             failed.append(page.id)
@@ -401,9 +425,12 @@ def translate_page(
     provider: Provider,
     bubble_ids: list[str] | None = None,
     on_progress: ProgressCallback | None = None,
+    missing_only: bool = False,
 ) -> None:
     document = store.load_document(page.id)
     if not document.bubbles:
+        if missing_only:
+            return
         raise ValueError("page has no text regions to translate")
 
     requested_ids = set(bubble_ids) if bubble_ids is not None else None
@@ -411,13 +438,16 @@ def translate_page(
         bubble
         for bubble in document.bubbles
         if (requested_ids is None or bubble.id in requested_ids)
-        and not (bubble.translationLocked and bubble.translation)
+        and not (bubble.translationLocked and bubble.translation.strip())
+        and (not missing_only or (bubble.text.strip() and not bubble.translation.strip()))
     ]
     if requested_ids is not None:
         unknown = requested_ids - {bubble.id for bubble in document.bubbles}
         if unknown:
             raise ValueError(f"unknown bubble id: {sorted(unknown)[0]}")
     if not targets:
+        if missing_only:
+            return
         raise ValueError("no unlocked text regions need translation")
 
     page_order = [item.id for item in store.pages]
@@ -481,7 +511,7 @@ def translate_page(
             raise ValueError(f"text region {original.id} changed while translation was running")
     document = current_document
     for bubble in document.bubbles:
-        if bubble.id in returned and not (bubble.translationLocked and bubble.translation):
+        if bubble.id in returned and not (bubble.translationLocked and bubble.translation.strip()):
             bubble.translation = returned[bubble.id]
             bubble.translationLocked = False
     document.translationModel = provider.model
@@ -590,7 +620,7 @@ def _ocr_targets(document: TranslatePageDoc, skip_existing: bool) -> list[Transl
     return [
         bubble
         for bubble in document.bubbles
-        if not bubble.edited and (not skip_existing or not bubble.text.strip())
+        if (not bubble.text.strip() if skip_existing else not bubble.edited)
     ]
 
 
@@ -628,8 +658,9 @@ def _ocr_one(
         raise ValueError(f"text region {bubble_id} changed while OCR was running")
     current_bubble.text = text
     current_bubble.direction = direction
-    current_bubble.origin = "ai"
-    current_bubble.edited = False
+    if not (bubble.edited and not bubble.text.strip()):
+        current_bubble.origin = "ai"
+        current_bubble.edited = False
     document.ocrModel = model_id
     document.ocrPromptVersion = OCR_PROMPT_VERSION if recognizer is None else None
     document.lastError = None

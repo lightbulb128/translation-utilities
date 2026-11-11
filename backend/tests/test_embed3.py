@@ -115,49 +115,51 @@ def test_selection_unions_rectangles_and_can_subtract(tmp_path: Path) -> None:
     assert not subtracted[15, 15]
 
 
-def test_import_uses_top_centre_anchor_and_exact_line_breaks(tmp_path: Path) -> None:
+def test_import_centres_rendered_ink_and_keeps_explicit_line_breaks(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     write_translation(tmp_path)
-    request = Embed3ImportRequest(fontId=font_id_or_skip(), fontSize=24)
+    request = Embed3ImportRequest(fontId=font_id_or_skip())
     created, updated, document = store.import_texts("01", request)
 
     assert len(created) == 1
     assert updated == []
     layer = document.texts[0]
-    assert layer.anchorX == 60 + 120 / 2
-    assert layer.y == 50
+    assert abs(layer.anchorX - layer.anchorOffsetX + layer.w / 2 - 120) <= 1
+    assert abs(layer.y - layer.anchorOffsetY + layer.h / 2 - 120) <= 1
     assert layer.text == "你好\n世界"
     assert layer.renderedKey
     assert not layer.needRender
     assert store.text_cache_path(layer.renderedKey).is_file()
     assert layer.w > 1 and layer.h > 1
-    assert layer.anchorOffsetX == layer.w / 2
-    assert layer.anchorOffsetY == 0
+    assert 4 <= layer.fontSize < 120
 
     reloaded = Embed3Store(tmp_path).load_document("01")
     assert reloaded.texts[0].renderedKey == layer.renderedKey
     assert not reloaded.texts[0].needRender
 
 
-def test_reimport_can_update_an_existing_layer_without_moving_it(tmp_path: Path) -> None:
+def test_reimport_skips_existing_layers_unless_relayout_is_requested(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     write_translation(tmp_path)
-    request = Embed3ImportRequest(fontId=font_id_or_skip(), fontSize=24)
+    request = Embed3ImportRequest(fontId=font_id_or_skip())
     created, _updated, document = store.import_texts("01", request)
     layer = document.texts[0]
-    anchor = (layer.anchorX, layer.y)
+    layer.anchorX = 77
+    store.save_document("01", document)
 
     write_translation(tmp_path, "新しい\n台詞")
     skipped, skipped_updated, _document = store.import_texts("01", request)
     assert skipped == [] and skipped_updated == []
+    assert _document.texts[0].anchorX == 77
 
-    updated_request = Embed3ImportRequest(fontId=request.fontId, fontSize=32, overwrite=True)
+    updated_request = Embed3ImportRequest(fontId=request.fontId, overwrite=True)
     created_again, updated, document_again = store.import_texts("01", updated_request)
     assert created_again == []
     assert updated == created
     assert document_again.texts[0].text == "新しい\n台詞"
-    assert document_again.texts[0].fontSize == 32
-    assert (document_again.texts[0].anchorX, document_again.texts[0].y) == anchor
+    assert 4 <= document_again.texts[0].fontSize < 120
+    assert document_again.texts[0].fontId == request.fontId
+    assert document_again.texts[0].anchorX != 77
 
 
 def test_rotation_keeps_the_top_centre_anchor() -> None:
@@ -203,7 +205,7 @@ def test_horizontal_rotation_and_border_rings_change_the_block(tmp_path: Path) -
 def test_editing_text_marks_it_for_render_and_render_updates_the_cache(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     write_translation(tmp_path)
-    request = Embed3ImportRequest(fontId=font_id_or_skip(), fontSize=24)
+    request = Embed3ImportRequest(fontId=font_id_or_skip())
     _created, _updated, document = store.import_texts("01", request)
     layer = document.texts[0]
     first_key = layer.renderedKey
@@ -240,7 +242,7 @@ def test_text_key_tracks_style_changes() -> None:
 def test_export_writes_a_grayscale_png_with_text(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     write_translation(tmp_path)
-    request = Embed3ImportRequest(fontId=font_id_or_skip(), fontSize=24)
+    request = Embed3ImportRequest(fontId=font_id_or_skip())
     _created, _updated, document = store.import_texts("01", request)
     document.fills = [
         Embed3FillOp(
@@ -299,7 +301,7 @@ def test_raster_opacity_blends_fills_back_toward_the_source(tmp_path: Path) -> N
 def test_export_honours_raster_and_text_opacity(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     write_translation(tmp_path)
-    request = Embed3ImportRequest(fontId=font_id_or_skip(), fontSize=24)
+    request = Embed3ImportRequest(fontId=font_id_or_skip())
     _created, _updated, document = store.import_texts("01", request)
     document.fills = [
         Embed3FillOp(
@@ -369,8 +371,8 @@ def test_api_selection_fill_render_and_export(
     )
     assert imported.status_code == 200
     layer = imported.json()["document"]["texts"][0]
-    assert layer["anchorX"] == 120
-    assert layer["y"] == 50
+    assert abs(layer["anchorX"] - layer["anchorOffsetX"] + layer["w"] / 2 - 120) <= 1
+    assert 4 <= layer["fontSize"] < 120
     assert client.get(f"/api/embed3/pages/01/texts/{layer['id']}.png").status_code == 200
 
     started = client.post("/api/embed3/export", json={"pageIds": ["01"], "overwrite": True})

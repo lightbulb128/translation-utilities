@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.jobs import Job, JobCancelled
+from app import main
+from app.workspace import Workspace
 from app.llm import (
     FakeProvider,
     ImageInputConfig,
@@ -44,6 +48,78 @@ def make_store(tmp_path: Path, names: tuple[str, ...] = ("01.png",)) -> Translat
 
 def reply(value: dict, input_tokens: int = 11, output_tokens: int = 7) -> LLMReply:
     return LLMReply(json.dumps(value, ensure_ascii=False), input_tokens, output_tokens, {"id": "response-test"})
+
+
+def test_missing_translation_only_targets_nonempty_source_and_empty_translation(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    cases = [
+        ("pending", "source", " \n ", True),
+        ("existing", "source", "keep this", False),
+        ("locked", "source", "locked text", True),
+        ("empty-source", "", "", False),
+        ("whitespace-source", " \n ", "", False),
+    ]
+    document.bubbles = [
+        TranslateBubble(
+            id=id_, box={"x": 1, "y": 2, "w": 20, "h": 30}, order=index,
+            text=text, translation=translation, translationLocked=locked,
+        )
+        for index, (id_, text, translation, locked) in enumerate(cases)
+    ]
+    store.save_document("01", document)
+    provider = FakeProvider([reply({"translations": [{"id": "pending", "translation": "new text"}]})])
+    result = translate_pages(store, ["01"], 0, Job("translate"), provider, missing_only=True)
+    assert result["failedPageIds"] == []
+    saved = {bubble.id: bubble for bubble in store.load_document("01").bubbles}
+    assert saved["pending"].translation == "new text"
+    for id_, _text, translation, _locked in cases[1:]:
+        assert saved[id_].translation == translation
+    assert len(provider.calls) == 1
+    prompt = provider.calls[0][0][0]["text"].split("Target text regions:\n")[1]
+    assert [item["id"] for item in json.loads(prompt)] == ["pending"]
+    # A second fill-missing request is a successful no-op, not an LLM call/error.
+    result = translate_pages(store, ["01"], 0, Job("translate"), provider, missing_only=True)
+    assert result["failedPageIds"] == [] and len(provider.calls) == 1
+
+
+def test_missing_translation_on_unannotated_page_makes_no_model_call(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    provider = FakeProvider([])
+    result = translate_pages(store, ["01"], 0, Job("translate"), provider, missing_only=True)
+    assert result["failedPageIds"] == [] and provider.calls == []
+
+
+def test_incremental_translation_api_and_clear_ocr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    document.bubbles = [
+        TranslateBubble(id="pending", box={"x": 1, "y": 2, "w": 20, "h": 30},
+                        order=0, text="original", edited=True),
+        TranslateBubble(id="existing", box={"x": 25, "y": 2, "w": 20, "h": 30},
+                        order=1, text="original", translation="keep", translationLocked=False),
+    ]
+    store.save_document("01", document)
+    provider = FakeProvider([reply({"translations": [{"id": "pending", "translation": "new"}]})])
+    monkeypatch.setitem(main._state, "workspace", Workspace(tmp_path))
+    monkeypatch.setattr(main, "_llm_provider", lambda _model_id: provider)
+    client = TestClient(main.app)
+    response = client.post("/api/translate/run", json={"pageIds": ["01"], "modelId": "fake", "missingOnly": True})
+    assert response.status_code == 200
+    for _ in range(100):
+        job = client.get(f"/api/jobs/{response.json()['id']}").json()
+        if job["status"] in {"done", "error", "cancelled"}:
+            break
+        time.sleep(0.01)
+    assert job["status"] == "done", job
+    assert job["result"]["failedPageIds"] == []
+    saved = store.load_document("01")
+    assert [entry.translation for entry in saved.bubbles] == ["new", "keep"]
+    before = [entry.model_dump() for entry in saved.bubbles]
+    cleared = client.post("/api/translate/pages/01/clear-ocr")
+    assert cleared.status_code == 200
+    assert cleared.json()["bubbles"] == [{**entry, "text": ""} for entry in before]
+    assert client.post("/api/translate/pages/unknown/clear-ocr").status_code == 404
 
 
 class MutatingProvider:

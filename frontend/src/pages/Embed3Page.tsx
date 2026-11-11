@@ -16,6 +16,7 @@ import { ConfirmOverwrite } from '../components/ConfirmOverwrite'
 import { Embed3Canvas, type Embed3Tool } from '../components/Embed3Canvas'
 import { Embed3Filmstrip } from '../components/Embed3Filmstrip'
 import { Embed3Landing } from '../components/Embed3Landing'
+import { Embed3ImportPreview } from '../components/Embed3ImportPreview'
 import { Embed3LayersPanel, RASTER_LAYER_ID } from '../components/Embed3LayersPanel'
 import { Embed3Sidebar } from '../components/Embed3Sidebar'
 import type { TextStyleValues } from '../components/Embed3StyleFields'
@@ -119,6 +120,7 @@ export function Embed3Page() {
   const [renderingId, setRenderingId] = useState<string | null>(null)
   const [renderingAll, setRenderingAll] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [importPreview, setImportPreview] = useState<Embed3ImportResult | null>(null)
   const [mutationTick, setMutationTick] = useState(0)
   const [importOverwrite, setImportOverwrite] = useState(false)
   const [exportScope, setExportScope] = useState<'page' | 'all'>('page')
@@ -767,41 +769,33 @@ export function Embed3Page() {
     const pageId = currentId
     mutationRef.current = true
     setImporting(true)
+    let previewOpened = false
     try {
-      await enqueue(() => api.saveEmbed3Page(snapshot))
+      const saved = await enqueue(() => api.saveEmbed3Page(snapshot))
+      setDocLocal(pageId, saved)
+      setDirtyIds((state) => ({ ...state, [pageId]: false }))
+      if (fillsDirty.current) {
+        fillsDirty.current = false
+        setPreviewVersions((state) => ({ ...state, [pageId]: (state[pageId] ?? 0) + 1 }))
+      }
       const result: Embed3ImportResult = await enqueue(() =>
         api.embed3ImportTexts(pageId, {
           fontId: style.fontId,
-          fontSize: style.fontSize,
-          color: style.color,
-          vertical: style.vertical,
-          rotation: style.rotation,
-          features: style.features,
-          lineHeight: style.lineHeight,
-          letterSpacing: style.letterSpacing,
-          borders: style.borders,
           overwrite: importOverwrite,
+          preview: true,
         }),
       )
-      revision.current[pageId] = (revision.current[pageId] ?? 0) + 1
-      setDocLocal(pageId, result.document)
-      setDirtyIds((state) => ({ ...state, [pageId]: false }))
-      syncPageInfo(pageId, result.document)
       const touched = result.created.length + result.updated.length
       if (touched) {
-        const last = [...result.created, ...result.updated].at(-1)
-        if (last) setSelectedId(last)
-        notify(
-          'info',
-          `Imported ${result.created.length} new and updated ${result.updated.length} text layer(s).`,
-        )
+        setImportPreview(result)
+        previewOpened = true
       } else {
         notify('info', 'No new translated bubbles to import.')
       }
     } catch (cause) {
       notify('error', cause instanceof Error ? cause.message : String(cause))
     } finally {
-      mutationRef.current = false
+      mutationRef.current = previewOpened
       setMutationTick((value) => value + 1)
       setImporting(false)
     }
@@ -812,8 +806,54 @@ export function Embed3Page() {
     importOverwrite,
     notify,
     setDocLocal,
-    syncPageInfo,
   ])
+
+  const cancelImport = useCallback(() => {
+    setImportPreview(null)
+    mutationRef.current = false
+    setMutationTick((value) => value + 1)
+  }, [])
+
+  const applyImport = useCallback(async (includeCleanup: boolean) => {
+    if (!importPreview) return
+    const pageId = importPreview.document.pageId
+    const before = docsRef.current[pageId]
+    setImporting(true)
+    try {
+      const result = await enqueue(() => api.embed3ApplyImport(pageId, importPreview.token, includeCleanup))
+      if (before) {
+        const history = historyFor(pageId)
+        history.past.push(cloneDoc(before))
+        if (history.past.length > HISTORY_LIMIT) history.past.shift()
+        history.future = []
+        setHistoryTick((value) => value + 1)
+      }
+      revision.current[pageId] = (revision.current[pageId] ?? 0) + 1
+      setDocLocal(pageId, result.document)
+      setDirtyIds((state) => ({ ...state, [pageId]: false }))
+      syncPageInfo(pageId, result.document)
+      setSelectedId([...result.created, ...result.updated].at(-1) ?? null)
+      setPreviewVersions((state) => ({ ...state, [pageId]: (state[pageId] ?? 0) + 1 }))
+      void previewSelection(pageId, result.document.selection)
+      notify('info', `Imported ${result.created.length} new and re-laid out ${result.updated.length} text layer(s).`)
+    } catch (cause) {
+      notify('error', cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      cancelImport()
+      setImporting(false)
+    }
+  }, [cancelImport, enqueue, historyFor, importPreview, notify, previewSelection, setDocLocal, syncPageInfo])
+
+  const changeFill = useCallback((fillId: string, remove: boolean) => {
+    if (!currentId) return
+    fillsDirty.current = true
+    commit(currentId, (current) => ({
+      ...current,
+      fills: remove
+        ? current.fills.filter((fill) => fill.id !== fillId)
+        : current.fills.map((fill) => fill.id === fillId ? { ...fill, visible: fill.visible === false } : fill),
+    }))
+  }, [commit, currentId])
 
   const flushDirty = useCallback(async () => {
     for (const [id, value] of Object.entries(dirtyIds)) {
@@ -934,6 +974,7 @@ export function Embed3Page() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (importing || importPreview) return
       const target = event.target as HTMLElement | null
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
       const mod = event.ctrlKey || event.metaKey
@@ -984,7 +1025,7 @@ export function Embed3Page() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [deleteSelected, document, nudge, redo, selectedId, undo])
+  }, [deleteSelected, document, importing, importPreview, nudge, redo, selectedId, undo])
 
   const pickFolder = async () => {
     setOpening(true)
@@ -1095,6 +1136,8 @@ export function Embed3Page() {
             onNewText={addTextCentered}
             onImport={() => void importTexts()}
             onImportOverwrite={setImportOverwrite}
+            onToggleFill={(id) => changeFill(id, false)}
+            onDeleteFill={(id) => changeFill(id, true)}
             onExportScope={setExportScope}
             onExport={() => void exportNow()}
           />
@@ -1211,6 +1254,16 @@ export function Embed3Page() {
           onCancel={() => setConfirmExport(null)}
           onConfirm={() => void startExport(true)}
         />
+      )}
+
+      {importing && !importPreview && (
+        <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/60 text-sm text-ink-100">
+          Preparing smart import…
+        </div>
+      )}
+      {importPreview && (
+        <Embed3ImportPreview result={importPreview} busy={importing}
+          onCancel={cancelImport} onApply={(includeCleanup) => void applyImport(includeCleanup)} />
       )}
 
       <Toasts />

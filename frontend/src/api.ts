@@ -64,6 +64,14 @@ export type SizeSpec = { w: number; h: number }
 
 export type TranslateBox = { x: number; y: number; w: number; h: number }
 export type TranslateMaskAsset = { file: string; width: number; height: number }
+export type TranslateDetection = {
+  sourceVersion: string
+  box: TranslateBox
+  source: string
+  score: number
+  textMask?: TranslateMaskAsset | null
+  bubbleMask?: TranslateMaskAsset | null
+}
 export type TranslateBubble = {
   id: string
   box: TranslateBox
@@ -75,6 +83,7 @@ export type TranslateBubble = {
   translationLocked: boolean
   origin: 'human' | 'ai'
   edited: boolean
+  detection?: TranslateDetection | null
 }
 export type TranslatePageDoc = {
   version: 1
@@ -248,7 +257,8 @@ export type EmbedExportStatus = {
 }
 
 export type Embed3SelectionOp = {
-  kind: 'bubble' | 'rect'
+  kind: 'bubble' | 'rect' | 'mask'
+  mask?: string | null
   x: number
   y: number
   w: number
@@ -264,6 +274,8 @@ export type Embed3FillOp = {
   id: string
   color: string
   selection: Embed3SelectionOp[]
+  bubbleId?: string | null
+  visible?: boolean
 }
 
 export type Embed3TextLayer = {
@@ -297,6 +309,7 @@ export type Embed3PageDoc = {
   pageId: string
   sourceFile: string
   sourceVersion: string
+  rasterVersion: string
   rasterOpacity: number
   selection: Embed3SelectionOp[]
   fills: Embed3FillOp[]
@@ -360,6 +373,11 @@ export type Embed3ImportResult = {
   created: string[]
   updated: string[]
   document: Embed3PageDoc
+  warnings: string[]
+  cleanup: Embed3FillOp[]
+  token: string
+  previewUrl: string
+  cleanupPreviewUrl: string
 }
 
 export type Embed3ExportStatus = {
@@ -747,10 +765,10 @@ export const api = {
       body: JSON.stringify({ pageIds, ocrModelId, modelId, skipExisting }),
     }),
 
-  runTranslation: (pageIds: string[], contextPages: number, modelId: string, skipTranslated = false) =>
+  runTranslation: (pageIds: string[], contextPages: number, modelId: string, skipTranslated = false, missingOnly = false) =>
     request<Job>('/api/translate/run', {
       method: 'POST',
-      body: JSON.stringify({ pageIds, contextPages, modelId, skipTranslated }),
+      body: JSON.stringify({ pageIds, contextPages, modelId, skipTranslated, missingOnly }),
     }),
 
   clearTranslateDetection: (pageId: string) =>
@@ -760,6 +778,11 @@ export const api = {
 
   clearTranslateTranslation: (pageId: string) =>
     request<TranslatePageDoc>(`/api/translate/pages/${encodeURIComponent(pageId)}/clear-translation`, {
+      method: 'POST',
+    }),
+
+  clearTranslateOcr: (pageId: string) =>
+    request<TranslatePageDoc>(`/api/translate/pages/${encodeURIComponent(pageId)}/clear-ocr`, {
       method: 'POST',
     }),
 
@@ -888,19 +911,18 @@ export const api = {
 
   embed3ImportTexts: (pageId: string, requestBody: {
     fontId: string
-    fontSize: number
-    color: string
-    vertical: boolean
-    rotation: number
-    features: string[]
-    lineHeight: number
-    letterSpacing: number
-    borders: Embed3Border[]
     overwrite: boolean
+    preview: boolean
   }) =>
     request<Embed3ImportResult>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts`, {
       method: 'POST',
       body: JSON.stringify(requestBody),
+    }),
+
+  embed3ApplyImport: (pageId: string, token: string, includeCleanup: boolean) =>
+    request<Embed3ImportResult>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts/apply`, {
+      method: 'POST',
+      body: JSON.stringify({ token, includeCleanup }),
     }),
 
   embed3Export: (pageIds: string[], overwrite = false) =>

@@ -32,6 +32,8 @@ type Props = {
   onTranslateAll: () => void
   canClearDetection: boolean
   canClearTranslation: boolean
+  canClearOcr: boolean
+  onClearOcr: () => void
   onClearDetection: () => void
   onClearTranslation: () => void
   onChangeDocument: (patch: Partial<TranslatePageDoc>) => void
@@ -71,6 +73,8 @@ export function TranslateLeftPanel({
   onTranslateAll,
   canClearDetection,
   canClearTranslation,
+  canClearOcr,
+  onClearOcr,
   onClearDetection,
   onClearTranslation,
   onChangeDocument,
@@ -143,6 +147,8 @@ export function TranslateLeftPanel({
           onDetectCurrent={onDetectCurrent}
           onDetectAll={onDetectAll}
           onOcrCurrent={onOcrCurrent}
+          canClearOcr={canClearOcr}
+          onClearOcr={onClearOcr}
           onOcrAll={onOcrAll}
           onTranslateCurrent={onTranslateCurrent}
           onTranslateAll={onTranslateAll}
