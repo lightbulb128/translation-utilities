@@ -191,6 +191,8 @@ def detect_page_layout(store: TranslateStore, page: TranslatePage, detector: Lay
         if region.source == "panel":
             continue
         box = _clamped_box(region, page.width, page.height)
+        text_mask = store.write_instance_mask(page.id, region.text_mask) if region.text_mask is not None else None
+        bubble_mask = store.write_instance_mask(page.id, region.bubble_mask) if region.bubble_mask is not None else None
         detected.append(
             TranslateBubble(
                 id=uuid.uuid4().hex,
@@ -205,8 +207,10 @@ def detect_page_layout(store: TranslateStore, page: TranslatePage, detector: Lay
                     box=box,
                     source=region.source,
                     score=region.score,
-                    textMask=store.write_instance_mask(page.id, region.text_mask) if region.text_mask is not None else None,
-                    bubbleMask=store.write_instance_mask(page.id, region.bubble_mask) if region.bubble_mask is not None else None,
+                    textMask=text_mask,
+                    bubbleMask=bubble_mask,
+                    textMasks=[text_mask] if text_mask else [],
+                    bubbleMasks=[bubble_mask] if bubble_mask else [],
                 ),
             )
         )

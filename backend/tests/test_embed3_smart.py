@@ -12,7 +12,7 @@ from app import main
 from app.embed3 import render, smart
 from app.embed3.fonts import registry
 from app.embed3.store import Embed3Store
-from app.models import Embed3ImportRequest, TranslateBubble
+from app.models import Embed3ImportChoice, Embed3ImportRequest, Embed3SelectionOp, TranslateBubble
 from app.translate import clear_detection, detect_page_layout
 from app.translate_store import TranslateStore
 from app.vision.base import LayoutRegion, LayoutResult
@@ -186,7 +186,7 @@ def test_fitted_ink_stays_inside_the_balloon(tmp_path: Path) -> None:
     assert ink.any() and np.all(mask[ink])
 
 
-def test_shared_balloon_declines_independent_automatic_cleanup(tmp_path: Path) -> None:
+def test_overlapping_entries_decline_independent_automatic_cleanup(tmp_path: Path) -> None:
     store = fixture_page(tmp_path)
     translations = TranslateStore(tmp_path)
     document = translations.load_document("01")
@@ -200,7 +200,7 @@ def test_shared_balloon_declines_independent_automatic_cleanup(tmp_path: Path) -
     translations.save_document("01", document)
     result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
     assert not result.cleanup
-    assert any("shared balloon" in warning for warning in result.warnings)
+    assert any("overlaps another text entry" in warning for warning in result.warnings)
 
 
 def test_missing_font_glyphs_are_reported_instead_of_silently_disappearing(tmp_path: Path) -> None:
@@ -326,3 +326,219 @@ def test_preview_api_and_mask_validation(tmp_path: Path, monkeypatch: pytest.Mon
     missing = client.post("/api/embed3/pages/01/selection", json={"selection": [{"kind": "mask", "x": 0, "y": 0, "mask": "a" * 64}]})
     assert missing.status_code == 422
     assert "detail" in missing.json()
+
+
+def test_outside_text_uses_only_box_metrics_without_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = fixture_page(tmp_path, inverse=True)
+    translations = TranslateStore(tmp_path)
+    document = translations.load_document("01")
+    document.bubbles[0].kind = "outside_bubble"
+    document.bubbles[0].translation = "学习\n中文"
+    translations.save_document("01", document)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("outside text must not perform pixel analysis or wrapping")
+
+    monkeypatch.setattr(smart, "analyse", forbidden)
+    monkeypatch.setattr(smart, "break_costs", forbidden)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    entry = result.entries[0]
+    assert entry.analyzed is None and entry.cleanup is None
+    layer = entry.basic
+    assert layer.text == "学习\n中文"
+    assert layer.color == "#000000" and layer.rotation == 0
+    assert layer.vertical and layer.w <= 64 and layer.h <= 188
+    assert {source.kind for source in layer.selections} == {"box", "text", "bubble"}
+
+
+def test_per_entry_basic_style_and_cleanup_are_independent(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path, inverse=True)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id(), preview=True))
+    entry = result.entries[0]
+    choice = Embed3ImportChoice(id=entry.id, useAnalysis=False, applyCleanup=True)
+    applied = store.apply_import("01", result.token, False, [choice])
+    assert len(applied.document.fills) == 1
+    assert applied.document.texts[0].text == "我们一起学习中文然后回家"
+    assert applied.document.texts[0].color == "#000000"
+    assert entry.analyzed is not None and entry.analyzed.color == "#ffffff"
+    assert applied.document.texts[0].fontSize == entry.basic.fontSize
+
+
+def test_cleanup_can_be_applied_without_importing_text(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    choice = Embed3ImportChoice(id=result.entries[0].id, importText=False, applyCleanup=True)
+    applied = store.apply_import("01", result.token, False, [choice])
+    assert not applied.document.texts and not applied.created
+    assert len(applied.document.fills) == 1
+    assert tuple(np.asarray(store.apply_fills("01"))[135, 135]) == (255, 255, 255)
+
+
+def test_unchecked_existing_entry_keeps_its_manual_changes(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    _, _, document = store.import_texts("01", Embed3ImportRequest(fontId=font_id()))
+    document.texts[0].text = "手动"
+    document.texts[0].anchorX = 77
+    store.render_layer(document.texts[0])
+    store.save_document("01", document)
+    proposal = store.prepare_import("01", Embed3ImportRequest(fontId=font_id(), overwrite=True))
+    choice = Embed3ImportChoice(id=proposal.entries[0].id, importText=False)
+    applied = store.apply_import("01", proposal.token, False, [choice])
+    assert applied.document.texts[0].text == "手动"
+    assert applied.document.texts[0].anchorX == 77
+    assert not applied.updated
+
+
+def test_exact_cleanup_tint_is_preview_only(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    choices = [Embed3ImportChoice(id=result.entries[0].id, importText=False, applyCleanup=True)]
+    tinted_url = store.preview_import_choices("01", result.token, choices, False)
+    clean_url = store.preview_import_choices("01", result.token, choices, True)
+    choices[0].applyCleanup = False
+    plain_url = store.preview_import_choices("01", result.token, choices, False)
+
+    def preview(url: str) -> np.ndarray:
+        key = url.rsplit("/", 1)[-1].removesuffix(".jpg")
+        with Image.open(store.import_asset_path(key, "jpg")) as image:
+            return np.asarray(image.convert("RGB"))
+
+    tinted, clean, plain = preview(tinted_url), preview(clean_url), preview(plain_url)
+    assert int(tinted[135, 135, 2]) > int(tinted[135, 135, 0]) + 25
+    assert int(clean[135, 135].min()) > 240
+    assert int(plain[135, 135].max()) < 20
+    assert np.array_equal(tinted[10:20, 10:20], plain[10:20, 10:20])
+    assert not store.document_path("01").exists()
+    choices[0].applyCleanup = True
+    applied = store.apply_import("01", result.token, False, choices)
+    assert not applied.document.texts
+    assert tuple(np.asarray(store.apply_fills("01"))[135, 135]) == (255, 255, 255)
+
+
+def test_selection_sources_snapshot_multiple_masks_and_survive_detection_clear(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    translations = TranslateStore(tmp_path)
+    document = translations.load_document("01")
+    detection = document.bubbles[0].detection
+    assert detection is not None
+    extra = np.zeros((240, 160), bool)
+    extra[55:60, 65:70] = True
+    detection.textMasks.append(translations.write_instance_mask("01", extra))
+    translations.save_document("01", document)
+    proposal = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    entry = proposal.entries[0]
+    sources = entry.basic.selections
+    assert sum(source.kind == "text" for source in sources) == 2
+    assert sum(source.kind == "bubble" for source in sources) == 1
+    box = next(source for source in sources if source.kind == "box")
+    assert box.selection[0].kind == "rect" and box.selection[0].x == 132
+    store.apply_import("01", proposal.token, False)
+    clear_detection(translations, "01")
+    reloaded = store.load_document("01")
+    for source in reloaded.texts[0].selections:
+        path, coverage, count = store.selection_preview("01", source.selection, "hi")
+        assert path.is_file() and count > 0 and coverage > 0
+
+
+def test_shared_balloon_allows_safe_disjoint_cleanups(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    translations = TranslateStore(tmp_path)
+    document = translations.load_document("01")
+    first = document.bubbles[0]
+    second = first.model_copy(deep=True)
+    second.id, second.order = "second", 1
+    first.box.w = second.box.w = 16
+    second.box.x = 180
+    for entry, x in ((first, 66), (second, 90)):
+        mask = np.zeros((240, 160), bool)
+        mask[65:168, x:x + 8] = True
+        assert entry.detection is not None
+        entry.detection.box = entry.box.model_copy()
+        entry.detection.textMask = translations.write_instance_mask("01", mask)
+        entry.detection.textMasks = []
+    document.bubbles.append(second)
+    translations.save_document("01", document)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    assert len(result.entries) == 2 and len(result.cleanup) == 2
+    assert all(entry.cleanup is not None for entry in result.entries)
+    tinted_url = store.preview_import_choices("01", result.token, [
+        Embed3ImportChoice(id=entry.id, importText=False, applyCleanup=True) for entry in result.entries
+    ], False)
+    key = tinted_url.rsplit("/", 1)[-1].removesuffix(".jpg")
+    with Image.open(store.import_asset_path(key, "jpg")) as image:
+        tint = np.asarray(image.convert("RGB"))
+    for x in (135, 181):
+        assert int(tint[135, x, 2]) > int(tint[135, x, 0]) + 25
+    choices = [
+        Embed3ImportChoice(id=result.entries[0].id, useAnalysis=False, applyCleanup=True),
+        Embed3ImportChoice(id=result.entries[1].id, applyCleanup=False),
+    ]
+    applied = store.apply_import("01", result.token, False, choices)
+    assert len(applied.document.texts) == 2 and len(applied.document.fills) == 1
+    pixels = np.asarray(store.apply_fills("01"))
+    assert tuple(pixels[135, 135]) == (255, 255, 255)
+    assert tuple(pixels[135, 181]) == (0, 0, 0)
+    assert applied.document.texts[0].text == result.entries[0].basic.text
+    assert result.entries[1].analyzed is not None
+    assert applied.document.texts[1].text == result.entries[1].analyzed.text
+
+
+def test_missing_imported_selection_asset_is_reported_before_any_document_is_saved(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    proposal = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    source = next(source for source in proposal.entries[0].basic.selections if source.kind == "bubble")
+    key = source.selection[0].mask
+    assert key is not None
+    store.mask_asset_path(key).unlink()
+    with pytest.raises(OSError):
+        store.apply_import("01", proposal.token, False)
+    assert not store.document_path("01").exists()
+
+
+def test_background_sampling_tolerates_sparse_ink_but_rejects_texture() -> None:
+    pixels = np.full((150, 150, 3), 255, np.uint8)
+    pixels[60:90, 60:90] = 0
+    rng = np.random.default_rng(42)
+    pixels[rng.random((150, 150)) < 0.035] = 0
+    mask = np.zeros((150, 150), bool)
+    mask[55:95, 55:95] = True
+    balloon = np.zeros((150, 150), np.uint8)
+    cv2.circle(balloon, (75, 75), 65, 1, -1)
+    bubble = TranslateBubble(id="sample", order=0, box={"x": 55, "y": 55, "w": 40, "h": 40})
+    assert smart.analyse(pixels, bubble, 0, 0, mask, balloon > 0).removal is not None
+    pixels[::2] = 180
+    assert smart.analyse(pixels, bubble, 0, 0, mask, balloon > 0).removal is None
+
+
+def test_fill_on_temporary_mask_preserves_saved_user_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = fixture_page(tmp_path)
+    proposal = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    document = store.apply_import("01", proposal.token, False).document
+    document.selection = [Embed3SelectionOp(kind="rect", x=1, y=1, w=8, h=8)]
+    store.save_document("01", document)
+    cleanup_source = next(source for source in document.texts[0].selections if source.kind == "cleanup")
+    monkeypatch.setitem(main._state, "workspace", Workspace(tmp_path))
+    client = TestClient(main.app)
+    response = client.post("/api/embed3/pages/01/fill", json={
+        "color": "#ffffff", "selection": [op.model_dump() for op in cleanup_source.selection],
+        "preserveSelection": True,
+    })
+    assert response.status_code == 200, response.text
+    saved = store.load_document("01")
+    assert saved.selection == document.selection
+    assert saved.fills[-1].selection == cleanup_source.selection
+
+
+def test_preview_choice_api_rejects_invalid_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fixture_page(tmp_path)
+    monkeypatch.setitem(main._state, "workspace", Workspace(tmp_path))
+    client = TestClient(main.app)
+    proposal = client.post("/api/embed3/pages/01/import-texts", json={"fontId": font_id(), "preview": True}).json()
+    choice = {"id": proposal["entries"][0]["id"], "importText": True, "useAnalysis": False, "applyCleanup": True}
+    preview = client.post("/api/embed3/pages/01/import-texts/preview", json={"token": proposal["token"], "choices": [choice]})
+    assert preview.status_code == 200, preview.text
+    assert client.get(preview.json()["url"]).status_code == 200
+    for choices in ([], [choice, choice], [{**choice, "id": "unknown"}]):
+        response = client.post("/api/embed3/pages/01/import-texts/apply", json={"token": proposal["token"], "choices": choices})
+        assert response.status_code == 409, response.text
+    assert client.get("/api/embed3/pages/01").json()["texts"] == []

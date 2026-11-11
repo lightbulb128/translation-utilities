@@ -1,5 +1,6 @@
-import { Download, Eye, EyeOff, Languages, Layers, Lock, Plus, Trash2, Type } from 'lucide-react'
-import type { Embed3ExportStatus, Embed3PageDoc, Embed3PageInfo } from '../api'
+import { Fragment } from 'react'
+import { Download, Eye, EyeOff, Languages, Layers, Lock, Plus, Scan, Trash2, Type } from 'lucide-react'
+import type { Embed3ExportStatus, Embed3PageDoc, Embed3PageInfo, Embed3SelectionSource } from '../api'
 
 type Props = {
   page: Embed3PageInfo
@@ -14,10 +15,14 @@ type Props = {
   onMoveLayer: (id: string, delta: number) => void
   onRasterOpacity: (value: number) => void
   onNewText: () => void
+  onRemoveAllTexts: () => void
   onImport: () => void
   onImportOverwrite: (value: boolean) => void
   onToggleFill: (id: string) => void
   onDeleteFill: (id: string) => void
+  activeSelectionId: string
+  onSelectSource: (source: Embed3SelectionSource | null) => void
+  onCopySelection: () => void
   onExportScope: (scope: 'page' | 'all') => void
   onExport: () => void
 }
@@ -72,6 +77,14 @@ export function Embed3LayersPanel(props: Props) {
             <Languages size={12} /> Smart import ({page.translatedCount})
           </button>
         </div>
+        <button
+          type="button"
+          onClick={props.onRemoveAllTexts}
+          disabled={props.busy || doc.texts.length === 0}
+          className="mt-2 flex w-full items-center justify-center gap-1 rounded-md border border-ink-700 px-2 py-1.5 text-[11px] text-ink-400 hover:border-red-500/60 hover:text-red-300 disabled:opacity-40 light:hover:text-red-700"
+        >
+          <Trash2 size={12} /> Remove all text layers
+        </button>
         <label className="mt-2 flex items-start gap-1.5 text-[10px] leading-snug text-ink-500">
           <input
             type="checkbox"
@@ -149,12 +162,27 @@ export function Embed3LayersPanel(props: Props) {
           </li>
         )}
 
+        <li className={`px-4 py-2 ${props.activeSelectionId === 'user' ? 'bg-accent-500/10' : ''}`}>
+          <button type="button" disabled={props.busy} onClick={() => props.onSelectSource(null)}
+            className="flex items-center gap-2 text-[11px] text-ink-300 disabled:opacity-40">
+            <Scan size={12} /> Selection · user
+            <span className="text-[9px] text-ink-500">{doc.selection.length} op</span>
+          </button>
+          {props.activeSelectionId !== 'user' && props.activeSelectionId !== 'none' && (
+            <button type="button" disabled={props.busy} onClick={props.onCopySelection}
+              className="mt-1 text-[10px] text-accent-400 disabled:opacity-40">
+              Copy active mask to user selection
+            </button>
+          )}
+        </li>
+
         {orderedTexts.map((layer) => {
           const active = layer.id === selectedId
           const index = doc.texts.findIndex((item) => item.id === layer.id)
           const preview = layer.text.split('\n').find((line) => line.trim()) ?? 'Text'
           return (
-            <li key={layer.id} className={`flex items-center gap-1.5 px-3 py-1.5 ${active ? 'bg-ink-800' : ''}`}>
+            <Fragment key={layer.id}>
+            <li className={`flex items-center gap-1.5 px-3 py-1.5 ${active ? 'bg-ink-800' : ''}`}>
               <button
                 type="button"
                 onClick={() => props.onSelect(layer.id)}
@@ -198,6 +226,18 @@ export function Embed3LayersPanel(props: Props) {
                 </button>
               </div>
             </li>
+            {(layer.selections ?? []).map((source) => (
+              <li key={source.id} className={`py-1 pl-9 pr-3 ${props.activeSelectionId === source.id ? 'bg-accent-500/15' : ''}`}>
+                <button type="button" disabled={props.busy}
+                  title={source.kind === 'bubble' ? 'Selection only. Filling a whole balloon may erase its outline or artwork.' : 'Temporarily use this mask; drawing copies it into the user selection.'}
+                  onClick={() => props.onSelectSource(source)}
+                  className="flex w-full items-center gap-1.5 text-left text-[10px] text-ink-400 hover:text-ink-0 disabled:opacity-40">
+                  <Scan size={11} className="shrink-0" />
+                  <span className="truncate">Selection · {source.name}</span>
+                </button>
+              </li>
+            ))}
+            </Fragment>
           )
         })}
       </ul>

@@ -24,6 +24,7 @@ from .models import (
     Embed3Fonts,
     Embed3ImportRequest,
     Embed3ImportApplyRequest,
+    Embed3ImportPreviewResult,
     Embed3ImportResult,
     Embed3PageDoc,
     Embed3SelectionPreview,
@@ -254,7 +255,8 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
                 text_engine.parse_color(str(request.color))
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-        document.selection = list(chosen)
+        if not request.preserveSelection:
+            document.selection = list(chosen)
         document.fills.append(
             Embed3FillOp(id=new_fill_id(), color=request.color, selection=list(chosen))
         )
@@ -313,7 +315,19 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
     def apply_import(page_id: str, request: Embed3ImportApplyRequest) -> dict:
         current = store()
         try:
-            return current.apply_import(page_id, request.token, request.includeCleanup).model_dump(exclude_none=True)
+            return current.apply_import(
+                page_id, request.token, request.includeCleanup, request.choices,
+            ).model_dump(exclude_none=True)
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/pages/{page_id}/import-texts/preview", response_model=Embed3ImportPreviewResult)
+    def preview_import_choices(page_id: str, request: Embed3ImportApplyRequest) -> dict:
+        try:
+            url = store().preview_import_choices(page_id, request.token, request.choices, request.showCleaned)
+            return {"url": url}
         except KeyError as exc:
             raise unknown_page(page_id) from exc
         except (OSError, ValueError) as exc:

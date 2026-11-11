@@ -149,29 +149,69 @@ def analyse(
     else:
         margin = max(3, round(size * 0.25))
         safe = cv2.distanceTransform(balloon_mask.astype(np.uint8), cv2.DIST_L2, 5) > margin
-        if shared_balloon:
-            safe &= area.astype(bool)
         if not safe.any():
             safe = area.astype(bool)
             warnings.append("Balloon interior is too small; fitting within the annotation box.")
-    variation = np.percentile(np.max(np.abs(values.astype(np.float32) - background), axis=1), 98)
+    deviation = np.max(np.abs(values.astype(np.float32) - background), axis=1)
+    # Detector edges and antialiased ink contaminate a minority of paper samples.
+    # A dominant flat background is required; checkerboards/gradients still fail.
+    uniform_fraction = float((deviation <= 12).mean())
     removal = None
+    reasons: list[str] = []
+    if text_mask is None:
+        reasons.append("no associated text mask")
+    if balloon_mask is None:
+        reasons.append("no associated balloon mask")
+    if uniform_fraction < 0.9:
+        reasons.append(f"background is not uniform ({uniform_fraction:.0%} near the sampled colour)")
+    if len(foreground_values) < 4:
+        reasons.append("original lettering could not be isolated")
+    if len(values) < 16:
+        reasons.append("not enough background samples")
     if (
         text_mask is not None and balloon_mask is not None
-        and bubble.kind == "inside_bubble" and variation <= 12
+        and bubble.kind == "inside_bubble" and uniform_fraction >= 0.9
         and len(foreground_values) >= 4 and len(values) >= 16
-        and not shared_balloon
     ):
         grow = max(2, round(size * 0.08))
         expanded = cv2.dilate(candidate.astype(np.uint8), np.ones((grow * 2 + 1, grow * 2 + 1), np.uint8)) > 0
         # Refuse a fill rather than clip glyphs that run into the balloon boundary.
         if np.all(safe[expanded]):
             removal = expanded
+        else:
+            reasons.append("cleanup would touch the balloon's protected boundary")
     if removal is None:
-        warnings.append("No automatic cleanup: missing masks, shared balloon, textured background or unsafe boundary.")
+        warnings.append("No automatic cleanup: " + "; ".join(reasons or ["not an inside-balloon region"]) + ".")
+    if shared_balloon:
+        safe &= area.astype(bool)
     return Analysis(
         x, y, safe, removal, color_hex(background), color_hex(foreground),
         vertical, rotation, size, line_height, lines, warnings,
+    )
+
+
+def basic_text(face: FontFace, bubble: TranslateBubble) -> Embed3TextLayer:
+    value = bubble.translation.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    if len(value) > 2000:
+        raise ValueError(f"region {bubble.id} has more than 2000 characters; split it before importing")
+    vertical = bubble.box.h >= bubble.box.w
+    plan, shaped = text_engine.plan(face, value, size=100, vertical=vertical, line_height=1.05)
+    if any(not glyph.gid and glyph.char.strip() for column in shaped for glyph in column):
+        raise ValueError(f"selected font cannot render some characters in region {bubble.id}; choose another font")
+    size = max(text_engine.MIN_FONT_SIZE, min(
+        text_engine.MAX_FONT_SIZE, 100 * bubble.box.w / max(1, plan.width),
+        100 * bubble.box.h / max(1, plan.height),
+    ))
+    for _ in range(12):
+        size = round(size, 3)
+        block = text_engine.render(face, value, size=size, vertical=vertical)
+        if block.width <= bubble.box.w and block.height <= bubble.box.h or size <= text_engine.MIN_FONT_SIZE:
+            break
+        size = max(text_engine.MIN_FONT_SIZE, size * 0.9)
+    return Embed3TextLayer(
+        id="", bubbleId=bubble.id, fontId=face.info.id, text=value, fontSize=size,
+        vertical=vertical, anchorX=bubble.box.x + bubble.box.w / 2,
+        y=bubble.box.y + (bubble.box.h - block.height) / 2,
     )
 
 

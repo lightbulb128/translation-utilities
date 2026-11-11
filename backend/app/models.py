@@ -99,6 +99,8 @@ class TranslateDetection(BaseModel):
     score: float = 0.0
     textMask: Optional[TranslateMaskAsset] = None
     bubbleMask: Optional[TranslateMaskAsset] = None
+    textMasks: list[TranslateMaskAsset] = Field(default_factory=list)
+    bubbleMasks: list[TranslateMaskAsset] = Field(default_factory=list)
 
 
 class TranslateBubble(BaseModel):
@@ -420,6 +422,13 @@ class Embed3FillOp(BaseModel):
     visible: bool = True
 
 
+class Embed3SelectionSource(BaseModel):
+    id: str
+    kind: Literal["box", "text", "bubble", "cleanup"]
+    name: str
+    selection: list[Embed3SelectionOp]
+
+
 class Embed3TextLayer(BaseModel):
     id: str
     name: str = ""
@@ -442,6 +451,7 @@ class Embed3TextLayer(BaseModel):
     letterSpacing: float = 0.0
     borders: list[Embed3Border] = Field(default_factory=list)
     bubbleId: Optional[str] = None
+    selections: list[Embed3SelectionSource] = Field(default_factory=list)
     renderedKey: str = ""
     # Measured size of the last rasterised block.
     w: int = Field(default=1, ge=0)
@@ -479,6 +489,7 @@ class Embed3SelectionPreview(BaseModel):
 class Embed3FillRequest(BaseModel):
     color: str = "sample"
     selection: Optional[list[Embed3SelectionOp]] = None
+    preserveSelection: bool = False
 
 
 class Embed3ImportRequest(BaseModel):
@@ -533,6 +544,23 @@ class Embed3ServiceStatus(BaseModel):
     message: str = ""
 
 
+class Embed3ImportEntry(BaseModel):
+    id: str
+    order: int
+    kind: Literal["inside_bubble", "outside_bubble"]
+    basic: Embed3TextLayer
+    analyzed: Optional[Embed3TextLayer] = None
+    cleanup: Optional[Embed3FillOp] = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class Embed3ImportChoice(BaseModel):
+    id: str
+    importText: bool = True
+    useAnalysis: bool = True
+    applyCleanup: bool = False
+
+
 class Embed3ImportResult(BaseModel):
     created: list[str] = Field(default_factory=list)
     updated: list[str] = Field(default_factory=list)
@@ -542,11 +570,18 @@ class Embed3ImportResult(BaseModel):
     token: str = ""
     previewUrl: str = ""
     cleanupPreviewUrl: str = ""
+    entries: list[Embed3ImportEntry] = Field(default_factory=list)
 
 
 class Embed3ImportApplyRequest(BaseModel):
     token: str = Field(pattern=r"^[0-9a-f]{64}$")
     includeCleanup: bool = False
+    choices: Optional[list[Embed3ImportChoice]] = None
+    showCleaned: bool = False
+
+
+class Embed3ImportPreviewResult(BaseModel):
+    url: str
 
 
 class Embed3ExportRequest(BaseModel):

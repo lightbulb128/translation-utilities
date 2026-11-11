@@ -71,6 +71,8 @@ export type TranslateDetection = {
   score: number
   textMask?: TranslateMaskAsset | null
   bubbleMask?: TranslateMaskAsset | null
+  textMasks?: TranslateMaskAsset[]
+  bubbleMasks?: TranslateMaskAsset[]
 }
 export type TranslateBubble = {
   id: string
@@ -298,10 +300,35 @@ export type Embed3TextLayer = {
   letterSpacing: number
   borders: Embed3Border[]
   bubbleId?: string | null
+  selections?: Embed3SelectionSource[]
   renderedKey: string
   w: number
   h: number
   needRender: boolean
+}
+
+export type Embed3SelectionSource = {
+  id: string
+  kind: 'box' | 'text' | 'bubble' | 'cleanup'
+  name: string
+  selection: Embed3SelectionOp[]
+}
+
+export type Embed3ImportChoice = {
+  id: string
+  importText: boolean
+  useAnalysis: boolean
+  applyCleanup: boolean
+}
+
+export type Embed3ImportEntry = {
+  id: string
+  order: number
+  kind: 'inside_bubble' | 'outside_bubble'
+  basic: Embed3TextLayer
+  analyzed?: Embed3TextLayer | null
+  cleanup?: Embed3FillOp | null
+  warnings: string[]
 }
 
 export type Embed3PageDoc = {
@@ -378,6 +405,7 @@ export type Embed3ImportResult = {
   token: string
   previewUrl: string
   cleanupPreviewUrl: string
+  entries: Embed3ImportEntry[]
 }
 
 export type Embed3ExportStatus = {
@@ -894,10 +922,10 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ selection }) },
     ),
 
-  embed3Fill: (pageId: string, color: string, selection?: Embed3SelectionOp[]) =>
+  embed3Fill: (pageId: string, color: string, selection?: Embed3SelectionOp[], preserveSelection = false) =>
     request<Embed3PageDoc>(`/api/embed3/pages/${encodeURIComponent(pageId)}/fill`, {
       method: 'POST',
-      body: JSON.stringify({ color, selection: selection ?? null }),
+      body: JSON.stringify({ color, selection: selection ?? null, preserveSelection }),
     }),
 
   embed3RenderText: (pageId: string, layerId: string) =>
@@ -919,10 +947,16 @@ export const api = {
       body: JSON.stringify(requestBody),
     }),
 
-  embed3ApplyImport: (pageId: string, token: string, includeCleanup: boolean) =>
+  embed3ApplyImport: (pageId: string, token: string, choices: Embed3ImportChoice[]) =>
     request<Embed3ImportResult>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts/apply`, {
       method: 'POST',
-      body: JSON.stringify({ token, includeCleanup }),
+      body: JSON.stringify({ token, choices }),
+    }),
+
+  embed3PreviewImport: (pageId: string, token: string, choices: Embed3ImportChoice[], showCleaned: boolean) =>
+    request<{ url: string }>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ token, choices, showCleaned }),
     }),
 
   embed3Export: (pageIds: string[], overwrite = false) =>

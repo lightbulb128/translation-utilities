@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-11 (incremental current-page OCR/translation and clear OCR text)
+Last updated: 2026-11-11 (per-entry smart import, cleanup tint and temporary mask selections)
 
 ## What this is
 
@@ -44,7 +44,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1 download_models     # prefetch Koharu, Baberu OCR and Manga OCR
 .\dev.ps1                     # compatibility wrapper for run.ps1 dev
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (229 collected; known launcher failure below)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (240 collected; known launcher failure below)
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
@@ -185,6 +185,9 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   associations, not union masks; moved boxes or stale sources must not reuse them.
   Clearing detection clears the associations and instance files, including on
   retained human-edited entries. Already accepted Embed v3 masks are independent.
+  New detections also populate plural `textMasks`/`bubbleMasks`; consumers accept
+  both legacy singular assets and multiple related instances. The entry's box is
+  always available as a derived rectangle selection, not another stored PNG.
 - **Local models are optional and lazily loaded.** `backend/app/vision/` must not
   import torch/onnxruntime at module import time — `registry.py` reports
   availability with `importlib.util.find_spec` and only `_ensure()` imports the
@@ -258,19 +261,29 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   bar retries layers whose render failed). Dragging draws the cached bitmap
   at ~45 % opacity and never re-renders. Imported translations keep explicit typed
   line breaks. `smart.py` infers direction, scale, line pitch, small rotation and
-  colour from source pixels, then uses local jieba segmentation, punctuation
+  colour from source pixels for inside-balloon text only, then uses local jieba segmentation, punctuation
   penalties and the actual font metrics to wrap and fit the translation. Placement
   favours the original text centre while checking ink against the safe balloon
   interior (box fallback). Never inherit operator size, colour, orientation,
   rotation, spacing, ligatures or borders during import.
+  Outside-balloon entries use plain text with existing newlines, black/no rotation
+  and aspect-ratio orientation plus actual-font box fitting. No segmentation or
+  source-pixel typography analysis is run for these entries.
 - **Step 5b smart import is preview/apply.** Import previews do not save proposed
-  text or fills. They show at most 1600 px previews, warnings and an opt-in cleanup
-  checkbox. Apply validates the source, font, translation snapshot and embedding
+  text or fills. They show at most 1600 px previews, per-entry import/analyzed-style/
+  cleanup choices with All/None controls, and specific warnings. Apply validates
+  complete nonduplicated choice IDs plus source, font, translation snapshot and embedding
   document before an atomic write; the UI blocks competing edits while reviewing
   and records the apply in undo history. Existing layers are skipped unless the
   operator explicitly requests re-layout, which replaces typography and position.
-  Safe uniform backgrounds get solid-fill suggestions; shared balloons, textured
-  backgrounds and missing/unsafe masks require manual cleanup.
+  Basic and analyzed layers are rendered when preparing a proposal; per-entry
+  preview/apply uses those same immutable variants, not rerun inference.
+  A 90% dominant uniform sample can tolerate stray ink, but cleanup must remain
+  wholly inside the safe balloon interior and cannot overlap another entry's box.
+  Shared balloons are allowed for disjoint safe text masks; textured backgrounds
+  and missing/unsafe masks require manual cleanup.
+  Checked cleanup masks are union-tinted blue in the preview; `showCleaned`
+  switches to actual fills. Tint never changes persisted fills or exports.
 - **Step 5b cleanup stays on one raster layer.** Mask selections reference immutable
   SHA-256 assets under `embed-v3/masks/`, not disposable caches or live translation
   masks. Fill replay, preview, export and prefix-cached selections all use the same
@@ -278,6 +291,14 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `Embed3PageDoc.rasterVersion` is derived from source and fills/opacity, never
   trusted from the client or persisted. Raster-preview URLs include it so a reload
   cannot reuse pre-cleanup pixels when the local preview counter resets.
+- **Step 5b selection sources are not raster layers.** `Embed3TextLayer.selections`
+  snapshots bbox/text/balloon/cleanup sources under each imported text. The bbox is
+  a rectangle; mask sources reference independent immutable assets. The layer list
+  has one global user selection and child mask entries. Browsing a source changes
+  only temporary UI state; no autosave or undo entry. Fill passes `preserveSelection`
+  so the global selection survives. The first add/subtract copies the active mask
+  into the global selection, or the explicit Copy action does so. Undo/redo/page
+  switching clears temporary selection state; deleting a parent never deletes fills.
 - **Step 5b rotation is around the top-centre.** `_rotate_about_top_centre` returns
   the anchor offset inside the rotated bitmap; both the editor and the exporter
   place the bitmap with `anchorX - anchorOffsetX`, `y - anchorOffsetY`. Do not use
@@ -463,6 +484,18 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- Step 5b revised smart import: per-entry text/style/cleanup choices, basic
+  outside-balloon layout, exact-mask tint/cleaned-result preview, conservative
+  shared-balloon cleanup with robust background sampling, multiple related
+  instance masks, and immutable child selection sources with copy-on-edit and
+  fills that preserve the global user selection. Read-only sample analysis now
+  accepts the eight inside-balloon regions instead of rejecting all of them.
+
+- Step 5b **Remove all text layers** sits below New text / Smart import, confirms
+  the current page and layer count, and removes only text layers through the
+  existing autosave/undo history. Raster edits, selections and translation data
+  are preserved; the action is disabled when empty or busy.
 
 - Unified root launcher: `run.ps1 run|dev|download_models`, GNU-style `--port`
   and PowerShell `-Port`, separate development `--api-port` wired to the Vite
@@ -683,7 +716,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 229 backend tests (launcher arguments/help, model prefetch/cache/environment/
+- 240 backend tests (launcher arguments/help, model prefetch/cache/environment/
   failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
@@ -706,12 +739,16 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   create/append/login-guard flows, and cookie parsing/injection).
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
-  Latest full backend run: 228 passed, one pre-existing failure in
+  Latest full backend run: 239 passed, one pre-existing failure in
   `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
-  from HEAD. The 54 embedding/vision tests pass; frontend build passes with the
+  from HEAD. The 67 embedding/vision tests pass; frontend build passes with the
   existing bundle-size warning.
   Synthetic-page browser checks cover preview/cancel/apply, font-only import,
-  fill visibility/deletion, import undo/redo and persistence after reload.
+  per-entry typography/cleanup choices, exact blue-tinted and cleaned-result
+  preview pixels, temporary child selections, fill preserving the user selection,
+  explicit copying and copy-on-edit subtraction without duplicate operations,
+  parent removal/undo preserving fills, fill visibility/deletion, and persistence
+  after reload. The loaded sample workspace was inspected read-only, not modified.
 
 ### TODO
 
@@ -735,8 +772,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 - **Step 5 layout-mask integration**: seed removal boxes from detected text regions
   and constrain Comfy patches to balloon masks after deciding how this interacts
   with manual boxing. Step 5b now consumes associated instance masks for layout
-  and optional solid fills; an independent "use detected balloon" selection action
-  remains optional. Never treat detector masks as glyph cutouts.
+  and optional solid fills; imported text children now expose detected balloons
+  and other masks as temporary selection sources. Never treat detector masks as glyph cutouts.
 - **Step 5 follow-ups**: per-text-block font/size presets, a "hide text" toggle for
   comparing against the scan, undo/redo for layer and mask edits, and batch
   removal across pages.

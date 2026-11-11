@@ -5,6 +5,8 @@ import {
   type Embed3ExportStatus,
   type Embed3Font,
   type Embed3ImportResult,
+  type Embed3ImportChoice,
+  type Embed3SelectionSource,
   type Embed3PageDoc,
   type Embed3SelectionOp,
   type Embed3SelectionPreview,
@@ -13,6 +15,7 @@ import {
   type Job,
 } from '../api'
 import { ConfirmOverwrite } from '../components/ConfirmOverwrite'
+import { ConfirmAction } from '../components/ConfirmAction'
 import { Embed3Canvas, type Embed3Tool } from '../components/Embed3Canvas'
 import { Embed3Filmstrip } from '../components/Embed3Filmstrip'
 import { Embed3Landing } from '../components/Embed3Landing'
@@ -113,6 +116,8 @@ export function Embed3Page() {
   const [useSample, setUseSample] = useState(true)
   const [selectionPreview, setSelectionPreview] = useState<Embed3SelectionPreview | null>(null)
   const [selectionBusy, setSelectionBusy] = useState(false)
+  const [temporarySelection, setTemporarySelection] = useState<{ pageId: string; source: Embed3SelectionSource } | null>(null)
+  const temporarySelectionRef = useRef<typeof temporarySelection>(null)
   const [previewVersions, setPreviewVersions] = useState<Record<string, number>>({})
   const [annotations, setAnnotations] = useState<{ x: number; y: number; w: number; h: number }[]>([])
   const [showAnnotations, setShowAnnotations] = useState(false)
@@ -121,6 +126,7 @@ export function Embed3Page() {
   const [renderingAll, setRenderingAll] = useState(false)
   const [importing, setImporting] = useState(false)
   const [importPreview, setImportPreview] = useState<Embed3ImportResult | null>(null)
+  const [removeTextsPageId, setRemoveTextsPageId] = useState<string | null>(null)
   const [mutationTick, setMutationTick] = useState(0)
   const [importOverwrite, setImportOverwrite] = useState(false)
   const [exportScope, setExportScope] = useState<'page' | 'all'>('page')
@@ -146,6 +152,8 @@ export function Embed3Page() {
   const currentIdRef = useRef<string | null>(null)
   const page = info?.pages.find((item) => item.id === currentId) ?? null
   const document = currentId ? documents[currentId] ?? null : null
+  const activeSource = temporarySelection?.pageId === currentId ? temporarySelection.source : null
+  const activeSelection = activeSource?.selection ?? document?.selection ?? []
   const index = info && currentId ? info.pages.findIndex((item) => item.id === currentId) : -1
   const dirty = currentId ? Boolean(dirtyIds[currentId]) : false
   const saving = currentId ? Boolean(savingIds[currentId]) : false
@@ -207,6 +215,8 @@ export function Embed3Page() {
   const previewSelection = useCallback(
     async (pageId: string, selection: Embed3SelectionOp[]) => {
       if (currentIdRef.current !== pageId) return
+      selection = temporarySelectionRef.current?.pageId === pageId
+        ? temporarySelectionRef.current.source.selection : selection
       const sequence = ++selectionSeq.current
       if (!selection.length) {
         setSelectionPreview(null)
@@ -237,6 +247,11 @@ export function Embed3Page() {
     const created: History = { past: [], future: [] }
     historyRef.current[pageId] = created
     return created
+  }, [])
+
+  const clearTemporarySelection = useCallback(() => {
+    temporarySelectionRef.current = null
+    setTemporarySelection(null)
   }, [])
 
   const commit = useCallback(
@@ -286,6 +301,8 @@ export function Embed3Page() {
   )
 
   const acceptWorkspace = useCallback((workspace: Embed3WorkspaceInfo) => {
+    temporarySelectionRef.current = null
+    setTemporarySelection(null)
     setInfo(workspace)
     docsRef.current = {}
     historyRef.current = {}
@@ -376,6 +393,7 @@ export function Embed3Page() {
 
   useEffect(() => {
     if (!currentId) return
+    clearTemporarySelection()
     setSelectedId(null)
     setSelectionPreview(null)
     selectionSeq.current += 1
@@ -405,7 +423,7 @@ export function Embed3Page() {
     return () => {
       alive = false
     }
-  }, [currentId, previewSelection, setDocLocal, syncPageInfo])
+  }, [clearTemporarySelection, currentId, previewSelection, setDocLocal, syncPageInfo])
 
   useEffect(() => {
     if (!currentId || !dirtyIds[currentId]) return
@@ -507,21 +525,53 @@ export function Embed3Page() {
   const addSelection = useCallback(
     (op: Embed3SelectionOp) => {
       if (!currentId) return
+      const base = temporarySelectionRef.current?.pageId === currentId
+        ? temporarySelectionRef.current.source.selection
+        : docsRef.current[currentId]?.selection ?? []
+      const next = [...base, op]
+      clearTemporarySelection()
       setSelectedId(null)
       commit(currentId, (current) => ({
         ...current,
-        selection: [...current.selection, op],
+        selection: next,
       }))
-      const next = [...(docsRef.current[currentId]?.selection ?? []), op]
       void previewSelection(currentId, next)
     },
-    [commit, currentId, previewSelection],
+    [clearTemporarySelection, commit, currentId, previewSelection],
   )
+
+  const selectSelectionSource = useCallback((source: Embed3SelectionSource | null) => {
+    if (!currentId) return
+    if (source) {
+      const next = { pageId: currentId, source }
+      temporarySelectionRef.current = next
+      setTemporarySelection(next)
+    } else {
+      clearTemporarySelection()
+    }
+    setSelectedId(null)
+    void previewSelection(currentId, source?.selection ?? docsRef.current[currentId]?.selection ?? [])
+  }, [clearTemporarySelection, currentId, previewSelection])
+
+  const copyToUserSelection = useCallback(() => {
+    const temporary = temporarySelectionRef.current
+    if (!currentId || temporary?.pageId !== currentId) return
+    const selection = temporary.source.selection
+    clearTemporarySelection()
+    commit(currentId, (current) => ({ ...current, selection }))
+    void previewSelection(currentId, selection)
+  }, [clearTemporarySelection, commit, currentId, previewSelection])
 
   const deselect = useCallback(() => {
     if (!currentId) return
     selectionSeq.current += 1
-    commit(currentId, (current) => ({ ...current, selection: [] }))
+    if (temporarySelectionRef.current?.pageId === currentId) {
+      const next = { pageId: currentId, source: { id: 'none', kind: 'box' as const, name: 'No selection', selection: [] } }
+      temporarySelectionRef.current = next
+      setTemporarySelection(next)
+    } else {
+      commit(currentId, (current) => ({ ...current, selection: [] }))
+    }
     setSelectionPreview(null)
     setSelectionBusy(false)
   }, [commit, currentId])
@@ -530,7 +580,10 @@ export function Embed3Page() {
     const pageId = currentId
     const current = pageId ? docsRef.current[pageId] : null
     if (!pageId || !current) return
-    if (!current.selection.length) {
+    const temporary = temporarySelectionRef.current?.pageId === pageId
+      ? temporarySelectionRef.current.source : null
+    const selection = temporary?.selection ?? current.selection
+    if (!selection.length) {
       notify('info', 'Create a selection first.')
       return
     }
@@ -540,12 +593,12 @@ export function Embed3Page() {
     history.future = []
     setHistoryTick((value) => value + 1)
     const snapshotRevision = revision.current[pageId] ?? 0
-    const selection = current.selection
     mutationRef.current = true
     setSelectionBusy(true)
     try {
       const color = useSample ? 'sample' : fillColor
-      const filled = await enqueue(() => api.embed3Fill(pageId, color, selection))
+      await enqueue(() => api.saveEmbed3Page(current))
+      const filled = await enqueue(() => api.embed3Fill(pageId, color, selection, Boolean(temporary)))
       revision.current[pageId] = (revision.current[pageId] ?? 0) + 1
       const latest = docsRef.current[pageId]
       if ((revision.current[pageId] ?? 0) - 1 === snapshotRevision || !latest) {
@@ -665,12 +718,31 @@ export function Embed3Page() {
 
   const deleteSelected = useCallback(() => {
     if (!currentId || !selectedId || selectedId === RASTER_LAYER_ID) return
+    const current = docsRef.current[currentId]
+    if (current?.texts.find((layer) => layer.id === selectedId)?.selections?.some(
+      (source) => source.id === temporarySelectionRef.current?.source.id,
+    )) {
+      clearTemporarySelection()
+      void previewSelection(currentId, current.selection)
+    }
     commit(currentId, (documentState) => ({
       ...documentState,
       texts: documentState.texts.filter((layer) => layer.id !== selectedId),
     }))
     setSelectedId(null)
-  }, [commit, currentId, selectedId])
+  }, [clearTemporarySelection, commit, currentId, previewSelection, selectedId])
+
+  const removeAllTexts = useCallback(() => {
+    const pageId = removeTextsPageId
+    setRemoveTextsPageId(null)
+    if (!pageId || !docsRef.current[pageId]?.texts.length) return
+    clearTemporarySelection()
+    void previewSelection(pageId, docsRef.current[pageId].selection)
+    commit(pageId, (current) => ({ ...current, texts: [] }))
+    if (currentId === pageId) {
+      setSelectedId((id) => id === RASTER_LAYER_ID ? id : null)
+    }
+  }, [clearTemporarySelection, commit, currentId, previewSelection, removeTextsPageId])
 
   const changeRasterOpacity = useCallback(
     (value: number) => {
@@ -722,6 +794,7 @@ export function Embed3Page() {
     const history = historyFor(currentId)
     const current = docsRef.current[currentId]
     if (!current || !history.past.length) return
+    clearTemporarySelection()
     history.future.push(cloneDoc(current))
     const previous = history.past.pop()!
     const fillsChanged =
@@ -735,13 +808,14 @@ export function Embed3Page() {
     setSelectedId((id) => (id && previous.texts.some((layer) => layer.id === id) ? id : null))
     if (!fillsChanged) void previewSelection(currentId, previous.selection)
     setHistoryTick((value) => value + 1)
-  }, [currentId, historyFor, previewSelection, setDocLocal, syncPageInfo])
+  }, [clearTemporarySelection, currentId, historyFor, previewSelection, setDocLocal, syncPageInfo])
 
   const redo = useCallback(() => {
     if (!currentId) return
     const history = historyFor(currentId)
     const current = docsRef.current[currentId]
     if (!current || !history.future.length) return
+    clearTemporarySelection()
     history.past.push(cloneDoc(current))
     const next = history.future.pop()!
     const fillsChanged =
@@ -755,7 +829,7 @@ export function Embed3Page() {
     setSelectedId((id) => (id && next.texts.some((layer) => layer.id === id) ? id : null))
     if (!fillsChanged) void previewSelection(currentId, next.selection)
     setHistoryTick((value) => value + 1)
-  }, [currentId, historyFor, previewSelection, setDocLocal, syncPageInfo])
+  }, [clearTemporarySelection, currentId, historyFor, previewSelection, setDocLocal, syncPageInfo])
 
   const importTexts = useCallback(async () => {
     if (!currentId) return
@@ -814,13 +888,14 @@ export function Embed3Page() {
     setMutationTick((value) => value + 1)
   }, [])
 
-  const applyImport = useCallback(async (includeCleanup: boolean) => {
+  const applyImport = useCallback(async (choices: Embed3ImportChoice[]) => {
     if (!importPreview) return
     const pageId = importPreview.document.pageId
     const before = docsRef.current[pageId]
     setImporting(true)
     try {
-      const result = await enqueue(() => api.embed3ApplyImport(pageId, importPreview.token, includeCleanup))
+      const result = await enqueue(() => api.embed3ApplyImport(pageId, importPreview.token, choices))
+      clearTemporarySelection()
       if (before) {
         const history = historyFor(pageId)
         history.past.push(cloneDoc(before))
@@ -842,7 +917,7 @@ export function Embed3Page() {
       cancelImport()
       setImporting(false)
     }
-  }, [cancelImport, enqueue, historyFor, importPreview, notify, previewSelection, setDocLocal, syncPageInfo])
+  }, [cancelImport, clearTemporarySelection, enqueue, historyFor, importPreview, notify, previewSelection, setDocLocal, syncPageInfo])
 
   const changeFill = useCallback((fillId: string, remove: boolean) => {
     if (!currentId) return
@@ -974,7 +1049,7 @@ export function Embed3Page() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (importing || importPreview) return
+      if (importing || importPreview || removeTextsPageId) return
       const target = event.target as HTMLElement | null
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
       const mod = event.ctrlKey || event.metaKey
@@ -1025,7 +1100,7 @@ export function Embed3Page() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [deleteSelected, document, importing, importPreview, nudge, redo, selectedId, undo])
+  }, [deleteSelected, document, importing, importPreview, removeTextsPageId, nudge, redo, selectedId, undo])
 
   const pickFolder = async () => {
     setOpening(true)
@@ -1134,10 +1209,14 @@ export function Embed3Page() {
             onMoveLayer={moveLayer}
             onRasterOpacity={changeRasterOpacity}
             onNewText={addTextCentered}
+            onRemoveAllTexts={() => setRemoveTextsPageId(currentId)}
             onImport={() => void importTexts()}
             onImportOverwrite={setImportOverwrite}
             onToggleFill={(id) => changeFill(id, false)}
             onDeleteFill={(id) => changeFill(id, true)}
+            activeSelectionId={activeSource?.id ?? 'user'}
+            onSelectSource={selectSelectionSource}
+            onCopySelection={copyToUserSelection}
             onExportScope={setExportScope}
             onExport={() => void exportNow()}
           />
@@ -1207,7 +1286,7 @@ export function Embed3Page() {
 
         {page && document && (
           <Embed3Sidebar
-            doc={document}
+            doc={{ ...document, selection: activeSelection }}
             selectedId={selectedId}
             fonts={fonts}
             defaultStyle={effectiveStyle()}
@@ -1256,6 +1335,15 @@ export function Embed3Page() {
         />
       )}
 
+      {removeTextsPageId && (
+        <ConfirmAction
+          title="Remove all text layers?"
+          message={`Remove all ${documents[removeTextsPageId]?.texts.length ?? 0} text layer(s) from page ${removeTextsPageId}? Raster edits, selections and translation data are kept. You can undo this action.`}
+          confirmLabel="Remove all text layers"
+          onCancel={() => setRemoveTextsPageId(null)}
+          onConfirm={removeAllTexts}
+        />
+      )}
       {importing && !importPreview && (
         <div role="status" className="fixed inset-0 z-50 grid place-items-center bg-black/60 text-sm text-ink-100">
           Preparing smart import…
@@ -1263,7 +1351,7 @@ export function Embed3Page() {
       )}
       {importPreview && (
         <Embed3ImportPreview result={importPreview} busy={importing}
-          onCancel={cancelImport} onApply={(includeCleanup) => void applyImport(includeCleanup)} />
+          onCancel={cancelImport} onApply={(choices) => void applyImport(choices)} />
       )}
 
       <Toasts />

@@ -400,7 +400,7 @@ only the selected font, never the other current style settings.
   If a render fails the layer stays *needs render*; the top bar's **Render pending**
   button retries every stale layer.
 - **Smart import** proposes one text layer per translated entry on the current
-  page. Only the operator-selected font is inherited. Source-pixel analysis
+  page. Only the operator-selected font is inherited. For **inside-balloon** text, source-pixel analysis
   estimates direction, character size, line pitch, small rotations and text colour.
   Chinese word segmentation (local `jieba`) and punctuation penalties guide line
   breaks; wrapping and font size are fitted together using the actual font's
@@ -413,18 +413,48 @@ only the selected font, never the other current style settings.
   checked; that option explicitly replaces their text, position and typography.
   Applying is undoable, and a proposal is rejected if the source, translations,
   chosen font or embedding document changed while it was being reviewed.
-- **Optional detected-text cleanup** is a separate checkbox in the import preview.
+  Each entry has independent **Import text**, **Use analyzed typography** and
+  **Apply cleanup** checkboxes, with All/None controls for each option.
+  **Outside-balloon** text never runs source typography analysis or automatic
+  wrapping/cleanup: it keeps its explicit line breaks, uses black unrotated text,
+  and derives orientation from the bounding-box aspect ratio and size from actual
+  font metrics fitted to that box. Disabling analysis for inside-balloon text uses
+  this same basic layout. Cleanup can be accepted without importing its text.
+- **Remove all text layers**, below New text / Smart import, confirms before
+  removing every text layer on the current page. Raster edits, selections and
+  translation data are preserved. The removal is autosaved and supports undo/redo.
+- **Optional detected-text cleanup** is selected independently per entry in the import preview.
   New Koharu detections preserve per-instance text and balloon masks linked to the
   translation entry, rather than relying on its displayed index or class-wide
   mask unions. Safe, uniform balloon backgrounds get a suggested solid-colour fill.
-  Textured backgrounds, uncertain boundaries and balloons shared by multiple entries
-  are skipped with warnings. Older pages still import text using their boxes;
+  Textured backgrounds and uncertain boundaries are skipped with specific reasons.
+  A dominant uniform background can tolerate sparse stray ink in the sampling ring;
+  the expanded cleanup mask must still stay wholly inside the protected balloon
+  interior and must not overlap another text entry. Disjoint entries can share a
+  balloon. Older pages still import text using their boxes;
   re-detect them to enable associated-mask cleanup. Detection masks are coarse
   text areas, not glyph cutouts. Accepted cleanup masks are snapshotted as
   content-addressed 1-bit PNGs in `embed-v3/masks/`, so clearing/re-running detection
   cannot change an existing fill. Raster previews carry a persistent content stamp
   so reloading cannot show an older, pre-cleanup browser-cached image.
   Source scans are never modified.
+- **Cleanup tint preview:** checking Apply cleanup highlights that entry's exact
+  proposed removal mask in blue, not its bounding box or entire balloon. Multiple
+  checked entries show their union. **Show cleaned result** replaces the tint with
+  the actual proposed solid fills. Typography and import choices update the same
+  preview. Tint is preview-only and never enters a saved raster fill or PNG export.
+- **Selection sources:** the layer list has **Selection · user**, plus child
+  selections under each imported text for its text bounding box, detected text
+  area(s), detected balloon(s) and suggested cleanup when available. They are
+  selection sources, not composited image layers. Clicking one temporarily
+  replaces the active selection without saving or changing the user's selection.
+  Fill uses the active mask and records the exact operation on the raster layer;
+  it does not overwrite the user selection. Drawing an additive/subtractive area
+  copies the active mask to the user selection first. **Copy active mask to user
+  selection** also does this explicitly, and clicking Selection · user restores
+  the saved selection. Temporary masks are discarded on page reload/switch.
+  Balloon selections can include outlines or artwork: inspect before filling.
+  Deleting text removes its child references, not raster fills already applied.
 - **Export** writes `embed-v3/<page>.png` at full resolution, as grayscale when the
   scan has no colour (text and rings are desaturated to match). Existing files are
   replaced only after confirmation. There is deliberately no PSD output here.
@@ -648,7 +678,8 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/embed3/pages/{id}/texts/{layer}/render` | rasterise and cache one text layer |
 | GET | `/api/embed3/pages/{id}/texts/{layer}.png` | cached text bitmap |
 | POST | `/api/embed3/pages/{id}/import-texts` | `{fontId, overwrite?, preview?}`; smart layout, warnings and optional cleanup suggestions |
-| POST | `/api/embed3/pages/{id}/import-texts/apply` | `{token, includeCleanup?}`; apply an unchanged preview proposal |
+| POST | `/api/embed3/pages/{id}/import-texts/apply` | `{token, choices?}`; apply independent per-entry text/style/cleanup choices (legacy `includeCleanup` supported) |
+| POST | `/api/embed3/pages/{id}/import-texts/preview` | `{token, choices, showCleaned?}`; render exact per-entry choices with cleanup tint or solid fills |
 | GET | `/api/embed3/import-preview/{key}.jpg` | content-keyed page preview, at most 1600 px long edge |
 | GET | `/api/embed3/export/status` | which `embed-v3/` PNGs already exist |
 | POST | `/api/embed3/export` | `{pageIds, overwrite}` → queue PNG export |
