@@ -5,13 +5,5 @@
     "timeout": 600,
     "padding": 0.08,
     "prompt": ""
-  },
-  "text": {
-    "font": "C:/Windows/Fonts/msyh.ttc",
-    "psdFontName": "MicrosoftYaHei",
-    "psdFontType": 1,
-    "psdFontScript": 3,
-    "includeTextEngine": false,
-    "defaultFontSize": 12
   }
 }

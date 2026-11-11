@@ -1,8 +1,8 @@
 # ComfyUI Text Removal — Photoshop (UXP) plugin
 
-Select a region on any layer, run the panel, confirm the settings, and the same
-Flux Kontext removal workflow that `/embed` uses comes back as **a new pixel
-layer covering exactly that selection**.
+Select a region on any layer, run the panel, confirm the settings, and the
+bundled Flux Kontext removal workflow comes back as **a new pixel layer covering
+exactly that selection**.
 
 ```
 Photoshop (UXP panel)                Python sidecar                 ComfyUI
@@ -13,7 +13,7 @@ new pixel layer   ◄─── raw patch bytes ────────  crop ba
 ```
 
 The plugin never duplicates the crop geometry or the workflow conversion: those
-stay in `backend/app/comfy.py`, so the panel and Step 5 always behave the same.
+stay in `backend/app/comfy.py` and `backend/app/patch_api.py`.
 
 ## Requirements
 
@@ -51,7 +51,7 @@ be loaded from the developer tool only).
    | Option | Meaning |
    | --- | --- |
    | Source pixels | `Document composite` (what you see, the usual choice) or `Active layer only` |
-   | Context padding % | extra surrounding page sent to the model so it can rebuild the background; defaults to `0` (selection plus the planner's minimum 24 px margin), `embed.json`'s `padding` only drives Step 5 |
+   | Context padding % | extra surrounding page sent to the model so it can rebuild the background; defaults to `0` (selection plus the planner's minimum 24 px margin); `embed.json`'s `padding` is only the default for direct API callers |
    | Feather px | soft alpha ramp inside the patch edge; 0 = hard edge |
    | Prompt | the removal instruction; defaults to the workflow's own prompt |
 
@@ -74,8 +74,8 @@ Settings (server URL, padding, feather, source, prompt) are remembered per user.
   non-normal blend modes are still read as their raw pixels.
 - Very large selections are refused by the sidecar (> 8192 px per side or
   24 MP) because the model only ever sees an ~1 MP bucket.
-- The workflow needs the GPU to itself; requests are queued one at a time (the
-  same global lock Step 5 uses).
+- The workflow needs the GPU to itself; the sidecar queues requests one at a
+  time.
 - `embed.json` still decides the ComfyUI URL, workflow path, timeout and padding
   default — the panel only overrides padding per run.
 

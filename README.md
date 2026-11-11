@@ -16,7 +16,6 @@ artifact:
 | 2 | **Align & Crop** (`/align`) | `scan/` | `cut/` | implemented |
 | 3 | Clean (`/clean`) | `cut/` | `clean/` | out of scope — use a Photoshop batch |
 | 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | local layout + OCR models, LLM translation |
-| 5 | Embed (`/embed`) | `raw/` + `translate/` | `embed/` (PSD/PNG) | layered editor, ComfyUI patches |
 | 5b | **Embed v3** (`/embed3`) | `raw/` + `translate/` | `embed-v3/<page>.png` | selection cleanup, cached multi-font text, PNG only |
 | 6 | Organize (`/organize`) | `final/original/` | `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
 | 7 | Upload (`/upload`) | any folder under `final/` | platform image URLs / draft, or a browser handoff | Bilibili (API), Xiaohongshu and E-Hentai (browser) |
@@ -151,9 +150,6 @@ Full-resolution scans are never uploaded — detection reads the bounded proxy f
   translate/masks/      step 4 layout masks (1-bit PNG: text/onomatopoeia, bubble, panel)
   translate/_work-context.json
                         work summary and aggregate token usage
-  embed/<page>.json     step 5 layer stack (bottom -> top)
-  embed/layers/<page>/  patch pixels and erase masks (PNG)
-  embed/export/         exported .psd / .png files
   embed-v3/<page>.json  step 5b fills, current selection and text layers
   embed-v3/<page>.png   step 5b flattened PNG export
   final/original/       step 6 finished translated pages (source)
@@ -163,7 +159,6 @@ Full-resolution scans are never uploaded — detection reads the bounded proxy f
   project.json          per-page transforms, autosaved
   .cache/preview/       downscaled JPEG proxies (regenerated as needed)
   .cache/translate/     step 4 image proxies
-  .cache/embed/         step 5 proxies and rendered text
   .cache/embed-v3/      step 5b previews, selection overlays, text and font caches
   .cache/llm/           raw Responses API results for inspection
   .cache/upload/        step 7 thumbnails for the selection grid
@@ -263,48 +258,13 @@ including ones whose translation is still empty, and the result is written as
 UTF-8 with BOM and CRLF like the reference project file. An existing file is only
 replaced after confirmation.
 
-Annotations remain editable JSON sidecars; Steps 5 and 5b typeset them.
+Annotations remain editable JSON sidecars; Step 5b typesets them.
 
-## Step 5: Embed (layers, patches and PSD export)
+## ComfyUI text removal (Photoshop plugin)
 
-Step 5 also reads `<workspace>/raw/` only, and writes `embed/`. It is a small
-layered editor: the page is the bottom layer, patches and vertical text stack on
-top. Layer order is stored bottom → top in `embed/<page>.json`; pixel data lives
-in `embed/layers/<page>/` so every layer stays inspectable on disk.
-
-- **Text layers** are seeded from translated bubbles (`Sync text`): one vertical
-  block per translated bubble. Each line of the text field becomes a column, and
-  columns run right to left; editing text keeps the block's right edge fixed.
-  Font, weight and rotation stay out of the UI — set them in Photoshop after
-  export. Bubbles without a translation are skipped. Every seeded block starts at
-  `text.defaultFontSize` (document pixels, default `12`; set it to `0` to size
-  each block to fill its bubble instead). Remember the number is in scan pixels:
-  on a 600 DPI page `12` is ~1.4 pt, and `12 pt` is `100`.
-- **Patch layers** come from the text-removal service: box any area with the scan
-  tool, queue one or more regions, then run them in one job. The region is padded
-  to the nearest Flux Kontext aspect bucket before it goes out and cropped back
-  afterwards, so the returned pixels land exactly on the box you drew. Nothing is
-  processed automatically; bubble interiors are usually cleaned in Photoshop.
-- **Erasing** paints into a layer mask (white = visible). Masks are uploaded per
-  stroke, survive reloads, and become native Photoshop layer masks. While the
-  eraser is active the selected patch is tinted warm and the layers beneath cool,
-  so erased holes are obvious.
-- **Export** writes `embed/export/<page>.psd` (8-bit RGB, or grayscale when the
-  scan has no colour — text is desaturated to match) with a `Background` pixel
-  layer, one pixel layer + mask per patch, and one **editable vertical type
-  layer** per text block. `Export PNG` flattens the same stack. Existing files
-  need confirmation before they are replaced. The PSD font name is read from the
-  font file's PostScript name (name table ID 6), so it resolves in Photoshop even
-  when the family name differs; each type layer also carries the frame box, the
-  text-manager enum and font size in document pixels, which is what Photoshop
-  stores. The document-level text-engine block (`Txt2`) is **not** written by
-  default: Photoshop rebuilds it on open (other PSD writers omit it too) and a
-  hand-built payload makes the whole file fail to open. Set
-  `"includeTextEngine": true` to emit one from the Photoshop-authored template in
-  `backend/app/psd_templates/`.
-
-The removal service is ComfyUI. Configure it in the repo-root `embed.json`
-(gitignored; see [embed.example.json](embed.example.json)):
+The Flux Kontext removal workflow is used by the Photoshop panel only; no web page
+talks to ComfyUI. Configure it in the repo-root `embed.json` (gitignored; see
+[embed.example.json](embed.example.json)):
 
 ```json
 {
@@ -314,52 +274,30 @@ The removal service is ComfyUI. Configure it in the repo-root `embed.json`
     "timeout": 600,
     "padding": 0.08,
     "prompt": ""
-  },
-  "text": {
-    "font": "C:/Windows/Fonts/msyh.ttc",
-    "psdFontName": "MicrosoftYaHei",
-    "psdFontType": 1,
-    "psdFontScript": 3,
-    "includeTextEngine": false,
-    "defaultFontSize": 12
   }
 }
 ```
 
-Only `font` really has to be set: the PostScript name, outline type and script
-class are read from the font file, and `psdFontName`/`psdFontType`/
-`psdFontScript` are overrides for cases where the file cannot be read. To see
-what a font resolves to (and get a ready-to-paste block), run
-
-```powershell
-cd backend; ..\.venv\Scripts\python.exe -m app.font_info "C:\path\to\font.ttf"
-```
-
-The font must also be **installed** for Photoshop to render the text with it —
-otherwise the type layers stay editable but fall back to a substitute face. The
-command warns when the file is outside the system font folders.
-
 `workflow` accepts either an API-format graph or the UI-format JSON exported from
 ComfyUI (it is converted on the fly, and the image loader is swapped for an
 upload-capable one), so sampler or prompt tweaks made in the ComfyUI editor keep
-working. A missing `embed.json` falls back to the bundled workflow and the first
-CJK font found in the system font folder. The sidebar reports whether ComfyUI and
-the font are usable.
+working. A missing `embed.json` falls back to the bundled workflow. The sidecar's
+`/api/patch/health` reports whether ComfyUI is reachable.
 
 ### The same patches inside Photoshop
 
-`ps-plugin/` is a small UXP panel (Photoshop 25+) that drives the same workflow
-without the gallery: select a region on any layer, confirm padding/feather/prompt
-in a dialog, and the patch arrives as a new pixel layer over the selection. It
-asks the local sidecar for both the crop plan and the removal
+`ps-plugin/` is a small UXP panel (Photoshop 25+): select a region on any layer,
+confirm padding/feather/prompt in a dialog, and the patch arrives as a new pixel
+layer over the selection. It asks the local sidecar for both the crop plan and the
+removal
 (`.\ps-plugin\start-server.ps1`, `127.0.0.1:8010`), so nothing about ComfyUI is
 duplicated. Setup and limits: [ps-plugin/README.md](ps-plugin/README.md).
 
 ## Step 5b: Embed v3 (selection cleanup and cached text)
 
-`/embed3` is the manual alternative to Step 5 and lives next to it. It also reads
-`<workspace>/raw/` only, keeps the source scan untouched, and writes flattened
-PNG pages to `embed-v3/`. There is no ComfyUI step and no PSD export in this tool.
+`/embed3` is the lettering page. It reads `<workspace>/raw/` only, keeps the source
+scan untouched, and writes flattened PNG pages to `embed-v3/`. There is no ComfyUI
+step and no PSD export in this tool.
 
 The layout is three columns: **layers on the left** (New text, Import, the layer
 list and PNG export), the page canvas in the middle, and **tools on the right**
@@ -749,10 +687,9 @@ Covers rotation-sign conventions (the detector must return the *correction*, not
 the tilt), crop clamping, generate/export and overwrite behavior, plus Step 4
 source discovery, sidecar round-trips, preview caching, annotation validation,
 model-output validation, merge/edit preservation, prompt staleness, retries,
-cancellation, token accounting and secret redaction. Step 5 adds layer sidecar
-and mask round-trips, text seeding and right-edge anchoring, Kontext crop
-planning, UI-graph workflow conversion, and a PSD round-trip parsed back with
-`psd-tools` (a dev dependency) to prove the type layers and masks are readable.
+cancellation, token accounting and secret redaction. The Photoshop sidecar adds
+Kontext crop planning, UI-graph workflow conversion, and its plan/remove/prompt
+contract.
 Step 5b covers bubble flood fill with hole filling, selection union/subtraction,
 replayable fills, source-centred smart import with exact explicit line breaks, render-cache
 invalidation, rotation around the top-centre anchor, border rings and flattened
@@ -781,9 +718,8 @@ and title/category plumbing through the browser job.
   are part of the automated test suite.
 - Cancellation is cooperative between model calls; an in-flight HTTP request is
   allowed to finish. Pricing is not estimated from token counts.
-- Step 5 requires a running ComfyUI instance for text removal (no fallback
-  inpainter); type layers rely on the configured font being installed so
-  Photoshop can re-render them.
+- The Photoshop plugin needs a running ComfyUI instance (no fallback inpainter)
+  plus its local sidecar on `127.0.0.1:8010`.
 - Step 5b exports flattened PNG only: the text is rasterised and cannot be edited
   as type in Photoshop afterwards. Its cached previews/renders accumulate under
   `.cache/embed-v3/`; deleting that folder is always safe.

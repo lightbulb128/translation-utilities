@@ -1,4 +1,4 @@
-import { ArrowRight, Crop, Languages, Layers, PackageOpen, Sparkles, UploadCloud } from 'lucide-react'
+import { ArrowRight, Crop, Languages, PackageOpen, Sparkles, UploadCloud } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { Link } from '../components/Link'
 import { ThemeToggle } from '../components/ThemeToggle'
@@ -22,12 +22,6 @@ const ENTRIES: Entry[] = [
     title: 'Translate',
     description: 'Mark text regions, annotate Japanese dialogue and enter translations.',
     icon: Languages,
-  },
-  {
-    path: '/embed',
-    title: 'Embed',
-    description: 'Wipe background text with patches, typeset the translation, export layered PSDs.',
-    icon: Layers,
   },
   {
     path: '/embed3',

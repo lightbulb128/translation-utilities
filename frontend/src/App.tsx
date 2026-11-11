@@ -3,7 +3,6 @@ import { Link } from './components/Link'
 import { useRoute } from './lib/router'
 import { AlignPage } from './pages/AlignPage'
 import { Embed3Page } from './pages/Embed3Page'
-import { EmbedPage } from './pages/EmbedPage'
 import { HomePage } from './pages/HomePage'
 import { OrganizePage } from './pages/OrganizePage'
 import { TranslatePage } from './pages/TranslatePage'
@@ -13,7 +12,6 @@ const TITLES: Record<string, string> = {
   '/': 'Manga Translation',
   '/align': 'Manga Translation · Align & Crop',
   '/translate': 'Manga Translation · Translate',
-  '/embed': 'Manga Translation · Embed',
   '/embed3': 'Manga Translation · Embed v3',
   '/organize': 'Manga Translation · Organize',
   '/upload': 'Manga Translation · Upload',
@@ -29,7 +27,6 @@ export default function App() {
   if (path === '/') return <HomePage />
   if (path === '/align') return <AlignPage />
   if (path === '/translate') return <TranslatePage />
-  if (path === '/embed') return <EmbedPage />
   if (path === '/embed3') return <Embed3Page />
   if (path === '/organize') return <OrganizePage />
   if (path === '/upload') return <UploadPage />

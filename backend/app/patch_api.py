@@ -92,21 +92,21 @@ def patch_mark(mark: PatchMark) -> dict:
 def patch_health() -> dict:
     """ComfyUI reachability plus the defaults the plugin dialog pre-fills."""
     config = load_config()
-    reachable, workflow_error, message = ComfyClient(config.comfy).probe()
+    reachable, workflow_error, message = ComfyClient(config).probe()
     workflow_default = ""
     try:
-        workflow_default = workflow_prompt(load_workflow(config.comfy.workflow))
+        workflow_default = workflow_prompt(load_workflow(config.workflow))
     except ComfyError:
         pass
     return {
         "ok": reachable and workflow_error is None,
-        "comfyUrl": config.comfy.url,
+        "comfyUrl": config.url,
         "comfyReachable": reachable,
         "workflowError": workflow_error,
         "message": message,
-        "padding": config.comfy.padding,
-        "prompt": config.comfy.prompt or workflow_default,
-        "timeout": config.comfy.timeout,
+        "padding": config.padding,
+        "prompt": config.prompt or workflow_default,
+        "timeout": config.timeout,
         "maxSide": MAX_CROP_SIDE,
     }
 
@@ -119,7 +119,7 @@ def patch_plan(request: PatchPlanRequest) -> dict:
     has to know about the model's input geometry.
     """
     config = load_config()
-    padding = config.comfy.padding if request.padding is None else request.padding
+    padding = config.padding if request.padding is None else request.padding
     box = request.box
     if box.x < 0 or box.y < 0 or box.x + box.w > request.pageWidth or box.y + box.h > request.pageHeight:
         raise HTTPException(status_code=422, detail="selection lies outside the page")
@@ -173,11 +173,11 @@ def patch_remove(request: PatchRemoveRequest) -> PatchResult:
         inner_w=inner.w,
         inner_h=inner.h,
     )
-    prompt = (request.prompt or "").strip() or config.comfy.prompt.strip() or None
+    prompt = (request.prompt or "").strip() or config.prompt.strip() or None
 
     started = time.perf_counter()
     try:
-        patch = ComfyClient(config.comfy).remove_text(
+        patch = ComfyClient(config).remove_text(
             image,
             plan,
             job_id=f"ps-{uuid.uuid4().hex[:12]}",

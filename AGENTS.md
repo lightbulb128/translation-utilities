@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-12 (accepted text layers, accepted-only PNG export, Embed v3 LabelPlus)
+Last updated: 2026-11-12 (removed the Step 5 embed v1 page and its utilities)
 
 ## What this is
 
@@ -28,12 +28,11 @@ workflow is split into independent pages, one per pipeline step:
 | 2 Align & Crop | `/align` | `scan/` ↁE`cut/` | implemented |
 | 3 Clean | `/clean` | `cut/` ↁE`clean/` | out of scope |
 | 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | local layout + OCR models, LLM translation |
-| 5 Embed | `/embed` | `raw/` + `translate/` ↁE`embed/` | implemented (ComfyUI patches, PSD export) |
 | 5b Embed v3 | `/embed3` | `raw/` + `translate/` ↁE`embed-v3/*.png` | selection cleanup, cached text, PNG only |
 | 6 Organize | `/organize` | `final/original/` ↁE`final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
 | 7 Upload | `/upload` | any `final/*/` folder ↁEplatform URLs + optional draft | Bilibili API + Xiaohongshu/E-Hentai browser handoffs |
 
-`/` is an index page listing the six implemented tools in pipeline order. UI
+`/` is an index page listing the five implemented tools in pipeline order. UI
 chrome carries no step numbers (the numbering above is documentation only).
 
 ## Commands
@@ -44,7 +43,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1 download_models     # prefetch Koharu, Baberu OCR and Manga OCR
 .\dev.ps1                     # compatibility wrapper for run.ps1 dev
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (240 collected; known launcher failure below)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (226 collected; known launcher failure below)
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
@@ -81,32 +80,27 @@ backend/app/
   upload/      step 7 platform adapters: base, credentials, selection, bilibili,
                xiaohongshu, browser (Playwright handoff)
   upload_api.py   step 7 /api/upload routes (router mounted by main.py)
-  embed_store.py  step 5 pages, embed/<page>.json layer stack, patch/mask assets
-  embed_render.py step 5 compositing, text rendering, PSD/PNG export
-  embed_text.py   vertical CJK layout + rasterisation (editor and PSD agree)
-  embed_config.py embed.json (ComfyUI url/workflow, font, text size) defaults
   embed3/       step 5b: fonts.py (inventory/faces), text.py (HarfBuzz layout),
                raster.py (selections/fills), store.py (documents/caches),
                render.py (flatten + PNG export), smart.py (source analysis,
-               segmented wrapping and font-metric fitting)
+               segmented wrapping and font-metric fitting),
+               labelplus.py (unaccepted-text export)
   embed3_api.py   step 5b /api/embed3 routes (router mounted by main.py)
-  font_info.py    CLI: resolved PostScript name + font type/script for a font
+  embed_config.py embed.json (ComfyUI url/workflow/padding/prompt) for the
+               Photoshop plugin sidecar
   comfy.py     ComfyUI adapter: UI->API workflow conversion, queue, poll, crop plan
   patch_api.py Photoshop-plugin sidecar: /api/patch plan + remove on raw pixels
-  psd.py       minimal PSD writer: pixel layers + masks + editable vertical text
-  psd_templates/txt2_template.bin   Photoshop Txt2 payload (opt-in text engine)
   workflows/remove_text.api.json  default Flux Kontext removal workflow (API format)
   jobs.py      in-process ThreadPoolExecutor job runner (polled by the UI)
 frontend/src/
   App.tsx      route switch (/ and tool pages), sets document.title
-  pages/       HomePage (index), AlignPage, TranslatePage, EmbedPage, Embed3Page, OrganizePage and UploadPage
+  pages/       HomePage (index), AlignPage, TranslatePage, Embed3Page, OrganizePage and UploadPage
   components/  CanvasEditor (Konva), Inspector (right panel), TopBar, Filmstrip…
                Embed3Canvas/Embed3Sidebar/Embed3TextInspector/Embed3FontPicker…
                JobBar (shared job strip under the top bar), ConfirmAction
                TranslateLeftPanel (Step 4 page info, AI actions, work/page
                context), TranslateControls (Step 4 AI actions), TranslateInspector
                (Step 4 region list + editor)
-               EmbedCanvas (layers, eraser, tint), EmbedSidebar, EmbedTopBar…
                OrganizeLanding (step 6 workspace opener), UploadLanding (step 7)
   store.ts     zustand: workspace state, autosave, job polling, generate options
   api.ts       typed fetch wrappers  Emirror changes here with models.py
@@ -125,11 +119,10 @@ ps-plugin/     Photoshop UXP panel for the same removal workflow (README there)
 ```
 
 Workspace on disk: `scan/` (never modified), `cut/` (step 2 output +
-`_align.json`), `raw/` (read-only Step 4/5 source), `translate/*.json` (manual
+`_align.json`), `raw/` (read-only Step 4 source), `translate/*.json` (manual
 annotation sidecars), `translate/_work-context.json` (work-wide summary),
-`embed/<page>.json` + `embed/layers/<page>/` (step 5 layers, patches, masks),
-`embed/export/` (PSD/PNG), `embed-v3/<page>.json` (step 5b fills, selection, text)
-+ `embed-v3/<page>.png` (step 5b export), `final/original/` (step 6 finished pages),
+`embed-v3/<page>.json` (step 5b fills, selection, text) +
+`embed-v3/<page>.png` (step 5b export), `final/original/` (step 6 finished pages),
 `final/compressed|censored|merged/` (step 6 generated output; also step 7 input),
 `project.json` (Step 2 transforms), `.cache/` (JPEG proxies, rendered text and
 step 7 thumbnails). Step 5b fonts come from the repo-root `.fonts/` tree and its
@@ -220,10 +213,6 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   back to a buffered request.
 - **No silent overwrites.** `POST /api/align/export` refuses when targets exist unless
   `overwrite: true`, and the UI must confirm first (`ConfirmOverwrite`).
-- **Step 5 reads `raw/` only.** Like Step 4 it has no `cut/` or `clean/` fallback.
-  Text removal is *manual*: the user boxes regions; nothing is derived from the
-  translate boxes. `Sync text` only adds missing text layers and never moves or
-  rewrites existing ones.
 - **Step 5b is selection-first, not tool-first.** `/embed3` keeps a background
   (source), one raster edit layer, and separate text layers. The layer list lives
   in the left panel; the right panel holds the selection tools and the text
@@ -398,53 +387,6 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   their logged-in Chrome; it is stored in `.state/upload/ehentai.json` and injected
   into the handoff context for `.e-hentai.org` before navigation (Set-Cookie
   attributes are filtered out).
-- **Masks are files, not client state.** An erase writes
-  `embed/layers/<page>/<layer>.mask.png` (white visible, black erased) and
-  `save_document` re-derives `layer.mask` from the file, so a stale autosave can
-  never clear an erase. Mask size is the *image's* pixel size; resizing the layer
-  rect is applied at export time.
-- **Text is always vertical** (columns run right to left, one per newline) and is
-  anchored on its right edge: when a text edit changes the block width, the
-  server shifts `x` so `x + w` stays put (unless the client also moved the layer).
-  Glyph layout lives in `embed_text.py` so the editor preview and the PSD pixels
-  agree. PSD font size is stored in document pixels (Photoshop's own unit) and
-  the PSD font name is the font file's PostScript name.
-- **Text seeding** uses `text.defaultFontSize` (document pixels, default 12) so
-  every imported bubble arrives at the same size; `0` restores the auto-fit that
-  fills the annotation box. `python -m app.font_info <font>` prints the resolved
-  PostScript name, outline type and script class plus a pasteable `text` block.
-- **PSD writing is hand-rolled** (`psd.py`). `psd-tools` cannot create type
-  layers, so `TySh` + EngineData are emitted directly; `tests/test_embed_psd.py`
-  reads files back with `psd-tools` (dev dependency) to guard the format. Any
-  change there needs that round-trip test to pass.
-- **Photoshop text conventions** (learned from a Photoshop-authored sample):
-  - the type's font name must be the font's **PostScript name** (name table ID 6),
-    not the family name; `embed_config.font_names()` reads it with fontTools and
-    `psdFontName` is only a fallback;
-  - EngineData `FontSize` is in **document pixels**, not points;
-  - `FillColor` is `Type 0` (gray) in grayscale documents and `Type 1` (RGB)
-    otherwise;
-  - the text descriptor carries `TxMg`, `bounds` and `boundingBox`, and its
-    trailing 4 values are float32 zeros;
-  - nested `Objc` descriptors have **no** version field, unlike the top-level
-    `TxLr`/`warp` descriptors — mixing that up makes Photoshop rasterize the layer;
-  - `bounds`/`boundingBox` values are `UntF` (unit float: `#Pxl` + float64), not
-    `doub`;
-  - 4-character class IDs *and* keys are written as `u32(0)` followed by the raw
-    signature (`0,0,0,0,'T','x','L','r'`), not as a length-prefixed string; the
-    only exceptions are `warp`, `time`, `hold`, `list` and `json`;
-  - EngineData strings escape `(`, `)` and `\` **byte-wise, once** — an escaping
-    pass that runs `(`→`\(` and then `\`→`\\` corrupts every kinsoku string and
-    Photoshop then refuses to read the type data;
-  - EngineData numbers keep Photoshop's float formatting (`1.0`, `.5`), the
-    document style sheet is named `Normal Grayscale`/`Normal RGB` and carries the
-    outline flags (`FillFlag`, `StrokeFlag`, `FillFirst`, `OutlineWidth`,
-    `CharacterDirection`, `DiacriticPos`), and text ends with a paragraph `\r`;
-  - the document-level `Txt2` (TEXT_ENGINE_DATA) block is **optional** — Photoshop
-    only writes it for documents that contain type and rebuilds it on open
-    (ag-psd, used by Photopea, omits it for new text). A hand-built payload made
-    the file fail to open, so `text.includeTextEngine` defaults to false; the
-    Photoshop-authored template behind it is kept for experiments.
 - **ComfyUI workflow conversion** is widget-order based: a UI graph is mapped to
   the `/prompt` API shape, `LoadImageOutput` becomes an upload-capable
   `LoadImage`, and `SaveImage.filename_prefix` is set per job. `ImageStitch`
@@ -518,6 +460,13 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
+- Removed the old Step 5 `/embed` page and its utilities: `embed_store.py`,
+  `embed_render.py`, `embed_text.py`, `psd.py`, `font_info.py`,
+  `psd_templates/`, the `/api/embed/*` routes, the v1 `Embed*` models, the PSD
+  round-trip tests (`psd-tools` left `requirements-dev.txt`) and the six frontend
+  files. `comfy.py` and `embed_config.py` stay for the Photoshop plugin sidecar
+  (`patch_api.py`), and `embed_config.load_config()` now returns the `ComfyConfig`
+  directly, with the PSD/text block dropped.
 - Step 5b text layers carry an **accepted** flag (default false, migrated
   documents included). The selected layer shows a round toggle at its
   bounding-box top-right (✕ while unaccepted, ✓ once accepted); unaccepted layers
@@ -700,16 +649,6 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   border and matching translucent fill; pressing Z toggles the selected box
   between types when focus is not in an editable field. Middle-click remains
   reserved for panning.
-- Step 5 `/embed`: layer stack per page (bottom ↁEtop) with raster patches and
-  vertical text, seeded from translated bubbles; box-select regions and run them
-  through the ComfyUI Flux Kontext removal workflow in one job (per-region
-  progress, cancel); non-destructive eraser writing layer masks; warm/cool tint
-  for the selected patch vs the layers beneath; move/resize/opacity/visibility;
-  PSD export with a Background pixel layer, masked patch layers and editable
-  vertical type layers, plus flattened PNG; overwrite confirmation.
-- Step 5 text seeding can use one uniform font size (`text.defaultFontSize`)
-  instead of fitting each bubble, and `python -m app.font_info` explains the
-  `text` block for any font file.
 - Step 5b `/embed3`: keep the source scan as the background, build a union/subtract
   selection with a tolerance/grow bubble flood fill (enclosed holes included) and
   rectangle drags, then fill it with a sampled or chosen colour on one raster layer.
@@ -760,15 +699,10 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `Comfy patch N` pixel layer over the selection. It talks to
   `backend/app/patch_api.py` (`python -m app.patch_api`, port 8010, also mounted
   in the main app) which owns the crop planning and the ComfyUI call, so the
-  panel and Step 5 cannot drift. Pixels travel as base64 raw bytes both ways.
+  panel and the sidecar cannot drift. Pixels travel as base64 raw bytes both ways.
   A *Self-test pixels* button exercises the native path without ComfyUI, and
   every step is traced to the UXP log and to `/api/patch/mark`
   (`%TEMP%\comfy-patch-trace.log`) so a native crash still says where it died.
-- Step 5 PSD text compatibility: `TySh`/EngineData now match Photoshop's own
-  encoding byte for byte (class-ID form, float formatting, style sheets, `luni`
-  padding, single-pass string escaping), patch/text layers export with readable
-  names, and the document-level `Txt2` cache is no longer written (it made the
-  file fail to open).
 - Step 6 `/organize`: sampled grayscale scan with a configurable ratio + confirmed
   in-place conversion, JPEG compression with a quality/size cap, merged-JPEG
   quality with an optional 10 MB default size cap (toggleable), `x`/`xc` censor
@@ -795,39 +729,36 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 248 backend tests (launcher arguments/help, model prefetch/cache/environment/
+- 226 backend tests (launcher arguments/help, model prefetch/cache/environment/
   failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
   panel-based reading order and duplicate merging, layout detection into bubbles,
-  OCR skip/overwrite/failure handling, step 5 storage/masks/text seeding,
-  crop planning, workflow conversion, PSD round-trip through `psd-tools`, the
-  plugin sidecar's plan/remove/mark contract and prompt extraction, step 5b
-  bubble/hole selection, union/subtract, bounding-box mask parity with a
-  full-page computation, prefix-cached selection masks, replayable fills,
-  source-centred smart import, instance identity through deduplication/reading order,
-  segmented wrapping and explicit breaks, ignored operator styles, inferred
-  orientation/rotation/colour, ink containment, missing-glyph errors, optional
-  cleanup snapshots and replay, balloon-interior cleanup with a short text mask,
-  the style line height carried through import, ink-to-em size calibration with a
-  fitted size that follows the source lettering, separate text and fill insets,
-  replacing or merging existing
-  raster fills, accepted-only PNG export with the unaccepted layers carried in
-  `embed-v3/labelplus.txt`, preview cancellation and
-  stale-proposal
-  rejection,
+  OCR skip/overwrite/failure handling, Kontext crop planning and UI-graph
+  workflow conversion through the plugin sidecar's plan/remove/mark contract and
+  prompt extraction, step 5b bubble/hole selection, union/subtract, bounding-box
+  mask parity with a full-page computation, prefix-cached selection masks,
+  replayable fills, source-centred smart import, instance identity through
+  deduplication/reading order, segmented wrapping and explicit breaks, ignored
+  operator styles, inferred orientation/rotation/colour, ink containment,
+  missing-glyph errors, optional cleanup snapshots and replay, balloon-interior
+  cleanup with a short text mask, the style line height carried through import,
+  ink-to-em size calibration with a fitted size that follows the source
+  lettering, separate text and fill insets, replacing or merging existing raster
+  fills, accepted-only PNG export with the unaccepted layers carried in
+  `embed-v3/labelplus.txt`, preview cancellation and stale-proposal rejection,
   render-cache invalidation, rotation anchoring, border rings and PNG export,
-  step 6
-  grayscale/compression/split/merge/run-all, step 7 selection/censored exclusion,
-  credential redaction, the Bilibili adapter contract, partial upload results, the
-  Xiaohongshu browser registry/limit/handoff shape, and E-Hentai registry,
-  category, size/format/count, title, batch-splitting, fake-page gallery
-  create/append/login-guard flows, and cookie parsing/injection).
+  step 6 grayscale/compression/split/merge/run-all, step 7
+  selection/censored exclusion, credential redaction, the Bilibili adapter
+  contract, partial upload results, the Xiaohongshu browser registry/limit/
+  handoff shape, and E-Hentai registry, category, size/format/count, title,
+  batch-splitting, fake-page gallery create/append/login-guard flows, and cookie
+  parsing/injection).
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
-  Latest full backend run: 247 passed, one pre-existing failure in
+  Latest full backend run: 225 passed, one pre-existing failure in
   `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
-  from HEAD. The 70 embedding/vision tests pass; frontend build passes with the
+  from HEAD. The 84 embed/patch/vision tests pass; frontend build passes with the
   existing bundle-size warning.
   Synthetic-page browser checks cover preview/cancel/apply, font-only import,
   per-entry typography/cleanup choices, exact blue-tinted and cleaned-result
@@ -855,14 +786,6 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   (the detector order is geometric, ellipsis-only bubbles are not detected at the
   recommended thresholds), an "unload local models" action to free VRAM, and OCR
   for a hand-drawn selection without re-detecting the page.
-- **Step 5 layout-mask integration**: seed removal boxes from detected text regions
-  and constrain Comfy patches to balloon masks after deciding how this interacts
-  with manual boxing. Step 5b now consumes associated instance masks for layout
-  and optional solid fills; imported text children now expose detected balloons
-  and other masks as temporary selection sources. Never treat detector masks as glyph cutouts.
-- **Step 5 follow-ups**: per-text-block font/size presets, a "hide text" toggle for
-  comparing against the scan, undo/redo for layer and mask edits, and batch
-  removal across pages.
 - **Step 5b follow-ups**: model-based inpainting saved as immutable patch assets,
   finer glyph-mask refinement, furigana filtering, shared-balloon joint fitting,
   a real-page pass to tune source analysis and wrapping on colour covers and dense
@@ -890,10 +813,6 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   plus UDT → Package → `.ccx` (`ps-plugin/dist/`, gitignored), which only installs
   through Creative Cloud on CC-managed Photoshop builds. Verify the imaging calls
   on a CMYK page — only grayscale and RGB documents have been exercised.
-- **PSD fidelity**: the type layers carry Photoshop's own structures and open as
-  editable text; glyph positions still come from our own layout, so Photoshop's
-  re-render can shift slightly. Re-check the file in Photoshop after any change to
-  `psd.py` — `psd-tools` accepts payloads Photoshop rejects.
 - **Perspective correction**: 4-point warp alongside angle+crop. `PageTransform` is
   versioned via `project.json`; add fields with defaults so saved state still loads.
 - **Undo/redo** in the editor (currently only per-page Reset).
