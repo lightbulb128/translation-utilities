@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-11 (per-entry smart import, cleanup tint and temporary mask selections)
+Last updated: 2026-11-12 (smart import sizes match the source lettering again)
 
 ## What this is
 
@@ -260,9 +260,18 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   a ~300 ms debounce (there is no manual Render button; *Render pending* in the top
   bar retries layers whose render failed). Dragging draws the cached bitmap
   at ~45 % opacity and never re-renders. Imported translations keep explicit typed
-  line breaks. `smart.py` infers direction, scale, line pitch, small rotation and
-  colour from source pixels for inside-balloon text only, then uses local jieba segmentation, punctuation
-  penalties and the actual font metrics to wrap and fit the translation. Placement
+  line breaks. `smart.py` infers direction, scale, small rotation and
+  colour from source pixels for inside-balloon text only, then uses local jieba
+  segmentation, punctuation
+  penalties and the actual font metrics to wrap and fit the translation. Leading is
+  never inferred from the source: smart import inherits the operator's line-height
+  setting from the text style panel (`Embed3ImportRequest.lineHeight`, default
+  1.2 em). The source size comes from projection bands, which measure glyph *ink*,
+  so it is divided by `INK_TO_EM` (0.88, the median across the installed CJK
+  faces) to get the em; it is an upper bound the fit may only shrink, and after the
+  first fit the size is bisected back up to the largest value whose ink stays
+  inside the balloon. Text uses a thinner inset (0.1 em) than the cleanup fill
+  (0.25 em). Placement
   favours the original text centre while checking ink against the safe balloon
   interior (box fallback). Never inherit operator size, colour, orientation,
   rotation, spacing, ligatures or borders during import.
@@ -278,12 +287,24 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   operator explicitly requests re-layout, which replaces typography and position.
   Basic and analyzed layers are rendered when preparing a proposal; per-entry
   preview/apply uses those same immutable variants, not rerun inference.
-  A 90% dominant uniform sample can tolerate stray ink, but cleanup must remain
-  wholly inside the safe balloon interior and cannot overlap another entry's box.
-  Shared balloons are allowed for disjoint safe text masks; textured backgrounds
-  and missing/unsafe masks require manual cleanup.
+  Cleanup repaints the *balloon interior*, never the detected text mask (which
+  routinely stops short of the last glyphs): the fill is the balloon mask eroded
+  by a quarter of the inferred font size, so the outline and its immediate margin
+  survive, and inside a shared balloon it is clipped to the entry's own box. The
+  interior must be explained by paper and lettering alone; tone, shading or
+  artwork inside the balloon declines the cleanup. Cleanup also cannot overlap
+  another entry's box. Missing/unsafe balloon masks require manual cleanup.
+  The background colour is the modal colour of the balloon interior, so a short
+  text mask cannot skew it. Suggested cleanup is proposed even when the page
+  already has raster fills: the dialog's **Remove old rasterized edits** switch
+  (`removeRaster`) clears the page's fill history before applying, and without it
+  the new fills are appended so they paint over the old ones. The tinted/cleaned
+  preview always shows the result of the current switch.
   Checked cleanup masks are union-tinted blue in the preview; `showCleaned`
-  switches to actual fills. Tint never changes persisted fills or exports.
+  switches to actual fills. Tint never changes persisted fills or exports. The
+  preview dialog fills the viewport and its image pans and zooms independently of
+  the editor (wheel, drag, double-click, `+`/`-`/`0`), so small lettering can be
+  inspected before applying.
 - **Step 5b cleanup stays on one raster layer.** Mask selections reference immutable
   SHA-256 assets under `embed-v3/masks/`, not disposable caches or live translation
   masks. Fill replay, preview, export and prefix-cached selections all use the same
@@ -484,6 +505,38 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- Step 5b smart import cleanup now repaints the **balloon interior** instead of
+  dilating the detected text mask, because those masks routinely stop short of the
+  last glyphs. The fill is the balloon mask eroded by a quarter of the inferred
+  font size (outline and margin preserved), clipped to the entry's own box inside a
+  shared balloon. Background/foreground sampling moved to the balloon interior and
+  uses its modal colour; the cleanup is declined when the interior contains
+  anything but paper and lettering. Validation: synthetic 600×900 page with a short
+  text mask fills the whole balloon and leaves the outline intact; 3 new tests.
+- Step 5b smart import inherits the operator's **font and line height** from the
+  text style panel (`Embed3ImportRequest.lineHeight`, default 1.2 em, range
+  0.2–2.5) instead of the pitch measured from the source, so wrapping, fitting and
+  rendering share one ratio. The panel now labels this ("Import uses font + line
+  height") and its stored/default style starts at 1.2.
+- The smart import preview dialog fills the viewport and its image has independent
+  pan/zoom (wheel with cursor anchoring, drag, double-click fit, `+`/`-`/`0`,
+  zoom controls with a percentage and Fit), so operators can inspect lettering
+  without leaving the review. Choice changes keep the current view.
+- Smart import cleanup is no longer skipped when a page already has raster fills.
+  The dialog's **Remove old rasterized edits** switch clears the fill history
+  before the new cleanup fills are written (`removeRaster`); unchecked, the new
+  fills are appended and paint over the old ones. The tinted and cleaned previews
+  both reflect the switch, and the apply is still one undo step.
+- Smart import font sizes now match the source lettering. Three losses were fixed:
+  the projection band measures glyph ink (~0.88 em across the 27 installed faces),
+  so `typography()` divides by `INK_TO_EM = 0.88` instead of reporting the band;
+  the text inset is 0.1 em while the cleanup fill keeps 0.25 em; and the fit
+  bisects back up after its first success instead of stopping on a 0.85 step.
+  Measured on a synthetic 48 px source with a 1.2-em target leading: roomy balloon
+  1.01 em (was 0.88), normal balloon 0.96–1.01 (was 0.81–0.86), and a balloon that
+  barely clears the source 0.82–0.85 (was 0.69–0.73, the rest is geometry).
+  3 new tests pin the calibration, the fitted size and the two insets.
 
 - Step 5b revised smart import: per-entry text/style/cleanup choices, basic
   outside-balloon layout, exact-mask tint/cleaned-result preview, conservative
@@ -716,7 +769,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 240 backend tests (launcher arguments/help, model prefetch/cache/environment/
+- 247 backend tests (launcher arguments/help, model prefetch/cache/environment/
   failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
@@ -729,7 +782,13 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   source-centred smart import, instance identity through deduplication/reading order,
   segmented wrapping and explicit breaks, ignored operator styles, inferred
   orientation/rotation/colour, ink containment, missing-glyph errors, optional
-  cleanup snapshots and replay, preview cancellation and stale-proposal rejection,
+  cleanup snapshots and replay, balloon-interior cleanup with a short text mask,
+  the style line height carried through import, ink-to-em size calibration with a
+  fitted size that follows the source lettering, separate text and fill insets,
+  replacing or merging existing
+  raster fills, preview cancellation and
+  stale-proposal
+  rejection,
   render-cache invalidation, rotation anchoring, border rings and PNG export,
   step 6
   grayscale/compression/split/merge/run-all, step 7 selection/censored exclusion,
@@ -739,9 +798,9 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   create/append/login-guard flows, and cookie parsing/injection).
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
-  Latest full backend run: 239 passed, one pre-existing failure in
+  Latest full backend run: 246 passed, one pre-existing failure in
   `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
-  from HEAD. The 67 embedding/vision tests pass; frontend build passes with the
+  from HEAD. The 70 embedding/vision tests pass; frontend build passes with the
   existing bundle-size warning.
   Synthetic-page browser checks cover preview/cancel/apply, font-only import,
   per-entry typography/cleanup choices, exact blue-tinted and cleaned-result

@@ -19,6 +19,13 @@ _tokenizer = jieba.Tokenizer()
 _tokenizer_lock = threading.Lock()
 OPENING = set("（([{《「『【〈“‘")
 CLOSING = set("，。！？；：、）)]}》」』】〉”’…")
+# Leading comes from the text style panel, never from the source pixels: a measured
+# pitch drifts with font metrics, superscripts and uneven source spacing.
+DEFAULT_LINE_HEIGHT = 1.2
+# Projection bands measure glyph *ink*, not the em square. Across the installed CJK
+# faces the median column/row band is 0.88 em (10th percentile 0.81), so dividing
+# by this ratio turns the measured band back into a font size.
+INK_TO_EM = 0.88
 
 
 @dataclass
@@ -41,6 +48,23 @@ def color_hex(values: np.ndarray) -> str:
     return "#" + "".join(f"{int(round(float(value))):02x}" for value in values)
 
 
+def _dominant(values: np.ndarray) -> np.ndarray:
+    """Modal colour of a sample: the median of pixels in its peak luminance bin.
+
+    A balloon's paper fills most of its interior even when the text mask misses
+    glyphs, so the peak bin is the background colour.
+    """
+    if len(values) < 16:
+        return np.median(values, axis=0)
+    luminance = values.mean(axis=1)
+    histogram, edges = np.histogram(luminance, bins=32, range=(0.0, 256.0))
+    peak = int(np.argmax(histogram))
+    near = (luminance >= edges[peak]) & (luminance <= edges[peak + 1])
+    if int(np.count_nonzero(near)) < 16:
+        return np.median(values, axis=0)
+    return np.median(values[near], axis=0)
+
+
 def _runs(profile: np.ndarray) -> list[tuple[int, int]]:
     smooth = np.convolve(profile, np.ones(3) / 3, mode="same")
     active = smooth > max(0.015, float(smooth.max()) * 0.18)
@@ -52,11 +76,11 @@ def _runs(profile: np.ndarray) -> list[tuple[int, int]]:
     ]
 
 
-def typography(ink: np.ndarray, direction: str) -> tuple[bool, float, float, float, bool, int]:
+def typography(ink: np.ndarray, direction: str) -> tuple[bool, float, float, bool, int]:
     occupied_y, occupied_x = np.nonzero(ink)
     if not len(occupied_y):
         vertical = direction != "horizontal" if direction != "unknown" else ink.shape[0] >= ink.shape[1]
-        return vertical, 0.0, max(4.0, min(ink.shape) / 3), 1.1, False, 1
+        return vertical, 0.0, max(4.0, min(ink.shape) / 3), False, 1
     ink = ink[int(occupied_y.min()):int(occupied_y.max()) + 1, int(occupied_x.min()):int(occupied_x.max()) + 1]
     height, width = ink.shape
     scale = min(1.0, 512 / max(height, width))
@@ -88,10 +112,8 @@ def typography(ink: np.ndarray, direction: str) -> tuple[bool, float, float, flo
         work = cv2.warpAffine(work, matrix, (work.shape[1], work.shape[0]))
     bands = _runs(work.mean(axis=axis))
     widths = [end - start for start, end in bands]
-    size = float(np.median(widths)) / scale if widths else min(width, height) / 3
-    centers = [(start + end) / 2 for start, end in bands]
-    pitch = float(np.median(np.diff(centers))) / scale if len(centers) > 1 else size * 1.1
-    return vertical, float(-best_angle), max(4.0, size), min(1.5, max(1.0, pitch / max(size, 1))), certain, max(1, len(bands))
+    size = float(np.median(widths)) / (scale * INK_TO_EM) if widths else min(width, height) / 3
+    return vertical, float(-best_angle), max(4.0, size), certain, max(1, len(bands))
 
 
 def analyse(
@@ -103,6 +125,7 @@ def analyse(
     balloon_mask: np.ndarray | None,
     *,
     shared_balloon: bool = False,
+    line_height: float = DEFAULT_LINE_HEIGHT,
 ) -> Analysis:
     height, width = pixels.shape[:2]
     box = bubble.box
@@ -119,15 +142,26 @@ def analyse(
         warnings.append("Text mask is empty at the annotation; using its box for layout.")
     radius = max(2, round(min(box.w, box.h) * 0.08))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (radius * 2 + 1, radius * 2 + 1))
-    ring = cv2.dilate(candidate.astype(np.uint8), kernel) > 0
-    ring &= ~candidate
+    # Text masks routinely under-cover, which drags glyph pixels into the ring.
+    # The balloon interior is the reliable paper sample whenever we have one.
+    interior = None
     if balloon_mask is not None:
-        ring &= balloon_mask
-    values = pixels[ring]
+        interior = cv2.erode(balloon_mask.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        if int(np.count_nonzero(interior)) < 16:
+            interior = None
+    if interior is not None:
+        values = pixels[interior]
+    else:
+        ring = cv2.dilate(candidate.astype(np.uint8), kernel) > 0
+        ring &= ~candidate
+        if balloon_mask is not None:
+            ring &= balloon_mask
+        values = pixels[ring]
+    interior_sample = interior is not None
     if len(values) < 16:
         values = np.concatenate((pixels[0], pixels[-1], pixels[:, 0], pixels[:, -1]))
         warnings.append("Background sampling is uncertain; check text colour.")
-    background = np.median(values, axis=0)
+    background = _dominant(values) if interior_sample else np.median(values, axis=0)
     distance = np.max(np.abs(pixels.astype(np.float32) - background), axis=2)
     ink = (distance > 35) & area.astype(bool)
     foreground_values = pixels[ink]
@@ -140,62 +174,69 @@ def analyse(
     else:
         foreground = np.full(3, 0 if float(background.mean()) > 128 else 255)
         warnings.append("Original lettering was not isolated; using a contrasting text colour.")
-    vertical, rotation, size, line_height, certain, lines = typography(ink[top:bottom, left:right], bubble.direction)
+    vertical, rotation, size, certain, lines = typography(ink[top:bottom, left:right], bubble.direction)
     if not certain and bubble.direction == "unknown":
         warnings.append("Orientation is ambiguous; check the proposed direction.")
     if balloon_mask is None:
         safe = area.astype(bool)
+        fill = None
+        interior_ok = False
         warnings.append("No associated balloon mask; fitting within the annotation box.")
     else:
-        margin = max(3, round(size * 0.25))
-        safe = cv2.distanceTransform(balloon_mask.astype(np.uint8), cv2.DIST_L2, 5) > margin
-        if not safe.any():
+        field = cv2.distanceTransform(balloon_mask.astype(np.uint8), cv2.DIST_L2, 5)
+        # Text may sit closer to the outline than the cleanup fill: the fill keeps a
+        # quarter-em ring so it never grazes the balloon stroke, while the text inset
+        # only clears the stroke itself.
+        safe = field > max(2, round(size * 0.1))
+        fill = field > max(3, round(size * 0.25))
+        interior_ok = bool(safe.any())
+        if not interior_ok:
             safe = area.astype(bool)
             warnings.append("Balloon interior is too small; fitting within the annotation box.")
-    deviation = np.max(np.abs(values.astype(np.float32) - background), axis=1)
-    # Detector edges and antialiased ink contaminate a minority of paper samples.
-    # A dominant flat background is required; checkerboards/gradients still fail.
-    uniform_fraction = float((deviation <= 12).mean())
+    if shared_balloon:
+        safe &= area.astype(bool)
     removal = None
     reasons: list[str] = []
-    if text_mask is None:
-        reasons.append("no associated text mask")
     if balloon_mask is None:
         reasons.append("no associated balloon mask")
-    if uniform_fraction < 0.9:
-        reasons.append(f"background is not uniform ({uniform_fraction:.0%} near the sampled colour)")
+    elif not interior_ok:
+        reasons.append("balloon interior is too small to fill")
     if len(foreground_values) < 4:
         reasons.append("original lettering could not be isolated")
     if len(values) < 16:
         reasons.append("not enough background samples")
-    if (
-        text_mask is not None and balloon_mask is not None
-        and bubble.kind == "inside_bubble" and uniform_fraction >= 0.9
-        and len(foreground_values) >= 4 and len(values) >= 16
-    ):
-        grow = max(2, round(size * 0.08))
-        expanded = cv2.dilate(candidate.astype(np.uint8), np.ones((grow * 2 + 1, grow * 2 + 1), np.uint8)) > 0
-        # Refuse a fill rather than clip glyphs that run into the balloon boundary.
-        if np.all(safe[expanded]):
-            removal = expanded
-        else:
-            reasons.append("cleanup would touch the balloon's protected boundary")
+    # The fill repaints the whole balloon interior, so it may only hold paper and
+    # lettering; tone, shading or artwork would be erased as well.
+    if interior_sample:
+        deviation_bg = np.max(np.abs(values.astype(np.float32) - background), axis=1)
+        deviation_fg = np.max(np.abs(values.astype(np.float32) - foreground), axis=1)
+        flat = float(((deviation_bg <= 12) | (deviation_fg <= 24)).mean())
+        if flat < 0.95:
+            reasons.append(f"balloon interior is not flat ({flat:.0%} paper or lettering)")
+    if bubble.kind == "inside_bubble" and not reasons and fill is not None:
+        removal = fill.copy()
+        # A shared balloon must not erase the other entries' lettering.
+        if shared_balloon:
+            removal &= area.astype(bool)
+        if not removal.any():
+            removal = None
+            reasons.append("balloon interior is too small to fill")
     if removal is None:
         warnings.append("No automatic cleanup: " + "; ".join(reasons or ["not an inside-balloon region"]) + ".")
-    if shared_balloon:
-        safe &= area.astype(bool)
     return Analysis(
         x, y, safe, removal, color_hex(background), color_hex(foreground),
         vertical, rotation, size, line_height, lines, warnings,
     )
 
 
-def basic_text(face: FontFace, bubble: TranslateBubble) -> Embed3TextLayer:
+def basic_text(
+    face: FontFace, bubble: TranslateBubble, line_height: float = DEFAULT_LINE_HEIGHT,
+) -> Embed3TextLayer:
     value = bubble.translation.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     if len(value) > 2000:
         raise ValueError(f"region {bubble.id} has more than 2000 characters; split it before importing")
     vertical = bubble.box.h >= bubble.box.w
-    plan, shaped = text_engine.plan(face, value, size=100, vertical=vertical, line_height=1.05)
+    plan, shaped = text_engine.plan(face, value, size=100, vertical=vertical, line_height=line_height)
     if any(not glyph.gid and glyph.char.strip() for column in shaped for glyph in column):
         raise ValueError(f"selected font cannot render some characters in region {bubble.id}; choose another font")
     size = max(text_engine.MIN_FONT_SIZE, min(
@@ -204,14 +245,14 @@ def basic_text(face: FontFace, bubble: TranslateBubble) -> Embed3TextLayer:
     ))
     for _ in range(12):
         size = round(size, 3)
-        block = text_engine.render(face, value, size=size, vertical=vertical)
+        block = text_engine.render(face, value, size=size, vertical=vertical, line_height=line_height)
         if block.width <= bubble.box.w and block.height <= bubble.box.h or size <= text_engine.MIN_FONT_SIZE:
             break
         size = max(text_engine.MIN_FONT_SIZE, size * 0.9)
     return Embed3TextLayer(
         id="", bubbleId=bubble.id, fontId=face.info.id, text=value, fontSize=size,
         vertical=vertical, anchorX=bubble.box.x + bubble.box.w / 2,
-        y=bubble.box.y + (bubble.box.h - block.height) / 2,
+        y=bubble.box.y + (bubble.box.h - block.height) / 2, lineHeight=line_height,
     )
 
 
@@ -317,43 +358,71 @@ def fit_text(face: FontFace, bubble: TranslateBubble, analysis: Analysis) -> Emb
     best: Embed3TextLayer | None = None
     fitted: Embed3TextLayer | None = None
     fitted_score = math.inf
+
+    def place(size: float, wrapped: str) -> Embed3TextLayer | None:
+        """Render at `size` and return the first placement whose ink stays inside safe."""
+        nonlocal best
+        size = round(size, 3)
+        block = text_engine.render(
+            face, wrapped, size=size, vertical=analysis.vertical,
+            line_height=analysis.line_height, color=analysis.foreground, rotation=analysis.rotation,
+        )
+        ink = np.asarray(block.image.getchannel("A")) > 0
+        for dx, dy in ((0, 0), (0, -0.1), (0, 0.1), (-0.1, 0), (0.1, 0)):
+            px = round(center_x + dx * available_w - block.width / 2)
+            py = round(center_y + dy * available_h - block.height / 2)
+            layer = Embed3TextLayer(
+                id="", bubbleId=bubble.id, anchorX=analysis.x + px + block.anchor_x,
+                y=analysis.y + py + block.anchor_y, text=wrapped, fontId=face.info.id,
+                fontSize=size, color=analysis.foreground, vertical=analysis.vertical,
+                rotation=analysis.rotation, lineHeight=analysis.line_height,
+            )
+            if best is None or size < best.fontSize:
+                best = layer
+            if px < 0 or py < 0 or px + block.width > analysis.safe.shape[1] or py + block.height > analysis.safe.shape[0]:
+                continue
+            under = analysis.safe[py:py + block.height, px:px + block.width]
+            if np.all(under[ink]):
+                return layer
+        return None
+
     for _score, wrapped, initial_size in candidates[:4]:
         if _score >= fitted_score:
             continue
-        size = initial_size
-        found = False
-        for _attempt in range(18):
-            size = round(size, 3)
-            block = text_engine.render(
-                face, wrapped, size=size, vertical=analysis.vertical,
-                line_height=analysis.line_height, color=analysis.foreground, rotation=analysis.rotation,
-            )
-            ink = np.asarray(block.image.getchannel("A")) > 0
-            for dx, dy in ((0, 0), (0, -0.1), (0, 0.1), (-0.1, 0), (0.1, 0)):
-                px = round(center_x + dx * available_w - block.width / 2)
-                py = round(center_y + dy * available_h - block.height / 2)
-                layer = Embed3TextLayer(
-                    id="", bubbleId=bubble.id, anchorX=analysis.x + px + block.anchor_x,
-                    y=analysis.y + py + block.anchor_y, text=wrapped, fontId=face.info.id,
-                    fontSize=round(size, 3), color=analysis.foreground, vertical=analysis.vertical,
-                    rotation=analysis.rotation, lineHeight=analysis.line_height,
-                )
-                if best is None or size < best.fontSize:
-                    best = layer
-                if px < 0 or py < 0 or px + block.width > analysis.safe.shape[1] or py + block.height > analysis.safe.shape[0]:
-                    continue
-                under = analysis.safe[py:py + block.height, px:px + block.width]
-                if np.all(under[ink]):
-                    score = _score + math.log(initial_size / size) * 3
-                    if score < fitted_score:
-                        fitted, fitted_score = layer, score
-                    found = True
+        low: tuple[float, Embed3TextLayer] | None = None
+        high = initial_size
+        layer = place(initial_size, wrapped)
+        if layer is not None:
+            low = (initial_size, layer)
+        else:
+            size = initial_size
+            for _attempt in range(18):
+                if size <= text_engine.MIN_FONT_SIZE:
                     break
-            if found:
+                size = max(text_engine.MIN_FONT_SIZE, size * 0.85)
+                layer = place(size, wrapped)
+                if layer is not None:
+                    low = (size, layer)
+                    break
+                high = size
+        if low is None:
+            continue
+        # 0.85 is a coarse step; approach the largest size that still fits.
+        for _attempt in range(6):
+            if high <= low[0] * 1.02:
                 break
-            if size <= text_engine.MIN_FONT_SIZE:
+            middle = round(math.sqrt(low[0] * high), 3)
+            if middle <= low[0]:
                 break
-            size = max(text_engine.MIN_FONT_SIZE, size * 0.85)
+            layer = place(middle, wrapped)
+            if layer is None:
+                high = middle
+            else:
+                low = (middle, layer)
+        size, layer = low
+        score = _score + math.log(initial_size / size) * 3
+        if score < fitted_score:
+            fitted, fitted_score = layer, score
     if fitted is not None:
         return fitted
     if best is None:

@@ -81,7 +81,7 @@ function readStoredStyle(): TextStyle | null {
       vertical: parsed.vertical !== false,
       rotation: Number(parsed.rotation) || 0,
       features: Array.isArray(parsed.features) ? parsed.features.map(String) : [],
-      lineHeight: Number(parsed.lineHeight) || 1.05,
+      lineHeight: Number(parsed.lineHeight) || 1.2,
       letterSpacing: Number(parsed.letterSpacing) || 0,
       borders: Array.isArray(parsed.borders)
         ? parsed.borders.map((border) => ({
@@ -359,7 +359,7 @@ export function Embed3Page() {
               vertical: true,
               rotation: 0,
               features: [],
-              lineHeight: 1.05,
+              lineHeight: 1.2,
               letterSpacing: 0,
               borders: [],
             }),
@@ -501,7 +501,7 @@ export function Embed3Page() {
       vertical: true,
       rotation: 0,
       features: [],
-      lineHeight: 1.05,
+      lineHeight: 1.2,
       letterSpacing: 0,
       borders: [],
     }
@@ -855,6 +855,7 @@ export function Embed3Page() {
       const result: Embed3ImportResult = await enqueue(() =>
         api.embed3ImportTexts(pageId, {
           fontId: style.fontId,
+          lineHeight: style.lineHeight,
           overwrite: importOverwrite,
           preview: true,
         }),
@@ -888,13 +889,14 @@ export function Embed3Page() {
     setMutationTick((value) => value + 1)
   }, [])
 
-  const applyImport = useCallback(async (choices: Embed3ImportChoice[]) => {
+  const applyImport = useCallback(async (choices: Embed3ImportChoice[], removeRaster: boolean) => {
     if (!importPreview) return
     const pageId = importPreview.document.pageId
     const before = docsRef.current[pageId]
     setImporting(true)
     try {
-      const result = await enqueue(() => api.embed3ApplyImport(pageId, importPreview.token, choices))
+      const result = await enqueue(() =>
+        api.embed3ApplyImport(pageId, importPreview.token, choices, removeRaster))
       clearTemporarySelection()
       if (before) {
         const history = historyFor(pageId)
@@ -1351,7 +1353,8 @@ export function Embed3Page() {
       )}
       {importPreview && (
         <Embed3ImportPreview result={importPreview} busy={importing}
-          onCancel={cancelImport} onApply={(choices) => void applyImport(choices)} />
+          onCancel={cancelImport}
+          onApply={(choices, removeRaster) => void applyImport(choices, removeRaster)} />
       )}
 
       <Toasts />

@@ -400,15 +400,23 @@ only the selected font, never the other current style settings.
   If a render fails the layer stays *needs render*; the top bar's **Render pending**
   button retries every stale layer.
 - **Smart import** proposes one text layer per translated entry on the current
-  page. Only the operator-selected font is inherited. For **inside-balloon** text, source-pixel analysis
-  estimates direction, character size, line pitch, small rotations and text colour.
+  page. Only the operator-selected font and line height are inherited; leading is
+  never measured from the source (the panel default is 1.2 em). For
+  **inside-balloon** text, source-pixel analysis estimates direction, character
+  size, small rotations and text colour. The character size is the source's em:
+  glyph-ink bands are divided by the typical 0.88 ink/em ratio, so imported text
+  comes out at the original size (the fit may only shrink it to stay inside the
+  balloon, and then bisects back to the largest size that fits).
   Chinese word segmentation (local `jieba`) and punctuation penalties guide line
   breaks; wrapping and font size are fitted together using the actual font's
   HarfBuzz/FreeType metrics. Explicit translation newlines remain unchanged; automatic
   wrapping changes only the imported layer, never the translation sidecar.
   Placement favours the original text centre and checks rendered ink against the
   inset balloon mask, or the annotation box when masks are unavailable.
-  Review the page preview and warnings, then **Apply import** or **Cancel**.
+  Review the page preview and warnings, then **Apply import** or **Cancel**. The
+  preview dialog fills the viewport and its image pans and zooms on its own —
+  wheel (anchored at the cursor), drag, double-click to fit, `+`/`-`/`0`, or the
+  zoom/Fit controls — so small lettering can be checked before applying.
   Existing layers are untouched unless *re-layout previously imported layers* is
   checked; that option explicitly replaces their text, position and typography.
   Applying is undoable, and a proposal is rejected if the source, translations,
@@ -426,20 +434,28 @@ only the selected font, never the other current style settings.
 - **Optional detected-text cleanup** is selected independently per entry in the import preview.
   New Koharu detections preserve per-instance text and balloon masks linked to the
   translation entry, rather than relying on its displayed index or class-wide
-  mask unions. Safe, uniform balloon backgrounds get a suggested solid-colour fill.
-  Textured backgrounds and uncertain boundaries are skipped with specific reasons.
-  A dominant uniform background can tolerate sparse stray ink in the sampling ring;
-  the expanded cleanup mask must still stay wholly inside the protected balloon
-  interior and must not overlap another text entry. Disjoint entries can share a
-  balloon. Older pages still import text using their boxes;
+  mask unions. Safe, flat balloon interiors get a suggested solid-colour fill.
+  The fill repaints the whole balloon interior rather than the detected text mask,
+  which often stops short of the last glyphs: it is the balloon mask eroded by a
+  quarter of the inferred font size, so the balloon outline is untouched. In a
+  shared balloon the fill is clipped to the entry's own text box, so disjoint
+  entries can share a balloon. Tone, shading or artwork inside the balloon, a
+  missing or unsafe balloon mask, and overlap with another text entry all skip the
+  cleanup with specific reasons. Older pages still import text using their boxes;
   re-detect them to enable associated-mask cleanup. Detection masks are coarse
-  text areas, not glyph cutouts. Accepted cleanup masks are snapshotted as
+  text areas, not glyph cutouts. A page that already has raster fills can still be
+  imported with cleanup: **Remove old rasterized edits** deletes the existing fill
+  history first, and leaving it unchecked appends the new fills so they paint over
+  the old ones (both previews reflect the setting). Accepted cleanup masks are
+  snapshotted as
   content-addressed 1-bit PNGs in `embed-v3/masks/`, so clearing/re-running detection
   cannot change an existing fill. Raster previews carry a persistent content stamp
   so reloading cannot show an older, pre-cleanup browser-cached image.
   Source scans are never modified.
 - **Cleanup tint preview:** checking Apply cleanup highlights that entry's exact
-  proposed removal mask in blue, not its bounding box or entire balloon. Multiple
+  proposed removal mask in blue — the eroded balloon interior, or the part of it
+  inside the entry's box when the balloon is shared — not just its text box or the
+  detected text areas. Multiple
   checked entries show their union. **Show cleaned result** replaces the tint with
   the actual proposed solid fills. Typography and import choices update the same
   preview. Tint is preview-only and never enters a saved raster fill or PNG export.

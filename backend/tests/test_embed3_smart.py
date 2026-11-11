@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw
 
 from app import main
 from app.embed3 import render, smart
+from app.embed3 import text as text_engine
 from app.embed3.fonts import registry
 from app.embed3.store import Embed3Store
 from app.models import Embed3ImportChoice, Embed3ImportRequest, Embed3SelectionOp, TranslateBubble
@@ -83,7 +84,7 @@ def test_import_ignores_all_operator_style_fields(tmp_path: Path) -> None:
     store = fixture_page(tmp_path)
     request = Embed3ImportRequest.model_validate({
         "fontId": font_id(), "fontSize": 900, "vertical": False, "rotation": 85,
-        "color": "#ff0000", "lineHeight": 9, "features": ["dlig"],
+        "color": "#ff0000", "lineHeight": 1.35, "features": ["dlig"],
         "letterSpacing": 60, "borders": [{"color": "#00ff00", "width": 40}],
     })
     result = store.prepare_import("01", request)
@@ -94,7 +95,7 @@ def test_import_ignores_all_operator_style_fields(tmp_path: Path) -> None:
     assert abs(layer.rotation) <= 6
     assert layer.color == "#000000"
     assert layer.features == [] and layer.borders == [] and layer.letterSpacing == 0
-    assert layer.lineHeight <= 1.5
+    assert layer.lineHeight == 1.35
     assert layer.text.replace("\n", "") == "我们一起学习中文然后回家"
     assert "学\n习" not in layer.text
     assert len(layer.text.split("\n")) == 2
@@ -131,13 +132,96 @@ def test_projection_analysis_detects_rows_and_columns(vertical: bool) -> None:
             ink[y:y + 18, x:x + 14] = True
     if not vertical:
         ink = ink.T.copy()
-    direction, rotation, size, pitch, certain, lines = smart.typography(ink, "unknown")
+    direction, rotation, size, certain, lines = smart.typography(ink, "unknown")
     assert direction is vertical
     assert certain
     assert rotation == 0
     assert 12 <= size <= 22
-    assert 1 <= pitch <= 1.5
     assert lines == 2
+
+
+def test_import_uses_the_style_line_height_for_typography(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id(), lineHeight=1.4))
+    entry = result.entries[0]
+    assert entry.basic.lineHeight == 1.4
+    assert entry.analyzed is not None and entry.analyzed.lineHeight == 1.4
+    for layer in (entry.basic, entry.analyzed):
+        assert layer is not None
+        assert layer.renderedKey and store.text_cache_path(layer.renderedKey).is_file()
+    default = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    assert default.entries[0].basic.lineHeight == 1.2
+
+
+def test_typography_reports_a_font_size_not_an_ink_width() -> None:
+    """Projection bands measure glyph ink (~0.88 em), so the estimate scales back up."""
+    face = registry.face(font_id())
+    block = text_engine.render(face, "我们一起学习中文", size=100.0, vertical=True, line_height=1.0)
+    ink = np.asarray(block.image.getchannel("A")) > 0
+    _vertical, _rotation, size, _certain, _lines = smart.typography(ink, "vertical")
+    assert 0.9 <= size / 100 <= 1.08
+
+
+def test_fitted_size_follows_the_source_lettering(tmp_path: Path) -> None:
+    face = registry.face(font_id())
+    source, size = "我们一起学习\n中文然后回家", 40.0
+    block = text_engine.render(face, source, size=size, vertical=True, line_height=1.0)
+    ink = np.asarray(block.image.getchannel("A")) > 0
+    rows = np.nonzero(ink.any(axis=1))[0]
+    cols = np.nonzero(ink.any(axis=0))[0]
+    page = Image.new("RGB", (800, 1000), (250, 248, 244))
+    draw = ImageDraw.Draw(page)
+    center = (400, 500)
+    half_w = (cols[-1] - cols[0]) * 1.1
+    half_h = (rows[-1] - rows[0]) * 1.1
+    balloon = (int(center[0] - half_w), int(center[1] - half_h),
+               int(center[0] + half_w), int(center[1] + half_h))
+    draw.ellipse(balloon, fill=(255, 255, 255), outline=(15, 15, 15), width=4)
+    left, top = center[0] - block.width // 2, center[1] - block.height // 2
+    layer = Image.fromarray((ink * 255).astype(np.uint8), "L")
+    page.paste(Image.new("RGB", layer.size, (0, 0, 0)), (left, top), layer)
+    (tmp_path / "raw").mkdir()
+    page.save(tmp_path / "raw" / "01.png")
+
+    mask_page = Image.new("L", (800, 1000), 0)
+    ImageDraw.Draw(mask_page).ellipse(balloon, fill=1)
+    text_mask = np.zeros((1000, 800), bool)
+    text_mask[top + rows[0]:top + rows[-1] + 1, left + cols[0]:left + cols[-1] + 1] = True
+
+    class Detector:
+        id = "sizing"
+
+        def detect(self, image: Image.Image) -> LayoutResult:
+            return LayoutResult(regions=[LayoutRegion(
+                left + cols[0], top + rows[0], cols[-1] - cols[0] + 1, rows[-1] - rows[0] + 1,
+                kind="inside_bubble", score=0.95, text_mask=text_mask,
+                bubble_mask=np.asarray(mask_page) > 0,
+            )])
+
+    translations = TranslateStore(tmp_path)
+    detect_page_layout(translations, translations.page("01"), Detector())
+    document = translations.load_document("01")
+    document.bubbles[0].translation = "我们现在一起学习中文然后回家"
+    translations.save_document("01", document)
+    store = Embed3Store(tmp_path)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=face.info.id))
+    fitted = result.entries[0].analyzed
+    assert fitted is not None
+    assert 0.9 * size <= fitted.fontSize <= 1.1 * size
+
+
+def test_text_uses_more_of_the_balloon_than_the_cleanup_fill() -> None:
+    pixels = np.full((200, 200, 3), 255, np.uint8)
+    pixels[90:110, 90:110] = 0
+    balloon = np.zeros((200, 200), np.uint8)
+    cv2.circle(balloon, (100, 100), 80, 1, -1)
+    text = np.zeros((200, 200), bool)
+    text[90:110, 90:110] = True
+    bubble = TranslateBubble(id="margin", order=0, box={"x": 88, "y": 88, "w": 24, "h": 24})
+    analysis = smart.analyse(pixels, bubble, 0, 0, text, balloon > 0)
+    assert analysis.removal is not None
+    assert int(analysis.safe.sum()) > int(analysis.removal.sum())
+    assert np.all(analysis.safe[analysis.removal])
 
 
 def test_textured_background_declines_solid_cleanup() -> None:
@@ -152,6 +236,22 @@ def test_textured_background_declines_solid_cleanup() -> None:
     assert any("No automatic cleanup" in warning for warning in analysis.warnings)
 
 
+def test_cleanup_repaints_the_balloon_when_the_text_mask_under_covers() -> None:
+    pixels = np.full((200, 200, 3), 255, np.uint8)
+    pixels[80:120, 60:140] = 0
+    balloon = np.zeros((200, 200), np.uint8)
+    cv2.circle(balloon, (100, 100), 85, 1, -1)
+    detected = np.zeros((200, 200), bool)
+    detected[80:120, 60:100] = True  # the right half of the lettering was missed
+    bubble = TranslateBubble(id="under", order=0, box={"x": 58, "y": 78, "w": 84, "h": 44})
+    analysis = smart.analyse(pixels, bubble, 0, 0, detected, balloon > 0)
+    assert analysis.removal is not None
+    assert analysis.removal[100, 120]
+    assert not analysis.removal[100, 10]
+    # The protective margin keeps the balloon outline out of the fill.
+    assert not analysis.removal[100, 18]
+
+
 @pytest.mark.parametrize("angle", [-3, 3])
 def test_small_source_rotation_has_the_same_rendering_sign(angle: int) -> None:
     ink = np.zeros((260, 160), np.uint8)
@@ -160,7 +260,7 @@ def test_small_source_rotation_has_the_same_rendering_sign(angle: int) -> None:
             ink[y:y + 18, x:x + 14] = 1
     matrix = cv2.getRotationMatrix2D((80, 130), angle, 1)
     tilted = cv2.warpAffine(ink, matrix, (160, 260))
-    vertical, rotation, _size, _pitch, _certain, _lines = smart.typography(tilted > 0, "vertical")
+    vertical, rotation, _size, _certain, _lines = smart.typography(tilted > 0, "vertical")
     assert vertical
     assert rotation == angle
 
@@ -374,6 +474,70 @@ def test_cleanup_can_be_applied_without_importing_text(tmp_path: Path) -> None:
     assert tuple(np.asarray(store.apply_fills("01"))[135, 135]) == (255, 255, 255)
 
 
+def test_cleanup_repaints_glyphs_the_detected_text_mask_missed(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    translations = TranslateStore(tmp_path)
+    document = translations.load_document("01")
+    bubble = document.bubbles[0]
+    assert bubble.detection is not None
+    # Detector text masks often stop short, leaving the last glyphs unpainted.
+    partial = np.zeros((240, 160), bool)
+    partial[65:80, 66:98] = True
+    bubble.detection.textMask = translations.write_instance_mask("01", partial)
+    bubble.detection.textMasks = []
+    translations.save_document("01", document)
+    before = np.asarray(store.base_image("01")).copy()
+    assert tuple(before[305, 135]) == (0, 0, 0)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    choice = Embed3ImportChoice(id=result.entries[0].id, importText=False, applyCleanup=True)
+    store.apply_import("01", result.token, False, [choice])
+    filled = np.asarray(store.apply_fills("01"))
+    assert tuple(filled[140, 135]) == (255, 255, 255)
+    assert tuple(filled[305, 135]) == (255, 255, 255)
+    assert tuple(filled[240, 36]) == tuple(before[240, 36])
+
+
+def test_cleanup_can_replace_or_merge_existing_raster_fills(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    first = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    choices = [Embed3ImportChoice(id=first.entries[0].id, importText=False, applyCleanup=True)]
+    applied = store.apply_import("01", first.token, False, choices)
+    assert len(applied.document.fills) == 1
+    old_id = applied.document.fills[0].id
+
+    # An old, wrong fill: the whole page painted red.
+    document = store.load_document("01")
+    document.fills[0].color = "#ff0000"
+    document.fills[0].selection = [Embed3SelectionOp(kind="rect", x=0, y=0, w=320, h=480)]
+    store.save_document("01", document)
+
+    again = store.prepare_import("01", Embed3ImportRequest(fontId=font_id(), overwrite=True))
+    entry = again.entries[0]
+    assert entry.cleanup is not None  # still proposed although a fill already exists
+    retry = [Embed3ImportChoice(id=entry.id, applyCleanup=True)]
+
+    def preview(remove: bool) -> np.ndarray:
+        url = store.preview_import_choices("01", again.token, retry, True, remove)
+        key = url.rsplit("/", 1)[-1].removesuffix(".jpg")
+        with Image.open(store.import_asset_path(key, "jpg")) as image:
+            return np.asarray(image.convert("RGB"))
+
+    merged, cleared = preview(False), preview(True)
+    # A grayscale page flattens to L, so the red page is dark grey here.
+    assert int(merged[5, 5].max()) < 120
+    assert int(cleared[5, 5].min()) > 200
+
+    kept = store.apply_import("01", again.token, False, retry)
+    assert [fill.id for fill in kept.document.fills] == [old_id, entry.cleanup.id]
+
+    third = store.prepare_import("01", Embed3ImportRequest(fontId=font_id(), overwrite=True))
+    replacement = [Embed3ImportChoice(id=third.entries[0].id, applyCleanup=True)]
+    replaced = store.apply_import("01", third.token, False, replacement, True)
+    assert len(replaced.document.fills) == 1
+    assert replaced.document.fills[0].id != old_id
+    assert tuple(np.asarray(store.apply_fills("01"))[5, 5]) == (255, 255, 255)
+
+
 def test_unchecked_existing_entry_keeps_its_manual_changes(tmp_path: Path) -> None:
     store = fixture_page(tmp_path)
     _, _, document = store.import_texts("01", Embed3ImportRequest(fontId=font_id()))
@@ -535,7 +699,9 @@ def test_preview_choice_api_rejects_invalid_entries(tmp_path: Path, monkeypatch:
     client = TestClient(main.app)
     proposal = client.post("/api/embed3/pages/01/import-texts", json={"fontId": font_id(), "preview": True}).json()
     choice = {"id": proposal["entries"][0]["id"], "importText": True, "useAnalysis": False, "applyCleanup": True}
-    preview = client.post("/api/embed3/pages/01/import-texts/preview", json={"token": proposal["token"], "choices": [choice]})
+    preview = client.post("/api/embed3/pages/01/import-texts/preview", json={
+        "token": proposal["token"], "choices": [choice], "removeRaster": True,
+    })
     assert preview.status_code == 200, preview.text
     assert client.get(preview.json()["url"]).status_code == 200
     for choices in ([], [choice, choice], [{**choice, "id": "unknown"}]):

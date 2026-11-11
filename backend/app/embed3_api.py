@@ -316,7 +316,7 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
         current = store()
         try:
             return current.apply_import(
-                page_id, request.token, request.includeCleanup, request.choices,
+                page_id, request.token, request.includeCleanup, request.choices, request.removeRaster,
             ).model_dump(exclude_none=True)
         except KeyError as exc:
             raise unknown_page(page_id) from exc
@@ -326,7 +326,9 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
     @router.post("/pages/{page_id}/import-texts/preview", response_model=Embed3ImportPreviewResult)
     def preview_import_choices(page_id: str, request: Embed3ImportApplyRequest) -> dict:
         try:
-            url = store().preview_import_choices(page_id, request.token, request.choices, request.showCleaned)
+            url = store().preview_import_choices(
+                page_id, request.token, request.choices, request.showCleaned, request.removeRaster,
+            )
             return {"url": url}
         except KeyError as exc:
             raise unknown_page(page_id) from exc

@@ -447,7 +447,7 @@ class Embed3TextLayer(BaseModel):
     vertical: bool = True
     rotation: float = 0.0
     features: list[str] = Field(default_factory=list)
-    lineHeight: float = Field(default=1.05, gt=0)
+    lineHeight: float = Field(default=1.2, gt=0)
     letterSpacing: float = 0.0
     borders: list[Embed3Border] = Field(default_factory=list)
     bubbleId: Optional[str] = None
@@ -494,6 +494,8 @@ class Embed3FillRequest(BaseModel):
 
 class Embed3ImportRequest(BaseModel):
     fontId: str = Field(min_length=1)
+    # The operator's current text style: import inherits only these two values.
+    lineHeight: float = Field(default=1.2, ge=0.2, le=2.5)
     overwrite: bool = False
     preview: bool = False
 
@@ -578,6 +580,8 @@ class Embed3ImportApplyRequest(BaseModel):
     includeCleanup: bool = False
     choices: Optional[list[Embed3ImportChoice]] = None
     showCleaned: bool = False
+    # Drop the page's existing raster fills before the new cleanup fills are added.
+    removeRaster: bool = False
 
 
 class Embed3ImportPreviewResult(BaseModel):

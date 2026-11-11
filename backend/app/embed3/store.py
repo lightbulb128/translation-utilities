@@ -406,7 +406,7 @@ class Embed3Store:
                                  + (f" {index + 1}" if len(assets) > 1 else ""),
                             selection=[op],
                         ))
-            basic = smart.basic_text(face, bubble)
+            basic = smart.basic_text(face, bubble, request.lineHeight)
             basic.id = layer_id
             basic.selections = sources
             entry = Embed3ImportEntry(id=bubble.id, order=bubble.order, kind=bubble.kind, basic=basic)
@@ -416,6 +416,7 @@ class Embed3Store:
                     self.union_detection_masks(text_assets, bounds, page),
                     self.union_detection_masks(balloon_assets, bounds, page),
                     shared_balloon=shared,
+                    line_height=request.lineHeight,
                 )
                 entry.analyzed = smart.fit_text(face, bubble, analysis)
                 entry.analyzed.id = layer_id
@@ -442,13 +443,10 @@ class Embed3Store:
                             id=f"{layer_id}:cleanup", kind="cleanup", name="Suggested cleanup",
                             selection=[selection],
                         ))
-                        if not any(fill.bubbleId == bubble.id for fill in document.fills):
-                            entry.cleanup = Embed3FillOp(
-                                id=new_fill_id(), color=analysis.background,
-                                selection=[selection], bubbleId=bubble.id,
-                            )
-                if any(fill.bubbleId == bubble.id for fill in document.fills):
-                    entry.warnings.append("Cleanup already exists in raster history; hide or delete it there to change it.")
+                        entry.cleanup = Embed3FillOp(
+                            id=new_fill_id(), color=analysis.background,
+                            selection=[selection], bubbleId=bubble.id,
+                        )
             if abs(box.h - box.w) <= max(box.h, box.w) * 0.15:
                 entry.warnings.append("Bounding box orientation is ambiguous; basic layout uses its aspect ratio.")
             basic.selections = list(sources)
@@ -618,8 +616,11 @@ class Embed3Store:
 
     def preview_import_choices(
         self, page_id: str, token: str, choices: list[Embed3ImportChoice] | None, show_cleaned: bool,
+        remove_raster: bool = False,
     ) -> str:
         _proposal, result, fills = self.import_proposal(page_id, token, choices=choices)
+        if remove_raster:
+            result.document.fills = []
         if show_cleaned:
             result.document.fills.extend(fills)
         self.validate_selections(result.document)
@@ -627,13 +628,15 @@ class Embed3Store:
 
     def apply_import(
         self, page_id: str, token: str, include_cleanup: bool,
-        choices: list[Embed3ImportChoice] | None = None,
+        choices: list[Embed3ImportChoice] | None = None, remove_raster: bool = False,
     ) -> Embed3ImportResult:
         proposal, result, fills = self.import_proposal(page_id, token, include_cleanup, choices)
         for fill in fills:
             for op in fill.selection:
                 if op.mask is not None:
                     self.load_mask(op.mask)
+        if remove_raster:
+            result.document.fills = []
         result.document.fills.extend(fills)
         self.validate_selections(result.document)
         target = self.document_path(page_id)

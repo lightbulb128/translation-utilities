@@ -939,6 +939,7 @@ export const api = {
 
   embed3ImportTexts: (pageId: string, requestBody: {
     fontId: string
+    lineHeight: number
     overwrite: boolean
     preview: boolean
   }) =>
@@ -947,16 +948,18 @@ export const api = {
       body: JSON.stringify(requestBody),
     }),
 
-  embed3ApplyImport: (pageId: string, token: string, choices: Embed3ImportChoice[]) =>
+  embed3ApplyImport: (pageId: string, token: string, choices: Embed3ImportChoice[], removeRaster = false) =>
     request<Embed3ImportResult>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts/apply`, {
       method: 'POST',
-      body: JSON.stringify({ token, choices }),
+      body: JSON.stringify({ token, choices, removeRaster }),
     }),
 
-  embed3PreviewImport: (pageId: string, token: string, choices: Embed3ImportChoice[], showCleaned: boolean) =>
+  embed3PreviewImport: (
+    pageId: string, token: string, choices: Embed3ImportChoice[], showCleaned: boolean, removeRaster = false,
+  ) =>
     request<{ url: string }>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts/preview`, {
       method: 'POST',
-      body: JSON.stringify({ token, choices, showCleaned }),
+      body: JSON.stringify({ token, choices, showCleaned, removeRaster }),
     }),
 
   embed3Export: (pageIds: string[], overwrite = false) =>
