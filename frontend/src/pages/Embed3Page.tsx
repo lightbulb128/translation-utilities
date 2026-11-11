@@ -132,6 +132,8 @@ export function Embed3Page() {
   const [exportScope, setExportScope] = useState<'page' | 'all'>('page')
   const [exportStatus, setExportStatus] = useState<Embed3ExportStatus | null>(null)
   const [confirmExport, setConfirmExport] = useState<Embed3ExportStatus | null>(null)
+  const [labelPlusBusy, setLabelPlusBusy] = useState(false)
+  const [labelPlusPending, setLabelPlusPending] = useState<string | null>(null)
   const [job, setJob] = useState<Job | null>(null)
   const [opening, setOpening] = useState(false)
   const [sourceEmpty, setSourceEmpty] = useState(false)
@@ -158,7 +160,9 @@ export function Embed3Page() {
   const dirty = currentId ? Boolean(dirtyIds[currentId]) : false
   const saving = currentId ? Boolean(savingIds[currentId]) : false
   const exportIdsKey =
-    info && page ? (exportScope === 'page' ? page.id : info.pages.map((item) => item.id).join(',')) : ''
+    info && page
+      ? `${exportScope === 'page' ? page.id : info.pages.map((item) => item.id).join(',')}|${saving ? 'saving' : 'idle'}`
+      : ''
   const canUndo = Boolean(currentId && (historyRef.current[currentId]?.past.length ?? 0) > 0)
   const canRedo = Boolean(currentId && (historyRef.current[currentId]?.future.length ?? 0) > 0)
 
@@ -679,6 +683,7 @@ export function Embed3Page() {
         id: newTextId(),
         name: '',
         visible: true,
+        accepted: false,
         opacity: 1,
         anchorX: Math.round(x),
         y: Math.round(y),
@@ -921,6 +926,16 @@ export function Embed3Page() {
     }
   }, [cancelImport, clearTemporarySelection, enqueue, historyFor, importPreview, notify, previewSelection, setDocLocal, syncPageInfo])
 
+  const toggleAccepted = useCallback((id: string) => {
+    if (!currentId) return
+    commit(currentId, (documentState) => ({
+      ...documentState,
+      texts: documentState.texts.map((layer) =>
+        layer.id === id ? { ...layer, accepted: !layer.accepted } : layer,
+      ),
+    }))
+  }, [commit, currentId])
+
   const changeFill = useCallback((fillId: string, remove: boolean) => {
     if (!currentId) return
     fillsDirty.current = true
@@ -1009,6 +1024,34 @@ export function Embed3Page() {
       notify('error', cause instanceof Error ? cause.message : String(cause))
     }
   }, [exportScope, info, notify, page, startExport])
+
+  const exportLabelPlus = useCallback(async (overwrite: boolean) => {
+    setLabelPlusPending(null)
+    setLabelPlusBusy(true)
+    try {
+      await flushDirty()
+      const result = await api.embed3LabelPlus(overwrite)
+      notify('info', `Exported ${result.labels} unaccepted label(s) from ${result.pages} page(s)`)
+    } catch (cause) {
+      notify('error', cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setLabelPlusBusy(false)
+    }
+  }, [flushDirty, notify])
+
+  const requestLabelPlus = useCallback(async () => {
+    setLabelPlusBusy(true)
+    try {
+      await flushDirty()
+      const status = await api.embed3LabelPlusStatus()
+      if (status.exists) setLabelPlusPending(status.path)
+      else await exportLabelPlus(false)
+    } catch (cause) {
+      notify('error', cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setLabelPlusBusy(false)
+    }
+  }, [exportLabelPlus, flushDirty, notify])
 
   useEffect(() => {
     if (!info || !page) return
@@ -1221,6 +1264,8 @@ export function Embed3Page() {
             onCopySelection={copyToUserSelection}
             onExportScope={setExportScope}
             onExport={() => void exportNow()}
+            onExportLabelPlus={() => void requestLabelPlus()}
+            labelPlusBusy={labelPlusBusy}
           />
         )}
 
@@ -1238,6 +1283,7 @@ export function Embed3Page() {
               selectedId={selectedId}
               onSelect={setSelectedId}
               onMoveText={moveText}
+              onToggleAccepted={toggleAccepted}
               onBubbleSelect={(x, y, subtract) =>
                 addSelection({
                   kind: 'bubble',
@@ -1334,6 +1380,21 @@ export function Embed3Page() {
           busy={Boolean(job && ['queued', 'running'].includes(job.status))}
           onCancel={() => setConfirmExport(null)}
           onConfirm={() => void startExport(true)}
+        />
+      )}
+
+      {labelPlusPending && (
+        <ConfirmAction
+          title="Replace existing LabelPlus export?"
+          message={
+            <>
+              <span className="break-all font-mono">{labelPlusPending}</span> already exists. Replacing it
+              overwrites the previous export.
+            </>
+          }
+          confirmLabel="Replace"
+          onCancel={() => setLabelPlusPending(null)}
+          onConfirm={() => void exportLabelPlus(true)}
         />
       )}
 

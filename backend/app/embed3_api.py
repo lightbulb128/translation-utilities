@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from PIL import Image
 
+from .embed3 import labelplus as embed3_labelplus
 from .embed3 import render as render_page
 from .embed3 import text as text_engine
 from .embed3.fonts import CACHE_ROOT, font_stamp, registry
@@ -26,6 +27,9 @@ from .models import (
     Embed3ImportApplyRequest,
     Embed3ImportPreviewResult,
     Embed3ImportResult,
+    Embed3LabelPlusExport,
+    Embed3LabelPlusRequest,
+    Embed3LabelPlusStatus,
     Embed3PageDoc,
     Embed3SelectionPreview,
     Embed3SelectionRequest,
@@ -344,6 +348,23 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
         if not target.is_file():
             raise HTTPException(status_code=404, detail="import preview has expired; prepare it again")
         return FileResponse(target, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=31536000"})
+
+    # ------------------------------------------------------- labelplus export
+
+    @router.get("/labelplus/status", response_model=Embed3LabelPlusStatus)
+    def labelplus_status() -> dict:
+        current = store()
+        target = current.output_dir / embed3_labelplus.FILENAME
+        return {"path": str(target), "filename": target.name, "exists": target.is_file()}
+
+    @router.post("/labelplus", response_model=Embed3LabelPlusExport)
+    def labelplus_export(request: Embed3LabelPlusRequest) -> dict:
+        try:
+            return embed3_labelplus.export(store(), overwrite=request.overwrite)
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # ------------------------------------------------------------- export
 

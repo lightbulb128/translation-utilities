@@ -1,7 +1,7 @@
 import type Konva from 'konva'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Image as KonvaImage, Layer, Rect, Stage } from 'react-konva'
-import { Maximize } from 'lucide-react'
+import { Check, Maximize, X } from 'lucide-react'
 import { api, type Embed3PageDoc, type Embed3PageInfo, type Embed3TextLayer } from '../api'
 import { useCanvasPalette } from '../lib/theme'
 
@@ -19,6 +19,7 @@ type Props = {
   selectedId: string | null
   onSelect: (id: string | null) => void
   onMoveText: (id: string, anchorX: number, y: number) => void
+  onToggleAccepted: (id: string) => void
   onBubbleSelect: (x: number, y: number, subtract: boolean) => void
   onRectSelect: (x: number, y: number, w: number, h: number, subtract: boolean) => void
   onPlaceText: (x: number, y: number) => void
@@ -51,6 +52,7 @@ export function Embed3Canvas(props: Props) {
     selectedId,
     onSelect,
     onMoveText,
+    onToggleAccepted,
     onBubbleSelect,
     onRectSelect,
     onPlaceText,
@@ -255,6 +257,15 @@ export function Embed3Canvas(props: Props) {
         ? 'default'
         : 'crosshair'
 
+  const selectedLayer = doc.texts.find((layer) => layer.id === selectedId && layer.visible) ?? null
+  const acceptButton = selectedLayer
+    ? {
+        x: view.x
+          + (selectedLayer.anchorX - (selectedLayer.anchorOffsetX ?? selectedLayer.w / 2) + selectedLayer.w) * view.scale,
+        y: view.y + (selectedLayer.y - (selectedLayer.anchorOffsetY ?? 0)) * view.scale,
+      }
+    : null
+
   return (
     <div ref={containerRef} className="relative h-full w-full overflow-hidden" style={{ backgroundColor: palette.bg, cursor }}>
       <Stage
@@ -332,6 +343,29 @@ export function Embed3Canvas(props: Props) {
           )}
         </Layer>
       </Stage>
+
+      {selectedLayer && acceptButton && tool === 'select' && !panning && (
+        <button
+          type="button"
+          aria-label={selectedLayer.accepted ? 'Mark text unaccepted' : 'Accept text'}
+          title={selectedLayer.accepted
+            ? 'Accepted: rasterised into exports — click to un-accept'
+            : 'Accept this text: only accepted text is rasterised into exports'}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation()
+            onToggleAccepted(selectedLayer.id)
+          }}
+          style={{ left: acceptButton.x, top: acceptButton.y }}
+          className={`absolute z-10 grid h-10 w-10 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border shadow-md transition ${
+            selectedLayer.accepted
+              ? 'border-emerald-500/60 bg-ink-900/90 text-emerald-400 hover:border-red-500/70 hover:text-red-300'
+              : 'border-amber-500/60 bg-ink-900/90 text-amber-300 hover:border-emerald-500/70 hover:text-emerald-400'
+          }`}
+        >
+          {selectedLayer.accepted ? <Check size={19} /> : <X size={19} />}
+        </button>
+      )}
 
       <div className="pointer-events-none absolute bottom-3 left-3 flex gap-2 font-mono text-[10px] text-ink-300">
         <span className="rounded bg-ink-900/80 px-2 py-1">
@@ -488,6 +522,19 @@ function TextLayerNode({ page, layer, selected, interactive, onSelect, onMove }:
           stroke={palette.accent}
           strokeWidth={1}
           dash={[6, 4]}
+          strokeScaleEnabled={false}
+          listening={false}
+        />
+      )}
+      {!layer.accepted && !selected && (
+        <Rect
+          x={left}
+          y={top}
+          width={layer.w}
+          height={layer.h}
+          stroke={palette.warn}
+          strokeWidth={1}
+          dash={[3, 4]}
           strokeScaleEnabled={false}
           listening={false}
         />

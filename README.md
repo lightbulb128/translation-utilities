@@ -471,9 +471,27 @@ only the selected font, never the other current style settings.
   the saved selection. Temporary masks are discarded on page reload/switch.
   Balloon selections can include outlines or artwork: inspect before filling.
   Deleting text removes its child references, not raster fills already applied.
+- **Text has an accepted state.** Every text layer starts *unaccepted* (including
+  layers in documents saved before this feature). Selecting a layer shows a round
+  button at the top-right corner of its bounding box: it displays ✕ while the
+  layer is unaccepted and ✓ once accepted. Clicking it toggles the state — the
+  toggle is a normal document edit (autosave and undo/redo). Unaccepted layers
+  are marked with a thin dashed outline on the canvas and a ✕ badge in the layer
+  list; accepted layers show a green ✓ in the list. The editor always draws both.
 - **Export** writes `embed-v3/<page>.png` at full resolution, as grayscale when the
-  scan has no colour (text and rings are desaturated to match). Existing files are
-  replaced only after confirmation. There is deliberately no PSD output here.
+  scan has no colour (text and rings are desaturated to match). Only **accepted**
+  visible text is rasterised; the background and raster fills are always included,
+  so unaccepted lettering survives only as LabelPlus data. Existing files are
+  replaced only after confirmation; the export panel reports how many unaccepted
+  layers will be left out. There is deliberately no PSD output here.
+- **Export LabelPlus** writes `embed-v3/labelplus.txt` for **all pages** in one
+  file, using the same header, `>>>>>>>>[page]<<<<<<<<` headings and
+  `----------------[n]----------------[x,y,group]` blocks as Step 4 (UTF-8 BOM,
+  CRLF, overwrite confirmation). It contains every visible **unaccepted** layer
+  in reading order (rows top to bottom, right to left). The position is the
+  layer's top-centre anchor as page fractions, so pasted text lands where the
+  block sits; `group` is 1 when the layer came from a bubble (`bubbleId` set) and
+  2 otherwise. Exported PNG + LabelPlus are the handoff for later PSD work.
 
 Fonts are read recursively from the repo-root `.fonts/` directory. This needs
 `uharfbuzz` and `freetype-py` (both in `backend/requirements.txt`); `jieba` is also
@@ -697,8 +715,10 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/embed3/pages/{id}/import-texts/apply` | `{token, choices?}`; apply independent per-entry text/style/cleanup choices (legacy `includeCleanup` supported) |
 | POST | `/api/embed3/pages/{id}/import-texts/preview` | `{token, choices, showCleaned?}`; render exact per-entry choices with cleanup tint or solid fills |
 | GET | `/api/embed3/import-preview/{key}.jpg` | content-keyed page preview, at most 1600 px long edge |
-| GET | `/api/embed3/export/status` | which `embed-v3/` PNGs already exist |
-| POST | `/api/embed3/export` | `{pageIds, overwrite}` → queue PNG export |
+| GET | `/api/embed3/export/status` | which `embed-v3/` PNGs already exist, and how many unaccepted layers will be skipped |
+| POST | `/api/embed3/export` | `{pageIds, overwrite}` → queue PNG export (accepted text only) |
+| GET | `/api/embed3/labelplus/status` | LabelPlus target path and whether it already exists |
+| POST | `/api/embed3/labelplus` | `{overwrite}` → write `embed-v3/labelplus.txt` with the unaccepted layers of every page |
 | GET | `/api/organize/info` | `final/` folder counts |
 | GET | `/api/organize/grayscale` | scan `final/original/` for effective grayscale |
 | POST | `/api/organize/grayscale/apply` | `{names}` → overwrite as grayscale |

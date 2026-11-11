@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-12 (smart import sizes match the source lettering again)
+Last updated: 2026-11-12 (accepted text layers, accepted-only PNG export, Embed v3 LabelPlus)
 
 ## What this is
 
@@ -332,6 +332,18 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   PSD path in this tool. Grayscale scans stay `L` and text/ring colours are
   desaturated. `.cache/embed-v3/` is disposable (previews, selection overlays,
   text renders, font copies).
+- **Step 5b text must be accepted to be exported.** `Embed3TextLayer.accepted`
+  defaults to `false` (migrated documents included): the canvas still draws
+  unaccepted layers with a dashed outline and the layer list shows ✕, while the
+  selected layer carries a round 40 px toggle at its top-right corner that shows
+  ✕ unaccepted and ✓ accepted. PNG export
+  (`render.flatten(..., accepted_only=True)`) bakes background + raster fills +
+  accepted visible text only; editor and smart-import previews composite
+  everything. `embed-v3/labelplus.txt` carries every visible unaccepted layer of
+  all pages in reading order (rows top→bottom, then right→left), with the
+  top-centre anchor as page fractions and group 1 when `bubbleId` is set (else 2).
+  PNG + LabelPlus are the handoff for a later PSD pass. Toggling is a normal
+  document edit (autosave + undo); `export_status.unaccepted` drives the warning.
 - **Step 6 starts from `final/original/`.** Its generated folders are
   `final/compressed/`, `final/censored/` and `final/merged/`; every generated
   folder is replaced only after UI confirmation. Grayscale scanning samples pixels
@@ -505,6 +517,20 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- Step 5b text layers carry an **accepted** flag (default false, migrated
+  documents included). The selected layer shows a round toggle at its
+  bounding-box top-right (✕ while unaccepted, ✓ once accepted); unaccepted layers
+  get a dashed canvas outline and a ✕ badge in the
+  layer list. PNG export bakes only accepted visible text (background and raster
+  fills always), the export panel warns about skipped layers, and
+  `embed-v3/labelplus.txt` exports every unaccepted layer of all pages in reading
+  order with the top-centre anchor and bubble-derived group. Verified live on a
+  synthetic page: accepting one of two layers left the other out of the PNG (its
+  balloon showed only the scan), labelplus.txt held exactly that layer at
+  `[0.686,0.279,1]`, un-accepting restored it, and the overwrite confirmation
+  appeared on a second export. Full backend run: 247 passed + the known launcher
+  failure; frontend build and oxlint clean apart from pre-existing warnings.
 
 - Step 5b smart import cleanup now repaints the **balloon interior** instead of
   dilating the detected text mask, because those masks routinely stop short of the
@@ -769,7 +795,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 247 backend tests (launcher arguments/help, model prefetch/cache/environment/
+- 248 backend tests (launcher arguments/help, model prefetch/cache/environment/
   failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
@@ -786,7 +812,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   the style line height carried through import, ink-to-em size calibration with a
   fitted size that follows the source lettering, separate text and fill insets,
   replacing or merging existing
-  raster fills, preview cancellation and
+  raster fills, accepted-only PNG export with the unaccepted layers carried in
+  `embed-v3/labelplus.txt`, preview cancellation and
   stale-proposal
   rejection,
   render-cache invalidation, rotation anchoring, border rings and PNG export,
@@ -798,7 +825,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   create/append/login-guard flows, and cookie parsing/injection).
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
-  Latest full backend run: 246 passed, one pre-existing failure in
+  Latest full backend run: 247 passed, one pre-existing failure in
   `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
   from HEAD. The 70 embedding/vision tests pass; frontend build passes with the
   existing bundle-size warning.

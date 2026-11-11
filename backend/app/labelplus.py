@@ -31,11 +31,11 @@ def render(store: TranslateStore) -> tuple[str, dict[str, int]]:
         bubbles = sorted(document.bubbles, key=lambda bubble: bubble.order)
         for index, bubble in enumerate(bubbles, start=1):
             labels += 1
-            translation = _label_text(bubble.translation)
+            translation = label_text(bubble.translation)
             if not translation.strip():
                 untranslated += 1
-            x = _relative(bubble.box.x + bubble.box.w / 2, page.width)
-            y = _relative(bubble.box.y, page.height)
+            x = relative(bubble.box.x + bubble.box.w / 2, page.width)
+            y = relative(bubble.box.y, page.height)
             group = KIND_GROUPS[bubble.kind]
             items.append(
                 f"----------------[{index}]----------------[{x:.3f},{y:.3f},{group}]\n"
@@ -63,12 +63,12 @@ def export(store: TranslateStore, *, overwrite: bool = False) -> dict:
     return {"path": str(target), **stats}
 
 
-def _relative(value: float, extent: int) -> float:
+def relative(value: float, extent: int) -> float:
     if extent <= 0:
         return 0.0
     return min(1.0, max(0.0, value / extent))
 
 
-def _label_text(text: str) -> str:
+def label_text(text: str) -> str:
     """Normalize line endings and drop trailing blank lines so label gaps stay exact."""
     return text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")

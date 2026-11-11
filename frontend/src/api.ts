@@ -294,6 +294,7 @@ export type Embed3TextLayer = {
   fontSize: number
   color: string
   vertical: boolean
+  accepted: boolean
   rotation: number
   features: string[]
   lineHeight: number
@@ -413,6 +414,20 @@ export type Embed3ExportStatus = {
   total: number
   existing: number
   samples: string[]
+  unaccepted: number
+}
+
+export type Embed3LabelPlusStatus = {
+  path: string
+  filename: string
+  exists: boolean
+}
+
+export type Embed3LabelPlusExport = {
+  path: string
+  pages: number
+  labels: number
+  accepted: number
 }
 
 export type OrganizeFolderInfo = {
@@ -972,6 +987,14 @@ export const api = {
     request<Embed3ExportStatus>(
       `/api/embed3/export/status?pageIds=${encodeURIComponent(pageIds.join(','))}`,
     ),
+
+  embed3LabelPlusStatus: () => request<Embed3LabelPlusStatus>('/api/embed3/labelplus/status'),
+
+  embed3LabelPlus: (overwrite = false) =>
+    request<Embed3LabelPlusExport>('/api/embed3/labelplus', {
+      method: 'POST',
+      body: JSON.stringify({ overwrite }),
+    }),
 
   organizeInfo: () => request<OrganizeInfo>('/api/organize/info'),
 

@@ -433,6 +433,9 @@ class Embed3TextLayer(BaseModel):
     id: str
     name: str = ""
     visible: bool = True
+    # Accepted lettering is rasterised into exports; unaccepted text is exported
+    # through LabelPlus only. Nothing is accepted by default.
+    accepted: bool = False
     opacity: float = Field(default=1.0, ge=0.0, le=1.0)
     # Top-centre anchor. Imported text places this on the annotation box's top centre.
     anchorX: float
@@ -598,6 +601,24 @@ class Embed3ExportStatus(BaseModel):
     total: int
     existing: int
     samples: list[str] = Field(default_factory=list)
+    unaccepted: int = 0
+
+
+class Embed3LabelPlusStatus(BaseModel):
+    path: str
+    filename: str
+    exists: bool
+
+
+class Embed3LabelPlusRequest(BaseModel):
+    overwrite: bool = False
+
+
+class Embed3LabelPlusExport(BaseModel):
+    path: str
+    pages: int
+    labels: int
+    accepted: int
 
 
 # ------------------------------------------------------------------ organize

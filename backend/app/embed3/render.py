@@ -30,14 +30,23 @@ def _alpha_with_opacity(image: Image.Image, opacity: float) -> Image.Image:
     return alpha
 
 
-def flatten(store, page, document: Embed3PageDoc) -> tuple[Image.Image, bool]:
-    """Composite the background, raster fills and visible text layers."""
+def flatten(
+    store, page, document: Embed3PageDoc, *, accepted_only: bool = False,
+) -> tuple[Image.Image, bool]:
+    """Composite the background, raster fills and visible text layers.
+
+    ``accepted_only`` drops unaccepted lettering, which is what PNG export wants:
+    the review copy stays complete in the editor, while the exported page ships
+    only accepted text and the rest through LabelPlus.
+    """
     gray = is_gray_source(page.path)
     filled = store.apply_fills(page.id, document)
     canvas = filled.convert("L" if gray else "RGB")
     rendered = False
     for layer in document.texts:
         if not layer.visible or not layer.text.strip():
+            continue
+        if accepted_only and not layer.accepted:
             continue
         if layer.needRender:
             store.render_layer(layer)
@@ -62,7 +71,7 @@ def flatten(store, page, document: Embed3PageDoc) -> tuple[Image.Image, bool]:
 def export_page(store, page_id: str) -> dict:
     page = store.page(page_id)
     document = store.load_document(page_id)
-    canvas, rendered = flatten(store, page, document)
+    canvas, rendered = flatten(store, page, document, accepted_only=True)
     if rendered:
         store.save_document(page_id, document)
     target = store.export_path(page_id)
@@ -71,6 +80,10 @@ def export_page(store, page_id: str) -> dict:
     dpi = (page.dpi, page.dpi) if page.dpi else None
     canvas.save(temp, format="PNG", dpi=dpi)
     temp.replace(target)
+    drawn = [
+        layer for layer in document.texts
+        if layer.visible and layer.text.strip() and layer.accepted
+    ]
     return {
         "page": page_id,
         "path": str(target),
@@ -78,5 +91,6 @@ def export_page(store, page_id: str) -> dict:
         "width": page.width,
         "height": page.height,
         "mode": "gray" if canvas.mode == "L" else "rgb",
-        "texts": sum(1 for layer in document.texts if layer.visible and layer.text.strip()),
+        "texts": len(drawn),
+        "unaccepted": store.unaccepted_count(page_id),
     }

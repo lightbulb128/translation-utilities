@@ -888,7 +888,23 @@ class Embed3Store:
             "total": len(names),
             "existing": len(existing),
             "samples": existing[:3],
+            "unaccepted": sum(self.unaccepted_count(pid) for pid in ids),
         }
+
+    def unaccepted_count(self, page_id: str) -> int:
+        """Visible, unaccepted text layers that an export will leave out."""
+        path = self.document_path(page_id)
+        if not path.is_file():
+            return 0
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        return sum(
+            1 for layer in data.get("texts", [])
+            if layer.get("visible", True) and not layer.get("accepted", False)
+            and str(layer.get("text", "")).strip()
+        )
 
 
 def _lock_for(target: Path) -> threading.Lock:
@@ -897,12 +913,15 @@ def _lock_for(target: Path) -> threading.Lock:
         return _write_locks.setdefault(key, threading.Lock())
 
 
-def _atomic_write(target: Path, content: str) -> None:
+def _atomic_write(
+    target: Path, content: str, *, encoding: str = "utf-8", newline: str | None = None,
+) -> None:
     temp_name = ""
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
-            encoding="utf-8",
+            encoding=encoding,
+            newline=newline,
             dir=target.parent,
             prefix=f".{target.name}.",
             suffix=".tmp",

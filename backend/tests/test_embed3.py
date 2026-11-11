@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 from app import main
+from app.embed3 import labelplus as embed3_labelplus
 from app.embed3 import raster, render
 from app.embed3 import text as text_engine
 from app.embed3.fonts import registry
@@ -244,6 +246,7 @@ def test_export_writes_a_grayscale_png_with_text(tmp_path: Path) -> None:
     write_translation(tmp_path)
     request = Embed3ImportRequest(fontId=font_id_or_skip())
     _created, _updated, document = store.import_texts("01", request)
+    document.texts[0].accepted = True
     document.fills = [
         Embed3FillOp(
             id="fill-1",
@@ -303,6 +306,7 @@ def test_export_honours_raster_and_text_opacity(tmp_path: Path) -> None:
     write_translation(tmp_path)
     request = Embed3ImportRequest(fontId=font_id_or_skip())
     _created, _updated, document = store.import_texts("01", request)
+    document.texts[0].accepted = True
     document.fills = [
         Embed3FillOp(
             id="fill-1",
@@ -327,6 +331,43 @@ def test_export_honours_raster_and_text_opacity(tmp_path: Path) -> None:
         faded = np.asarray(image)
     assert 100 <= int(faded[210, 210]) <= 155
     assert int((faded[50:267, 59:181] < 128).sum()) < solid_ink
+
+
+def test_export_bakes_only_accepted_text_and_labelplus_carries_the_rest(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    write_translation(tmp_path)
+    _created, _updated, document = store.import_texts("01", Embed3ImportRequest(fontId=font_id_or_skip()))
+    render.export_page(store, "01")
+    with Image.open(tmp_path / "embed-v3" / "01.png") as image:
+        unaccepted_ink = int((np.asarray(image) < 128).sum())
+
+    document = store.load_document("01")
+    document.texts[0].accepted = True
+    store.save_document("01", document)
+    render.export_page(store, "01")
+    with Image.open(tmp_path / "embed-v3" / "01.png") as image:
+        accepted_ink = int((np.asarray(image) < 128).sum())
+    assert accepted_ink > unaccepted_ink
+
+    assert embed3_labelplus.export(store, overwrite=True)["labels"] == 0
+
+    document.texts[0].accepted = False
+    store.save_document("01", document)
+    stats = embed3_labelplus.export(store, overwrite=True)
+    assert stats == {"pages": 1, "labels": 1, "accepted": 0, "path": stats["path"]}
+    raw = (tmp_path / "embed-v3" / "labelplus.txt").read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    content = raw.decode("utf-8-sig").replace("\r\n", "\n")
+    assert ">>>>>>>>[01.png]<<<<<<<<" in content
+    assert "你好\n世界" in content
+    assert re.search(r"----------------\[1\]----------------\[\d\.\d{3},\d\.\d{3},1\]", content)
+
+    # Accepting alone is enough to keep it out of the LabelPlus file.
+    document.texts[0].accepted = True
+    store.save_document("01", document)
+    assert embed3_labelplus.export(store, overwrite=True)["labels"] == 0
+    with pytest.raises(FileExistsError):
+        embed3_labelplus.export(store)
 
 
 def test_api_selection_fill_render_and_export(

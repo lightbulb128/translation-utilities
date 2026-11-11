@@ -1,5 +1,20 @@
 import { Fragment } from 'react'
-import { Download, Eye, EyeOff, Languages, Layers, Lock, Plus, Scan, Trash2, Type } from 'lucide-react'
+import {
+  Check,
+  Download,
+  Eye,
+  EyeOff,
+  FileText,
+  Languages,
+  Layers,
+  Lock,
+  Loader2,
+  Plus,
+  Scan,
+  Trash2,
+  Type,
+  X,
+} from 'lucide-react'
 import type { Embed3ExportStatus, Embed3PageDoc, Embed3PageInfo, Embed3SelectionSource } from '../api'
 
 type Props = {
@@ -25,6 +40,8 @@ type Props = {
   onCopySelection: () => void
   onExportScope: (scope: 'page' | 'all') => void
   onExport: () => void
+  onExportLabelPlus: () => void
+  labelPlusBusy: boolean
 }
 
 const labelClass = 'text-[9px] uppercase tracking-wide text-ink-500'
@@ -191,6 +208,16 @@ export function Embed3LayersPanel(props: Props) {
                 <Type size={12} className="shrink-0 text-accent-400" />
                 <span className={`truncate text-[11px] ${active ? 'text-ink-0' : 'text-ink-300'}`}>{preview}</span>
                 <span
+                  title={layer.accepted
+                    ? 'Accepted: rasterised into exports'
+                    : 'Unaccepted: exported to labelplus.txt only'}
+                  className="shrink-0"
+                >
+                  {layer.accepted
+                    ? <Check size={11} className="text-emerald-400" />
+                    : <X size={11} className="text-amber-400" />}
+                </span>
+                <span
                   title={layer.needRender ? 'Needs render' : 'Rendered'}
                   className={`ml-auto h-1.5 w-1.5 shrink-0 rounded-full ${
                     layer.needRender || !layer.renderedKey ? 'bg-amber-400' : 'bg-emerald-400'
@@ -279,6 +306,27 @@ export function Embed3LayersPanel(props: Props) {
             <span className="font-mono">{props.exportStatus.dir}</span>
           </p>
         )}
+        {props.exportStatus && props.exportStatus.unaccepted > 0 && (
+          <p className="mt-1 text-[9px] leading-snug text-amber-300 light:text-amber-700">
+            {props.exportStatus.unaccepted} unaccepted text layer(s) will not be rasterised.
+          </p>
+        )}
+        <div className="mt-2 border-t border-ink-800 pt-2">
+          <div className="flex items-center justify-between">
+            <span className={labelClass}>LabelPlus · unaccepted text</span>
+            <span className="font-mono text-[9px] text-ink-600">all pages</span>
+          </div>
+          <button
+            type="button"
+            onClick={props.onExportLabelPlus}
+            disabled={props.busy || props.labelPlusBusy}
+            title="Write embed-v3/labelplus.txt with every unaccepted text layer"
+            className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-md border border-ink-700 bg-ink-850 px-2 py-1.5 text-[11px] text-ink-300 transition hover:border-accent-500 hover:text-ink-0 disabled:opacity-40"
+          >
+            {props.labelPlusBusy ? <Loader2 size={12} className="animate-spin" /> : <FileText size={12} />}
+            Export LabelPlus
+          </button>
+        </div>
       </section>
     </aside>
   )
