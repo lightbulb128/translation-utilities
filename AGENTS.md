@@ -14,12 +14,12 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-11
+Last updated: 2026-11-11 (unified launcher and model downloads)
 
 ## What this is
 
 Local-only manga translation tooling (Japanese ↁEChinese, scan ↁEtranslated page).
-A browser UI served from `http://127.0.0.1:8000` talks to a local Python service that
+A browser UI served from `http://127.0.0.1:8030` talks to a local Python service that
 owns the pixel work and the filesystem, so saving writes straight to disk. The
 workflow is split into independent pages, one per pipeline step:
 
@@ -39,10 +39,12 @@ chrome carries no step numbers (the numbering above is documentation only).
 ## Commands
 
 ```powershell
-.\run.ps1                     # build UI if needed, serve 127.0.0.1:8000
-.\dev.ps1                     # API --reload + Vite HMR on 5173 (proxies /api)
+.\run.ps1 run --port 8030      # build UI if needed, serve 127.0.0.1:8030 (default)
+.\run.ps1 dev --port 5173      # Vite UI; --api-port 8000 controls API + proxy
+.\run.ps1 download_models     # prefetch Koharu, Baberu OCR and Manga OCR
+.\dev.ps1                     # compatibility wrapper for run.ps1 dev
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (184 today)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (204 collected)
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
@@ -436,6 +438,18 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
+- Unified root launcher: `run.ps1 run|dev|download_models`, GNU-style `--port`
+  and PowerShell `-Port`, separate development `--api-port` wired to the Vite
+  proxy, loopback-only servers, startup/error checks and development process-tree
+  cleanup. Bare `run.ps1` and `dev.ps1` remain compatible. Model prefetch reuses
+  inference download helpers/cache paths, honours `.env` / `VISION_MODEL_DIR`,
+  and does not load inference models or install optional dependencies.
+  Validation: 17 new launcher/download tests pass; custom-port run/dev and API
+  proxy smoke tests pass, including API-tree cleanup after an occupied UI port.
+  Frontend build passes. Full backend run: 196 passed, 7 skipped, 1 existing
+  availability-test failure because this environment lacks optional `torch`,
+  `transformers`, `onnxruntime` and `huggingface_hub`; live weight downloads were
+  not run.
 - Workspace open (native folder picker + path box), natural page ordering, preview
   cache warming, `project.json` autosave with atomic rename.
 - Workspace restore: the last opened root is written to `.state/workspace.json`
@@ -626,7 +640,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 184 backend tests (geometry, detection, generate/export, translation storage,
+- 204 backend tests (launcher arguments/help, model prefetch/cache/environment/
+  failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
   panel-based reading order and duplicate merging, layout detection into bubbles,

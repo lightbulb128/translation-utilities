@@ -21,7 +21,7 @@ artifact:
 | 6 | Organize (`/organize`) | `final/original/` | `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
 | 7 | Upload (`/upload`) | any folder under `final/` | platform image URLs / draft, or a browser handoff | Bilibili (API), Xiaohongshu and E-Hentai (browser) |
 
-`http://127.0.0.1:8000/` is an index page that links to each step; the tool pages
+`http://127.0.0.1:8030/` is an index page that links to each step; the tool pages
 have no cross-links, so each one stands on its own. Every tool page has a
 top-left back arrow to the index. Routing is a small `pushState` helper
 ([router.ts](frontend/src/lib/router.ts)) — add a path per new tool and an entry
@@ -40,14 +40,28 @@ restores that selection.
 ## Run
 
 ```powershell
-.\run.ps1              # builds the UI if needed, serves http://127.0.0.1:8000
+.\run.ps1 run                    # builds the UI if needed, serves 127.0.0.1:8030
+.\run.ps1 run --port 1234         # serves the built app on port 1234
+.\run.ps1 download_models        # prefetches Koharu, Baberu OCR and Manga OCR
 ```
 
 Development (auto-reload API + Vite HMR on http://127.0.0.1:5173):
 
 ```powershell
-.\dev.ps1
+.\run.ps1 dev
+.\run.ps1 dev --port 1234         # browser UI on 1234, API on 8000
+.\run.ps1 dev --port 1234 --api-port 8002
 ```
+
+Development `--port` controls Vite's browser UI; `--api-port` controls the
+auto-reloading backend and its proxy target. The API defaults to 8000 (8001 when
+the UI uses 8000). Both servers bind only to `127.0.0.1`; occupied ports fail
+instead of silently choosing another port. Ctrl+C stops the development servers.
+PowerShell-style `-Port` / `-ApiPort` also work. Running `.\run.ps1` without a
+command still starts the built app, and `.\dev.ps1` forwards to `.\run.ps1 dev`.
+Use `.\run.ps1 --help` for usage. Commands work from any current directory.
+The launcher requires the root `.venv` and backend dependencies; it installs
+frontend dependencies with `npm ci` only when `node_modules` is missing.
 
 Then open a workspace: choose the project folder. Step 2 reads `scan/` (or image
 files directly in the folder); Step 4 reads images only from `raw/`. Pages are
@@ -97,13 +111,17 @@ page:
 The local models are optional: install them once with
 
 ```powershell
-cd backend
-..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
-..\.venv\Scripts\python.exe -m pip install -r requirements-vision.txt
+.\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt
+.\run.ps1 download_models
 ```
 
-Weights download on first use into `.models/` (gitignored); everything else keeps
-working without them. `.env` tunes `VISION_DEVICE` (`auto`/`cuda`/`cpu`),
+The download command fetches all three supported local models without loading
+them into RAM/VRAM or installing packages. Re-running reuses downloaded files.
+It uses the same `.models/` paths and Hugging Face cache as inference; the optional
+`VISION_MODEL_DIR` override is read from the environment or repo-root `.env`.
+If you skip it, weights still download on first use. Everything else keeps
+working without local models. `.env` also tunes `VISION_DEVICE` (`auto`/`cuda`/`cpu`),
 `VISION_MODEL_DIR`, and `VISION_DETECT_MAX_SIDE` (layout input long edge).
 
 An entry in `models.json` may also include an optional `additional_parameters` object whose keys

@@ -35,7 +35,9 @@ def installed() -> bool:
     return weights_path().is_file()
 
 
-def _download() -> Path:
+def download_weights() -> Path:
+    if installed():
+        return weights_path()
     try:
         from huggingface_hub import hf_hub_download
     except Exception as exc:  # noqa: BLE001 - optional dependency
@@ -149,9 +151,7 @@ def _build_model():
             "rfdetr, torch and safetensors must be installed for the local layout detector"
         ) from exc
 
-    weights = weights_path()
-    if not weights.is_file():
-        weights = _download()
+    weights = download_weights()
 
     import warnings
 

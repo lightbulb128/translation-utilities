@@ -85,7 +85,7 @@ class BaberuRecognizer:
                 import onnxruntime as ort
             except Exception as exc:  # noqa: BLE001 - optional dependency
                 raise VisionUnavailable("onnxruntime must be installed for Baberu OCR") from exc
-            root = self._ensure_files()
+            root = self.download_weights()
             options = ort.SessionOptions()
             options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             # CPU is ~0.8 s per crop for this 115M model and avoids the cuDNN/cuBLAS
@@ -104,7 +104,7 @@ class BaberuRecognizer:
             self._vocab = vocab
             return self._sessions
 
-    def _ensure_files(self) -> Path:
+    def download_weights(self) -> Path:
         root = self.root
         if all((root / name).is_file() for name in BABERU_FILES):
             return root
