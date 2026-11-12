@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-12 (Embed v3 export bakes 100% raster opacity; A/D hotkeys, 6 px analysis grid, always-on text borders)
+Last updated: 2026-11-12 (Photoshop patch layers land above their source layer; layer visibility preserved)
 
 ## What this is
 
@@ -496,13 +496,23 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `embed.json` dependency. `/health` is lazy and carries `engine: local-inpaint`,
   protocol 2 and model availability; incompatible servers require a restart.
   Planning uses the shared 128 px context margin (or larger requested padding)
-  at source resolution. Only the selection bounding box is white in the mask
-  and only that rectangle is returned; freeform selection masks remain deferred.
+  at source resolution. The sidecar still builds a white mask over the whole
+  selection bounding box and returns that rectangle, but the panel reads the
+  selection's pixel mask with `imaging.getSelection` and pastes through it as an
+  alpha channel (`lib/pixels.js` normalises 8/16/32-bit masks and feathers the
+  shape inward), so only the selected shape lands on the new layer. Keep that
+  split: shaped paste is panel-local, the mask sent to the sidecar stays
+  rectangular, and a rectangle (or an unreadable mask) still pastes opaque.
   Generative models expose prompt/seed; uniform-area prefill is toggleable.
   Keep the manifest ID, panel entrypoint and historical trace filename stable
-  for existing installs. New layers are `Inpaint patch N`, counting old
-  `Comfy patch N` layers too. The new settings key preserves connection/pixel
-  options but discards old ComfyUI prompts. No new native imaging calls are needed.
+  for existing installs. New layers are `Inpaint patch N` (counting old
+  `Comfy patch N` layers, including ones inside groups), moved directly above the
+  layer the panel started from with `ElementPlacement.PLACEBEFORE` rather than
+  trusting the DOM's default insertion point. Creating a layer through the DOM can
+  hide the other layers on Photoshop 26, so `placePatch` snapshots every layer's
+  visibility first and restores it inside the same modal — never leave the
+  operator's layer stack changed. The new settings key preserves connection/pixel
+  options but discards old ComfyUI prompts.
   Change one side of `/api/patch/*` and you must change
   the other. It needs Photoshop 25+ (UXP); PS CC 2019 cannot host it. Install/refresh
   with `ps-plugin\install.ps1` — it copies the panel to
@@ -552,6 +562,31 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- Photoshop panel now places the patch layer above the layer it was run from and
+  never changes other layers' visibility. `placePatch` resolves the reference
+  layer by id (recursively through groups), creates the layer, then moves it with
+  `ElementPlacement.PLACEBEFORE`; `nextPatchName` counts patch layers inside
+  groups too. Because creating a layer through the DOM hides the remaining layers
+  on Photoshop 26, the panel snapshots every layer's `visible` flag before the
+  native calls and restores the ones that changed before the modal commits,
+  reporting the count in the log. Validation: 32 `node --test` cases pass
+  (placement above a nested reference, visibility restore for visible/hidden
+  layers and groups, unchanged visibility on a normal run).
+
+- Photoshop panel pastes through the selection's shape instead of its bounding
+  box. The panel reads the selection with `imaging.getSelection` in the same modal
+  as the crop pixels, normalises 8/16/32-bit masks to one alpha byte per pixel,
+  aligns them to the box and feathers the outline inward (`softenAlpha`, a
+  two-pass chamfer clamped to the feather width). The sidecar contract is
+  unchanged: the model still regenerates the selection's bounding box and returns
+  that rectangle, so the panel only clips what it writes. `selection.solid`
+  rectangles skip the mask read entirely, unreadable masks and documents without
+  `getSelection` keep the old opaque paste, and the self-test now writes a shaped
+  solid patch.
+  Validation: 29 `node --test` cases pass (shape alpha, 16-bit masks, feather
+  ramps, rectangle/solid fallback, self-test) and the backend patch tests are
+  untouched.
 
 - Embed v3 keyboard shortcuts and preview ergonomics: `A` selects the select/move
   tool and `W`/`M`/`T` the
@@ -960,9 +995,11 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   batch-splitting, fake-page gallery create/append/login-guard flows, and cookie
   parsing/injection, and local inpainting mask tiling, flat-colour prefill, the
   `/api/inpaint` contract and the RORem/FLUX.2 stable-diffusion.cpp command line.
-  Frontend TypeScript build passes. 19 `node --test` cases cover pixel helpers and
-  mocked panel model selection, availability, settings migration, seed validation,
-  metadata validation and placement. These are not live UXP tests.
+  Frontend TypeScript build passes. 32 `node --test` cases cover pixel helpers
+  (base64, alpha, mask normalisation/feathering, shaped buffers) and mocked panel
+  model selection, availability, settings migration, seed validation, metadata
+  validation, shaped/rectangular placement, layer placement/visibility and the
+  self-test path. These are not live UXP tests.
   Latest full backend run: 315 passed, one pre-existing failure in
   `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
   from HEAD. The 87 embed/smart-import/inpainting tests pass; frontend build passes with the
@@ -1017,8 +1054,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   CDP option if the user prefers their everyday Chrome profile. If direct
   Bilibili cookies hit risk control, add a browser-CDP mode behind the same
   `PlatformAdapter.open()` seam.
-- **Photoshop plugin follow-ups**: live verification of the local-model migration,
-  freeform selection masks (currently bounding boxes), batch mode (run over
+- **Photoshop plugin follow-ups**: live verification of the local-model migration
+  and the shaped paste, batch mode (run over
   every selection in a layer / all selected layers), and an inline
   before/after preview before inserting. It installs with `ps-plugin\install.ps1`
   (user fallback plugin folder, no UDT); publishing to the Marketplace would need

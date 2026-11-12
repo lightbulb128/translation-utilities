@@ -31,18 +31,38 @@ function harness(options = {}) {
   const stored = new Map(Object.entries(options.stored || {}));
   const requests = [];
   const placed = [];
+  const imageData = [];
+  const moves = [];
   let reads = 0;
+  let maskReads = 0;
   let panel;
   const models = ["lama", "aot", "rorem", "flux2"].map((id) => ({
     id, label: id, available: id !== options.unavailable, downloaded: true,
     detail: id === options.unavailable ? "missing model dependencies" : null,
   }));
+  // A nested group exercises the recursive layer walk: "Sketch" starts hidden.
+  const sketch = { id: 10, name: "Sketch", visible: false };
+  const group = { id: 9, name: "Artwork", visible: true, layers: [sketch] };
+  const patchLayer = { id: 8, name: "Comfy patch 2", visible: true };
+  const background = { id: 7, name: "Background", visible: true };
+  const tree = [group, patchLayer, background];
+  const flat = [group, sketch, patchLayer, background];
   const doc = {
     id: 1, name: "Synthetic", width: 100, height: 100, mode: "RGB",
     colorProfileName: "sRGB IEC61966-2.1",
-    selection: { bounds: { left: 10, top: 10, right: 14, bottom: 14 } },
-    layers: [{ name: "Comfy patch 2" }], activeLayers: [{ id: 2 }],
-    async createLayer(kind, settings) { placed.push(settings); return { id: 3 }; },
+    selection: {
+      bounds: { left: 10, top: 10, right: 14, bottom: 14 },
+      solid: options.solid === undefined ? options.selection === "full" : options.solid,
+    },
+    layers: tree, activeLayers: [patchLayer],
+    async createLayer(kind, settings) {
+      placed.push(settings);
+      if (options.hostHidesLayers) flat.forEach((layer) => { layer.visible = false; });
+      const created = { id: 3, name: settings.name, visible: true };
+      created.move = (reference, placement) => moves.push({ reference: reference.id, placement });
+      flat.push(created);
+      return created;
+    },
   };
   const imaging = {
     async getPixels(settings) {
@@ -56,8 +76,37 @@ function harness(options = {}) {
         },
       };
     },
+    async getSelection(settings) {
+      maskReads += 1;
+      if (options.selection === null) throw new Error("no selection pixels");
+      const width = settings.sourceBounds.right - settings.sourceBounds.left;
+      const height = settings.sourceBounds.bottom - settings.sourceBounds.top;
+      let mask;
+      if (options.selection === "full") {
+        mask = new Uint8Array(width * height).fill(255);
+      } else {
+        // a ring: only the inner pixels are selected
+        mask = new Uint8Array(width * height);
+        for (let y = 1; y < height - 1; y += 1) {
+          for (let x = 1; x < width - 1; x += 1) mask[y * width + x] = 255;
+        }
+      }
+      return {
+        sourceBounds: settings.sourceBounds,
+        imageData: {
+          width, height, components: 1, componentSize: options.selectionBits || 8,
+          async getData() {
+            return options.selectionBits === 16
+              ? Uint16Array.from(mask, (value) => Math.round((value * 32768) / 255))
+              : mask;
+          },
+          dispose() {},
+        },
+      };
+    },
     async createImageDataFromBuffer(bytes, settings) {
       assert.equal(bytes.length, settings.width * settings.height * settings.components);
+      imageData.push({ bytes, settings });
       return { dispose() {} };
     },
     async putPixels(settings) { placed.push(settings); },
@@ -78,7 +127,11 @@ function harness(options = {}) {
       return {
         app: { activeDocument: doc }, imaging,
         core: { executeAsModal: async (callback) => callback() },
-        constants: { DocumentMode: { GRAYSCALE: "Grayscale" }, LayerKind: { NORMAL: "normal" } },
+        constants: {
+          DocumentMode: { GRAYSCALE: "Grayscale" },
+          LayerKind: { NORMAL: "normal", GROUP: "group" },
+          ElementPlacement: { PLACEBEFORE: "before" },
+        },
       };
     },
     localStorage: { getItem: (key) => stored.get(key), setItem: (key, value) => stored.set(key, value) },
@@ -106,8 +159,9 @@ function harness(options = {}) {
     console: { log() {} }, setTimeout, clearTimeout, Uint8Array,
   });
   return {
-    elements, stored, requests, placed, panel,
+    elements, stored, requests, placed, imageData, panel, moves, flat, tree,
     get reads() { return reads; },
+    get maskReads() { return maskReads; },
     remove() { return requests.find((request) => request.url.endsWith("/remove")); },
   };
 }
@@ -223,6 +277,104 @@ test("a valid patch keeps placement geometry and migrates layer numbering", asyn
   assert.equal(h.placed[0].name, "Inpaint patch 3");
   assert.deepEqual(JSON.parse(JSON.stringify(h.placed[1].targetBounds)), { left: 10, top: 10 });
   assert.equal(h.elements.get("confirm").classList.contains("hidden"), true);
+});
+
+function patchOf(width, height, value) {
+  return {
+    model: "lama", seed: 0, width, height, channels: 3,
+    patch: Buffer.alloc(width * height * 3, value).toString("base64"),
+  };
+}
+
+const RING = [0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0, 0];
+
+test("a non-rectangular selection pastes only its own pixels", async () => {
+  const h = harness({ patch: patchOf(4, 4, 200) });
+  await h.panel.show();
+  await h.elements.get("confirm-button").listeners.click();
+  assert.equal(h.imageData.length, 1);
+  const { bytes, settings } = h.imageData[0];
+  assert.equal(settings.components, 4, "a shaped paste carries an alpha channel");
+  assert.deepEqual(Array.from(bytes).filter((_, index) => index % 4 === 3), RING);
+  assert.match(h.elements.get("log").textContent, /selection shape/);
+  assert.match(h.elements.get("selection-line").textContent, /selection shape/);
+});
+
+test("the patch lands directly above the layer it came from", async () => {
+  const h = harness({ patch: patchOf(4, 4, 200) });
+  await h.panel.show();
+  await h.elements.get("confirm-button").listeners.click();
+  assert.deepEqual(h.moves, [{ reference: 8, placement: "before" }]);
+});
+
+test("layer visibility is preserved when creating a layer hides siblings", async () => {
+  const h = harness({ hostHidesLayers: true, patch: patchOf(4, 4, 200) });
+  await h.panel.show();
+  await h.elements.get("confirm-button").listeners.click();
+  assert.equal(h.tree[0].visible, true, "a visible group is shown again");
+  assert.equal(h.tree[0].layers[0].visible, false, "a layer hidden by the operator stays hidden");
+  assert.equal(h.tree[1].visible, true);
+  assert.equal(h.tree[2].visible, true);
+  assert.match(h.elements.get("log").textContent, /3 hidden layers restored/);
+});
+
+test("a normal run leaves layer visibility untouched", async () => {
+  const h = harness({ patch: patchOf(4, 4, 200) });
+  await h.panel.show();
+  await h.elements.get("confirm-button").listeners.click();
+  assert.equal(h.tree[0].visible, true);
+  assert.equal(h.tree[0].layers[0].visible, false);
+  assert.doesNotMatch(h.elements.get("log").textContent, /hidden layers restored/);
+});
+
+test("a rectangular selection keeps the plain opaque paste", async () => {
+  const h = harness({ selection: "full", patch: patchOf(4, 4, 200) });
+  await h.panel.show();
+  await h.elements.get("confirm-button").listeners.click();
+  assert.equal(h.imageData[0].settings.components, 3);
+  assert.equal(h.maskReads, 0, "a solid rectangle needs no selection mask");
+  assert.match(h.elements.get("log").textContent, /rectangle/);
+  assert.match(h.elements.get("selection-line").textContent, /whole rectangle/);
+});
+
+test("an unreadable selection mask still pastes the rectangle", async () => {
+  const h = harness({ selection: null, patch: patchOf(4, 4, 200) });
+  await h.panel.show();
+  await h.elements.get("confirm-button").listeners.click();
+  const { settings } = h.imageData[0];
+  assert.equal(settings.components, 3);
+  assert.equal(h.maskReads, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.placed[1].targetBounds)), { left: 10, top: 10 });
+});
+
+test("16-bit selection masks shape the paste the same way", async () => {
+  const h = harness({ selectionBits: 16, patch: patchOf(4, 4, 200) });
+  await h.panel.show();
+  await h.elements.get("confirm-button").listeners.click();
+  const { bytes, settings } = h.imageData[0];
+  assert.equal(settings.components, 4);
+  assert.deepEqual(Array.from(bytes).filter((_, index) => index % 4 === 3), RING);
+});
+
+test("feather fades a shaped paste inward without growing it", async () => {
+  const h = harness({
+    stored: { "localPatch.settings.v1": JSON.stringify({ feather: 4 }) },
+    patch: patchOf(4, 4, 200),
+  });
+  await h.panel.show();
+  await h.elements.get("confirm-button").listeners.click();
+  const alpha = Array.from(h.imageData[0].bytes).filter((_, index) => index % 4 === 3);
+  assert.equal(alpha[0], 0, "outside the selection stays clear");
+  assert.ok(alpha[5] > 0 && alpha[5] < 255, "the selection outline fades: " + alpha[5]);
+});
+
+test("self-test writes a solid patch shaped like the selection", async () => {
+  const h = harness();
+  h.panel.create();
+  await h.elements.get("selftest-button").listeners.click();
+  assert.equal(h.imageData.length, 1);
+  assert.equal(h.imageData[0].settings.components, 4);
+  assert.match(h.elements.get("log").textContent, /shaped like the selection/);
 });
 
 for (const invalid of [{ model: "comfy" }, { width: 5 }, { channels: 1 }]) {

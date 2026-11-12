@@ -1,16 +1,21 @@
 # Local Text Removal — Photoshop (UXP) plugin
 
 Select a region on any layer, run the panel, confirm the settings, and the
-local inpainting model returns **a new pixel layer covering the selection's
-bounding box**. LaMa is selected by default; AOT, RORem and FLUX.2 are also
-available. ComfyUI is no longer used.
+local inpainting model returns **a new pixel layer covering the selection**. The
+model regenerates the selection's bounding box, but for non-rectangular
+selections only the pixels inside the selected shape are pasted: a circular
+lasso leaves a circular patch, and the pixels around it stay untouched. LaMa is
+selected by default; AOT, RORem and FLUX.2 are also available. ComfyUI is no
+longer used.
 
 ```
 Photoshop (UXP panel)                Python sidecar                 Shared inpainting
 ─────────────────────                ──────────────                 ─────────────────
 selection bounds  ──── POST /api/patch/plan ───►  context crop (no resizing/buckets)
-read crop pixels  ──── POST /api/patch/remove ─►  selection mask ───► remove_mask()
-new pixel layer   ◄─── raw patch bytes ────────  crop back to box ◄── LaMa/AOT/RORem/FLUX.2
+crop pixels       ──── POST /api/patch/remove ─►  selection mask ───► remove_mask()
+selection mask    ──────────────────────────────  crop back to box ◄── LaMa/AOT/RORem/FLUX.2
+new pixel layer   ◄─── raw patch bytes ────────
+     ▲ shape alpha from imaging.getSelection
 ```
 
 The plugin never duplicates crop geometry or model execution: those stay in
@@ -58,7 +63,9 @@ and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
 
 ## Using it
 
-1. Select the text you want gone (any selection; its **bounding box** is used).
+1. Select the text you want gone (any selection: rectangle, lasso, ellipse…).
+   Everything inside the selection is replaced; the model works on its bounding
+   box, but the paste is clipped to the selected shape.
 2. Open the panel. The confirmation dialog pops up on its own when a selection
    exists — otherwise press *Remove text in selection…*.
 3. Adjust, if you want:
@@ -68,7 +75,7 @@ and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
    | Inpainting model | LaMa Manga (default), AOT, RORem mixed or FLUX.2 Klein 4B; unavailable choices are disabled with a reason |
    | Source pixels | `Document composite` (what you see, the usual choice) or `Active layer only` |
    | Context padding % | margin is the larger of 128 px and this percentage of the selection's longest edge; defaults to `0`; clipped at page edges |
-   | Feather px | soft alpha ramp inside the patch edge; 0 = hard edge |
+   | Feather px | fades the pasted edge inward by this many pixels (along the selection outline, or the patch border for a full rectangle); 0 = hard edge |
    | Prompt / seed | RORem and FLUX.2 only; empty prompt uses that model's default, seed 0 by default; change the seed for another variation |
    | Fast solid fill for uniform areas | shared flat-color prefill, enabled by default; disable to force model processing of flat areas |
 
@@ -76,8 +83,10 @@ and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
    → generate → place). First use may download weights; generative models can
    take several minutes. Controls are disabled while the request runs; Cancel
    closes the settings before generation, not an in-flight model run.
-5. A layer named `Inpaint patch N` appears directly above the layer you started
-   from, holding only the regenerated pixels. `Ctrl+Z` removes it.
+5. A layer named `Inpaint patch N` appears **directly above the layer you started
+   from** (even inside a group), holding only the regenerated pixels inside the
+   selection. Every other layer keeps the visibility it had. `Ctrl+Z` removes the
+   patch.
 
 Settings (server URL, model, padding, feather, source, prompt, seed and prefill)
 are remembered per user. Numbering recognizes existing `Comfy patch N` layers.
@@ -92,6 +101,22 @@ are remembered per user. Numbering recognizes existing `Comfy patch N` layers.
 - The patch is placed at the selection's document position, so it lines up no
   matter the zoom, canvas rotation or layer offset. Layers with effects or
   non-normal blend modes are still read as their raw pixels.
+- **Layer placement and visibility.** The new layer is moved directly above the
+  layer the panel was opened on (`ElementPlacement.PLACEBEFORE`), including when
+  that layer sits inside a group; `Inpaint patch N` numbering also counts patch
+  layers inside groups. Photoshop can hide the other layers while a layer is
+  created through the DOM, so the panel snapshots every layer's visibility first
+  and restores it before the change commits — a layer you had hidden stays
+  hidden, and the log reports how many were restored.
+- **Shaped paste.** The panel reads the selection with `imaging.getSelection` and
+  writes an alpha channel from it (8/16/32-bit masks supported), so the new layer
+  only contains the selected pixels. A `selection.solid` rectangle is opaque by
+  definition and skips the mask read; a mask Photoshop refuses to return (or a
+  document without `getSelection`) falls back to the plain rectangle. The model is
+  still masked to the selection's bounding box, so the generated pixels under the
+  shape were produced without seeing the box's interior; on busy artwork the shape
+  edge can therefore show a slight seam. Grow the selection a little beyond the
+  text and use a couple of feather pixels to blend.
 - Crop payloads above 8192 px per side or 24 MP are refused before inference.
   Model processing uses the shared 512 px cores with 128 px context; only the
   selected box is returned and no context pixels are pasted.
@@ -188,7 +213,8 @@ with no JavaScript error:
   name is retained for compatibility; no ComfyUI process is involved.
 
 **Self-test pixels** (under *Connection*) runs only the native half — read
-selection → build image data → create layer → write a solid patch — in about a
+selection pixels and the selection mask → build image data → create layer →
+write a solid magenta patch shaped like the selection — in about a
 second and without model inference, which separates "Photoshop/UXP problem" from "model
 problem".
 
@@ -237,6 +263,10 @@ prompt?, seed?:0, flatFill?:true }`
 inpaints the padded RGB crop, and returns exactly `inner.w × inner.h` pixels,
 converted back to grayscale for `channels:1`. Missing model dependencies return
 503; generative runtime errors return 502; invalid requests return 422.
+
+The selection shape never crosses this contract: the panel clips the returned
+rectangle with the alpha channel it builds from `imaging.getSelection`, so the
+sidecar keeps one rectangular mask rule for the plugin and for Embed v3.
 
 Raw pixels keep both sides simple: no PNG encoder in the UXP sandbox and no
 image decoder in Python beyond `Image.frombytes`.

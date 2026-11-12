@@ -79,6 +79,96 @@
     return out;
   }
 
+  /**
+   * Scale a Photoshop selection mask to one 0..255 alpha byte per pixel.
+   *
+   * `getSelection` returns the document's bit depth: 8-bit data is already
+   * 0..255, 16-bit data uses the reduced Photoshop range 0..32768, and 32-bit
+   * data is a 0..1 float.
+   */
+  function normalizeSelection(data, componentSize, components) {
+    const stride = Math.max(1, components || 1);
+    const pixels = Math.floor(data.length / stride);
+    if (componentSize === 16) {
+      const out = new Uint8Array(pixels);
+      for (let i = 0; i < pixels; i += 1) {
+        out[i] = Math.min(255, Math.round((data[i * stride] * 255) / 32768));
+      }
+      return out;
+    }
+    if (componentSize === 32) {
+      const out = new Uint8Array(pixels);
+      for (let i = 0; i < pixels; i += 1) {
+        out[i] = Math.round(Math.max(0, Math.min(1, data[i * stride])) * 255);
+      }
+      return out;
+    }
+    if (stride === 1 && data instanceof Uint8Array) return data;
+    const out = new Uint8Array(pixels);
+    for (let i = 0; i < pixels; i += 1) out[i] = data[i * stride];
+    return out;
+  }
+
+  /**
+   * Feather a selection alpha inward: opaque from `feather` px inside the shape,
+   * fading to 0 on its edge. Distances use a two-pass chamfer approximation
+   * clamped to the feather width, so memory stays one byte per pixel.
+   */
+  function softenAlpha(mask, width, height, feather) {
+    const span = Math.floor(feather);
+    if (span < 1) return mask;
+    const limit = Math.min(span, 254);
+    const distance = new Uint8Array(width * height);
+    for (let i = 0; i < distance.length; i += 1) distance[i] = mask[i] > 0 ? limit : 0;
+
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const i = y * width + x;
+        if (distance[i] === 0) continue;
+        let best = distance[i];
+        if (x > 0) best = Math.min(best, distance[i - 1] + 1);
+        if (y > 0) {
+          best = Math.min(best, distance[i - width] + 1);
+          if (x > 0) best = Math.min(best, distance[i - width - 1] + 2);
+          if (x + 1 < width) best = Math.min(best, distance[i - width + 1] + 2);
+        }
+        distance[i] = Math.min(limit, best);
+      }
+    }
+    for (let y = height - 1; y >= 0; y -= 1) {
+      for (let x = width - 1; x >= 0; x -= 1) {
+        const i = y * width + x;
+        if (distance[i] === 0) continue;
+        let best = distance[i];
+        if (x + 1 < width) best = Math.min(best, distance[i + 1] + 1);
+        if (y + 1 < height) {
+          best = Math.min(best, distance[i + width] + 1);
+          if (x + 1 < width) best = Math.min(best, distance[i + width + 1] + 2);
+          if (x > 0) best = Math.min(best, distance[i + width - 1] + 2);
+        }
+        distance[i] = Math.min(limit, best);
+      }
+    }
+    const out = new Uint8Array(width * height);
+    for (let i = 0; i < out.length; i += 1) {
+      out[i] = Math.round((mask[i] * Math.min(limit, distance[i])) / limit);
+    }
+    return out;
+  }
+
+  /** Interleave one alpha byte per pixel into an opaque pixel buffer. */
+  function withAlpha(bytes, channels, alpha) {
+    const pixels = Math.floor(bytes.length / channels);
+    const out = new Uint8Array(pixels * (channels + 1));
+    for (let pixel = 0; pixel < pixels; pixel += 1) {
+      for (let c = 0; c < channels; c += 1) {
+        out[pixel * (channels + 1) + c] = bytes[pixel * channels + c];
+      }
+      out[pixel * (channels + 1) + channels] = alpha[pixel];
+    }
+    return out;
+  }
+
   /** Linear alpha ramp `feather` pixels wide along the patch border. */
   function featherAlpha(width, height, feather) {
     const alpha = new Uint8Array(width * height);
@@ -96,8 +186,10 @@
   /**
    * Turn a sidecar patch into buffer + component count for
    * `imaging.createImageDataFromBuffer`, adding an alpha channel when feathered.
+   * An explicit `alpha` (a selection shape, already feathered by the caller)
+   * takes precedence over the rectangular `feather` ramp.
    */
-  function buildPatchBuffer(patch, channels, feather) {
+  function buildPatchBuffer(patch, channels, feather, alpha) {
     const source = decodeBase64(patch.patch);
     const width = patch.width;
     const height = patch.height;
@@ -105,20 +197,21 @@
     if (source.length !== expected) {
       throw new Error("the sidecar returned " + source.length + " bytes, expected " + expected);
     }
-    if (!feather || feather < 1) {
+    let mask = null;
+    if (alpha && alpha.length === width * height) {
+      mask = alpha;
+    } else if (feather && feather >= 1) {
+      const bounded = Math.max(1, Math.min(feather, Math.floor(Math.min(width, height) / 2)));
+      mask = featherAlpha(width, height, bounded);
+    }
+    if (!mask) {
       return { bytes: source, components: channels };
     }
-    const bounded = Math.max(1, Math.min(feather, Math.floor(Math.min(width, height) / 2)));
-    const alpha = featherAlpha(width, height, bounded);
-    const out = new Uint8Array(width * height * (channels + 1));
-    for (let pixel = 0; pixel < width * height; pixel += 1) {
-      for (let c = 0; c < channels; c += 1) {
-        out[pixel * (channels + 1) + c] = source[pixel * channels + c];
-      }
-      out[pixel * (channels + 1) + channels] = alpha[pixel];
-    }
-    return { bytes: out, components: channels + 1 };
+    return { bytes: withAlpha(source, channels, mask), components: channels + 1 };
   }
 
-  return { encodeBase64, decodeBase64, dropAlpha, featherAlpha, buildPatchBuffer };
+  return {
+    encodeBase64, decodeBase64, dropAlpha, featherAlpha,
+    normalizeSelection, softenAlpha, withAlpha, buildPatchBuffer,
+  };
 });

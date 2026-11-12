@@ -111,6 +111,9 @@
   const encodeBase64 = pixelTools.encodeBase64;
   const dropAlpha = pixelTools.dropAlpha;
   const buildPatchBuffer = pixelTools.buildPatchBuffer;
+  const normalizeSelection = pixelTools.normalizeSelection;
+  const softenAlpha = pixelTools.softenAlpha;
+  const withAlpha = pixelTools.withAlpha;
 
   function setLog(message, kind) {
     const log = $("log");
@@ -281,9 +284,65 @@
     return { x: left, y: top, w: right - left, h: bottom - top };
   }
 
+  // Flatten the layer tree (group children included) so numbering, lookup and the
+  // visibility guard see every layer.
+  function collectLayers(items, out) {
+    const list = out || [];
+    if (!items) return list;
+    for (let i = 0; i < items.length; i += 1) {
+      const layer = items[i];
+      list.push(layer);
+      try {
+        const children = layer.layers;
+        if (children && children.length) collectLayers(children, list);
+      } catch (error) {
+        /* a non-group layer has no children */
+      }
+    }
+    return list;
+  }
+
+  function findLayer(layers, id) {
+    if (id === null || id === undefined) return null;
+    for (let i = 0; i < layers.length; i += 1) {
+      if (layers[i].id === id) return layers[i];
+    }
+    return null;
+  }
+
+  // Photoshop can hide sibling layers while a layer is created through the DOM;
+  // remember what the operator had so the run never changes layer visibility.
+  function snapshotVisibility(layers) {
+    const snapshot = [];
+    for (let i = 0; i < layers.length; i += 1) {
+      try {
+        snapshot.push({ layer: layers[i], visible: layers[i].visible });
+      } catch (error) {
+        /* unreadable layers are left alone */
+      }
+    }
+    return snapshot;
+  }
+
+  function restoreVisibility(snapshot) {
+    let restored = 0;
+    for (let i = 0; i < snapshot.length; i += 1) {
+      const entry = snapshot[i];
+      try {
+        if (entry.layer.visible !== entry.visible) {
+          entry.layer.visible = entry.visible;
+          restored += 1;
+        }
+      } catch (error) {
+        /* a locked layer is not worth failing the patch over */
+      }
+    }
+    return restored;
+  }
+
   function nextPatchName(doc) {
     let highest = 0;
-    const layers = doc.layers || [];
+    const layers = collectLayers(doc.layers);
     for (let i = 0; i < layers.length; i += 1) {
       const match = /^(?:Comfy|Inpaint) patch (\d+)/.exec(layers[i].name || "");
       if (match) highest = Math.max(highest, parseInt(match[1], 10));
@@ -384,9 +443,16 @@
     state.layerId = doc.activeLayers[0] ? doc.activeLayers[0].id : null;
 
     const settings = loadSettings();
+    let solid = false;
+    try {
+      solid = !!(doc.selection && doc.selection.solid);
+    } catch (error) {
+      solid = false;
+    }
     $("selection-line").textContent =
       region.w + " × " + region.h + " px at (" + region.x + ", " + region.y + ") · "
-      + (grayDocument(doc) ? "grayscale page" : "color page");
+      + (grayDocument(doc) ? "grayscale page" : "color page") + " · "
+      + (solid ? "whole rectangle" : "selection shape");
 
     const padding = settings.padding == null ? 0 : settings.padding;
     $("padding").value = String(padding);
@@ -427,10 +493,11 @@
 
   // ------------------------------------------------------------------- pixels
 
-  async function readPixels(docId, colorSpace, source, layerId, bounds) {
+  async function readPixels(docId, colorSpace, source, layerId, bounds, selectionBox) {
     let shot = null;
     await trace("getPixels call " + bounds.w + "x" + bounds.h + " @" + bounds.x + "," + bounds.y
-      + " " + colorSpace + " source=" + source);
+      + " " + colorSpace + " source=" + source
+      + (selectionBox ? " shape=" + selectionBox.w + "x" + selectionBox.h + " @" + selectionBox.x + "," + selectionBox.y : ""));
     await core.executeAsModal(
       async function () {
         const doc = app.activeDocument;
@@ -453,6 +520,7 @@
         const result = await imaging.getPixels(options);
         note("getPixels returned " + result.imageData.width + "x" + result.imageData.height
           + " components=" + result.imageData.components);
+        let selection = null;
         try {
           const data = await result.imageData.getData({ chunky: true });
           const pixels = data instanceof Uint8Array ? data : Array.from(data);
@@ -468,17 +536,92 @@
         } finally {
           result.imageData.dispose();
         }
+        // The selection mask says which pixels of the box the paste may touch.
+        // It is only an alpha source: the model still regenerates the whole box.
+        // A solid rectangular selection needs no mask — it is opaque by definition.
+        let solid = false;
+        try {
+          solid = !!(doc.selection && doc.selection.solid);
+        } catch (error) {
+          solid = false;
+        }
+        if (selectionBox && !solid && typeof imaging.getSelection === "function") {
+          try {
+            note("getSelection about to call");
+            const mask = await imaging.getSelection({
+              documentID: doc.id,
+              sourceBounds: {
+                left: selectionBox.x,
+                top: selectionBox.y,
+                right: selectionBox.x + selectionBox.w,
+                bottom: selectionBox.y + selectionBox.h,
+              },
+            });
+            try {
+              const data = await mask.imageData.getData({ chunky: true });
+              const actual = mask.sourceBounds || selectionBox;
+              selection = {
+                bytes: normalizeSelection(data, mask.imageData.componentSize, mask.imageData.components),
+                left: Math.round(actual.left),
+                top: Math.round(actual.top),
+                width: mask.imageData.width,
+                height: mask.imageData.height,
+              };
+              note("getSelection returned " + selection.width + "x" + selection.height
+                + " at " + selection.left + "," + selection.top);
+            } finally {
+              mask.imageData.dispose();
+            }
+          } catch (error) {
+            // A rectangular paste still works when the mask cannot be read.
+            note("getSelection failed: " + describeError(error));
+            selection = null;
+          }
+        }
+        shot.selection = selection;
       },
       { commandName: "Read selection pixels" }
     );
     await trace("getPixels done " + shot.width + "x" + shot.height + " components=" + shot.components
-      + " bytes=" + shot.bytes.length);
+      + " bytes=" + shot.bytes.length + " shape=" + (shot.selection ? "yes" : "no"));
     return shot;
   }
 
-  async function placePatch(docId, buffer, target, colorSpace, profile, feather) {
+  // Align the document selection mask to the pasted box; outside the selection
+  // it stays 0, so those pixels are never written to the new layer.
+  function selectionAlpha(mask, box) {
+    if (!mask || !mask.bytes || !mask.width || !mask.height) return null;
+    const alpha = new Uint8Array(box.w * box.h);
+    const left = Math.max(box.x, mask.left);
+    const top = Math.max(box.y, mask.top);
+    const right = Math.min(box.x + box.w, mask.left + mask.width);
+    const bottom = Math.min(box.y + box.h, mask.top + mask.height);
+    if (right <= left || bottom <= top) return { alpha: alpha, coverage: 0 };
+    let sum = 0;
+    for (let y = top; y < bottom; y += 1) {
+      const source = (y - mask.top) * mask.width - mask.left;
+      const target = (y - box.y) * box.w - box.x;
+      for (let x = left; x < right; x += 1) {
+        const value = mask.bytes[source + x];
+        alpha[target + x] = value;
+        sum += value;
+      }
+    }
+    return { alpha: alpha, coverage: sum / (255 * box.w * box.h) };
+  }
+
+  // A shaped paste needs an alpha channel; a full rectangle (or an unreadable
+  // mask) keeps the plain rectangular buffer, feathers included.
+  function shapeAlpha(shot, box, feather) {
+    const aligned = selectionAlpha(shot.selection, box);
+    if (!aligned || aligned.coverage <= 0 || aligned.coverage >= 0.9999) return null;
+    return softenAlpha(aligned.alpha, box.w, box.h, feather);
+  }
+
+  async function placePatch(docId, buffer, target, colorSpace, profile, feather, referenceId) {
     let preview = "";
     let layerName = "";
+    let restored = 0;
     const expected = target.w * target.h * buffer.components;
     if (buffer.bytes.length !== expected) {
       throw new Error("patch buffer is " + buffer.bytes.length + " bytes, expected " + expected);
@@ -489,6 +632,11 @@
       async function () {
         const doc = app.activeDocument;
         if (!doc || doc.id !== docId) throw new Error("the document changed while rendering");
+        const layers = collectLayers(doc.layers);
+        const visibility = snapshotVisibility(layers);
+        const reference = findLayer(layers, referenceId)
+          || (doc.activeLayers && doc.activeLayers[0])
+          || null;
         note("createImageDataFromBuffer about to call");
         const imageData = await imaging.createImageDataFromBuffer(buffer.bytes, {
           width: target.w,
@@ -503,6 +651,15 @@
           note("createLayer about to call " + layerName);
           const layer = await doc.createLayer(constants.LayerKind.NORMAL, { name: layerName });
           note("createLayer returned id=" + layer.id);
+          const placement = constants.ElementPlacement && constants.ElementPlacement.PLACEBEFORE;
+          if (reference && reference.id !== layer.id && placement && typeof layer.move === "function") {
+            try {
+              layer.move(reference, placement);
+              note("moved " + layer.id + " above layer " + reference.id);
+            } catch (error) {
+              note("could not place above the reference layer: " + describeError(error));
+            }
+          }
           note("putPixels about to call");
           await imaging.putPixels({
             documentID: doc.id,
@@ -526,13 +683,17 @@
             }
           }
         } finally {
+          // Restore the operator's layer visibility before the modal commits, so a
+          // new layer never leaves the rest of the stack hidden.
+          restored = restoreVisibility(visibility);
           imageData.dispose();
         }
       },
       { commandName: "Local text removal" + (feather ? " (" + feather + " px feather)" : "") }
     );
-    await trace("place patch done " + layerName);
-    return { preview: preview, layerName: layerName };
+    if (restored) note("restored visibility of " + restored + " layer(s)");
+    await trace("place patch done " + layerName + (restored ? " (restored " + restored + " hidden layers)" : ""));
+    return { preview: preview, layerName: layerName, restored: restored };
   }
 
   // ---------------------------------------------------------------------- run
@@ -586,7 +747,7 @@
 
       setDialogStatus("Reading " + plan.crop.w + " × " + plan.crop.h + " pixels…");
       note("run: about to read pixels");
-      const shot = await readPixels(doc.id, colorSpace, settings.source, state.layerId, plan.crop);
+      const shot = await readPixels(doc.id, colorSpace, settings.source, state.layerId, plan.crop, plan.inner);
       if (!shot) throw new Error("Photoshop returned no pixel data");
       note("run: pixels read, encoding " + shot.bytes.length + " bytes");
 
@@ -631,17 +792,21 @@
       await trace("run: patch received " + patch.width + "x" + patch.height + " channels=" + patch.channels);
 
       setDialogStatus("Placing the patch on a new layer…");
-      const buffer = buildPatchBuffer(patch, patch.channels || channels, settings.feather);
+      const alpha = shapeAlpha(shot, plan.inner, settings.feather);
+      const buffer = buildPatchBuffer(patch, patch.channels || channels, settings.feather, alpha);
       const target = { x: plan.inner.x, y: plan.inner.y, w: patch.width, h: patch.height };
-      note("run: placing " + target.w + "x" + target.h + " components=" + buffer.components);
-      const placed = await placePatch(doc.id, buffer, target, colorSpace, profile, settings.feather);
+      note("run: placing " + target.w + "x" + target.h + " components=" + buffer.components
+        + (alpha ? " shaped" : " rectangular"));
+      const placed = await placePatch(doc.id, buffer, target, colorSpace, profile, settings.feather, state.layerId);
       note("run: placed " + placed.layerName);
 
       const seconds = (Date.now() - started) / 1000;
       setDialogStatus("Done in " + seconds.toFixed(1) + " s.", "ok");
       setLog(
         placed.layerName + " · " + target.w + " × " + target.h + " px at (" + target.x + ", " + target.y + ")"
-        + " · " + option.label + " · " + seconds.toFixed(1) + " s",
+        + " · " + (alpha ? "selection shape" : "rectangle") + " · " + option.label
+        + " · " + seconds.toFixed(1) + " s"
+        + (placed.restored ? " · " + placed.restored + " hidden layers restored" : ""),
         "ok"
       );
       if (placed.preview) {
@@ -692,8 +857,9 @@
     const channels = gray ? 1 : 3;
     try {
       await trace("selftest: begin " + region.w + "x" + region.h + " " + colorSpace);
-      const shot = await readPixels(doc.id, colorSpace, "composite", null, region);
-      await trace("selftest: read ok " + shot.width + "x" + shot.height + " components=" + shot.components);
+      const shot = await readPixels(doc.id, colorSpace, "composite", null, region, region);
+      await trace("selftest: read ok " + shot.width + "x" + shot.height + " components=" + shot.components
+        + " shape=" + (shot.selection ? "yes" : "no"));
       const target = { x: region.x, y: region.y, w: region.w, h: region.h };
       const solid = new Uint8Array(target.w * target.h * channels);
       for (let i = 0; i < solid.length; i += channels) {
@@ -703,11 +869,18 @@
           solid[i + 2] = 255;
         }
       }
-      await trace("selftest: place begin");
-      const placed = await placePatch(doc.id, { bytes: solid, components: channels }, target,
-        colorSpace, documentProfile(doc), 0);
+      const alpha = shapeAlpha(shot, target, 0);
+      const buffer = alpha
+        ? { bytes: withAlpha(solid, channels, alpha), components: channels + 1 }
+        : { bytes: solid, components: channels };
+      await trace("selftest: place begin components=" + buffer.components);
+      const active = doc.activeLayers && doc.activeLayers[0];
+      const placed = await placePatch(doc.id, buffer, target,
+        colorSpace, documentProfile(doc), 0, active ? active.id : null);
       await trace("selftest: place ok " + placed.layerName);
-      setLog("Self-test passed — " + placed.layerName + " placed at (" + target.x + ", " + target.y + ").", "ok");
+      setLog("Self-test passed — " + placed.layerName + " placed at (" + target.x + ", " + target.y + ")"
+        + (alpha ? ", shaped like the selection." : ", as a rectangle.")
+        + (placed.restored ? " " + placed.restored + " hidden layers restored." : ""), "ok");
     } catch (error) {
       await trace("selftest: FAILED " + describeError(error));
       setLog("Self-test failed: " + describeError(error), "error");

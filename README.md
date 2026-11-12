@@ -352,7 +352,11 @@ needs the SDXL version marker, VAE, CLIP-L and CLIP-G; FLUX.2 Klein needs the
 
 `ps-plugin/` is a small UXP panel (Photoshop 25+): select a region on any layer,
 choose **LaMa (default)**, AOT, RORem or FLUX.2, and generate a new pixel layer
-covering the selection's bounding box. The sidecar
+covering the selection. The model still works on the selection's bounding box (a
+128 px context crop either way), but only pixels inside the selected shape are
+written, so a circular or lasso selection leaves a matching patch instead of a
+rectangle. The `Inpaint patch N` layer lands directly above the layer it was run
+from and the rest of the layer stack keeps its visibility. The sidecar
 (`.\ps-plugin\start-server.ps1`, `127.0.0.1:8010`) uses the same
 `inpaint.remove_mask` pipeline as Embed v3, with no ComfyUI, workflow or
 `embed.json` dependency. It plans a source-resolution crop with at least 128 px
@@ -876,8 +880,11 @@ and title/category plumbing through the browser job.
   are part of the automated test suite.
 - Cancellation is cooperative between model calls; an in-flight HTTP request is
   allowed to finish. Pricing is not estimated from token counts.
-- The Photoshop panel uses the selection's bounding box, not a freeform selection
-  mask. Generative model runs can take several minutes; patch generation is a
+- The Photoshop panel pastes through the selection's own pixel mask
+  (`imaging.getSelection`), so freeform selections are honoured; the local models
+  still regenerate the selection's whole bounding box and the result is clipped to
+  the shape. A selection whose mask cannot be read falls back to a rectangular
+  paste. Generative model runs can take several minutes; patch generation is a
   synchronous request with no mid-inference Cancel action. Live UXP verification
   of the migrated panel is left to the operator.
 - Step 5b exports flattened PNG only: the text is rasterised and cannot be edited
