@@ -772,7 +772,8 @@ def _split_batches(run: list[PageFile], count: int) -> list[list[PageFile]]:
     batches: list[list[PageFile]] = []
     start = 0
     for index in range(count):
-        take = size + (1 if index < extra else 0)
+        # The remainder lands in the last batches so earlier pages merge least.
+        take = size + (1 if index >= count - extra else 0)
         batches.append(run[start : start + take])
         start += take
     return batches

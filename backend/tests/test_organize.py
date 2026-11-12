@@ -221,6 +221,19 @@ def test_merge_keeps_title_and_spreads_and_hits_the_target(tmp_path: Path) -> No
         assert image.size == (24, 96)
 
 
+def test_merge_puts_extra_pages_in_later_batches(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    for name in ["01", "02", "03", "04", "05", "06", "07", "08", "09"]:
+        make_image(original / f"{name}.png", (0, 0, 0))
+
+    plan = organize.merge_plan(root, 4)
+    assert plan["feasible"]
+    assert [
+        batch["output"] for run in plan["runs"] for batch in run["batches"]
+    ] == ["02-03.jpg", "04-06.jpg", "07-09.jpg"]
+
+
 def test_merge_size_cap_defaults_to_ten_megabytes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

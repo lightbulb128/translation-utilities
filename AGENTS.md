@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-12 (Photoshop patch layers land above their source layer; layer visibility preserved)
+Last updated: 2026-11-13 (Step 6 merge batches favour later pages)
 
 ## What this is
 
@@ -410,7 +410,9 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   copies are older than their sources; it keeps `01`/`01a` and every `x-y` spread
   (including `18-18`), merges consecutive runs
   into exactly the target count, and refuses when the images already fit or the
-  kept pages plus one batch per run cannot fit. Merged outputs use their own
+  kept pages plus one batch per run cannot fit. Uneven batches absorb their
+  extra page at the end of the run, so later pages carry the heavier merges
+  (`02-03`, `04-06`, `07-09`, not `02-04`, `05-07`, `08-09`). Merged outputs use their own
   quality setting and an optional size cap (10 MB by default, toggleable off);
   the cap lowers quality in steps of 5 like compression. Overlapping numbered
   files are reported as conflicts instead of guessed.
@@ -562,6 +564,12 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- Step 6 merge batches now absorb the extra page at the end of a run instead of
+  the start, so later pages carry the heavier merges: 8 mergeable pages into 3
+  batches produce `02-03`, `04-06`, `07-09` rather than `02-04`, `05-07`, `08-09`.
+  Run/slot allocation is unchanged. Validation: focused merge tests pass (12
+  passed), including a new plan test for the tail-weighted split.
 
 - Photoshop panel now places the patch layer above the layer it was run from and
   never changes other layers' visibility. `placePatch` resolves the reference
@@ -1000,7 +1008,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   model selection, availability, settings migration, seed validation, metadata
   validation, shaped/rectangular placement, layer placement/visibility and the
   self-test path. These are not live UXP tests.
-  Latest full backend run: 315 passed, one pre-existing failure in
+  Latest full backend run: 316 passed, one pre-existing failure in
   `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
   from HEAD. The 87 embed/smart-import/inpainting tests pass; frontend build passes with the
   existing bundle-size warning.
