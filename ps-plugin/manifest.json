@@ -1,8 +1,8 @@
 {
   "manifestVersion": 5,
   "id": "com.local.translation-utilities.comfypatch",
-  "name": "ComfyUI Text Removal",
-  "version": "0.1.0",
+  "name": "Local Text Removal",
+  "version": "0.2.0",
   "main": "index.html",
   "host": {
     "app": "PS",
@@ -21,7 +21,7 @@
       "type": "panel",
       "id": "comfyPatchPanel",
       "label": {
-        "default": "ComfyUI Text Removal"
+        "default": "Local Text Removal"
       },
       "minimumSize": { "width": 320, "height": 380 },
       "maximumSize": { "width": 1400, "height": 1600 },

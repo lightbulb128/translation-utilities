@@ -1,0 +1,236 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const pixels = require("../lib/pixels.js");
+
+const script = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
+const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+
+function harness(options = {}) {
+  const elements = new Map();
+  for (const match of html.matchAll(/id="([^"]+)"/g)) {
+    const classes = new Set();
+    elements.set(match[1], {
+      value: "", checked: false, disabled: false, textContent: "", listeners: {},
+      classList: {
+        add: (value) => classes.add(value),
+        remove: (value) => classes.delete(value),
+        contains: (value) => classes.has(value),
+        toggle(value, enabled) {
+          if (enabled === undefined) enabled = !classes.has(value);
+          if (enabled) classes.add(value); else classes.delete(value);
+        },
+      },
+      addEventListener(name, callback) { this.listeners[name] = callback; },
+      querySelector() { return null; },
+    });
+  }
+  elements.get("model").value = "lama";
+  const stored = new Map(Object.entries(options.stored || {}));
+  const requests = [];
+  const placed = [];
+  let reads = 0;
+  let panel;
+  const models = ["lama", "aot", "rorem", "flux2"].map((id) => ({
+    id, label: id, available: id !== options.unavailable, downloaded: true,
+    detail: id === options.unavailable ? "missing model dependencies" : null,
+  }));
+  const doc = {
+    id: 1, name: "Synthetic", width: 100, height: 100, mode: "RGB",
+    colorProfileName: "sRGB IEC61966-2.1",
+    selection: { bounds: { left: 10, top: 10, right: 14, bottom: 14 } },
+    layers: [{ name: "Comfy patch 2" }], activeLayers: [{ id: 2 }],
+    async createLayer(kind, settings) { placed.push(settings); return { id: 3 }; },
+  };
+  const imaging = {
+    async getPixels(settings) {
+      reads += 1;
+      return {
+        sourceBounds: settings.sourceBounds,
+        imageData: {
+          width: 12, height: 12, components: 3,
+          async getData() { return new Uint8Array(12 * 12 * 3).fill(255); },
+          dispose() {},
+        },
+      };
+    },
+    async createImageDataFromBuffer(bytes, settings) {
+      assert.equal(bytes.length, settings.width * settings.height * settings.components);
+      return { dispose() {} };
+    },
+    async putPixels(settings) { placed.push(settings); },
+    async encodeImageData() { return ""; },
+  };
+  vm.runInNewContext(script, {
+    document: {
+      getElementById(id) {
+        assert.ok(elements.has(id), "missing HTML element: " + id);
+        return elements.get(id);
+      },
+      body: { addEventListener() {} },
+    },
+    window: { ComfyPatchPixels: pixels },
+    require(name) {
+      if (name === "uxp") return { entrypoints: { setup(value) { panel = value.panels.comfyPatchPanel; } } };
+      assert.equal(name, "photoshop");
+      return {
+        app: { activeDocument: doc }, imaging,
+        core: { executeAsModal: async (callback) => callback() },
+        constants: { DocumentMode: { GRAYSCALE: "Grayscale" }, LayerKind: { NORMAL: "normal" } },
+      };
+    },
+    localStorage: { getItem: (key) => stored.get(key), setItem: (key, value) => stored.set(key, value) },
+    fetch: async (url, init) => {
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      requests.push({ url, body });
+      let result;
+      let ok = true;
+      if (url.endsWith("/health")) {
+        result = options.oldSidecar ? { ok: true, prompt: "old workflow" } : {
+          engine: "local-inpaint", protocolVersion: 2, ok: true, models,
+          prompts: { rorem: "default rorem", flux2: "default flux2" },
+        };
+      } else if (url.endsWith("/plan")) {
+        result = { crop: { x: 6, y: 6, w: 12, h: 12 }, inner: { x: 10, y: 10, w: 4, h: 4 } };
+      } else if (url.endsWith("/remove")) {
+        ok = !!options.patch;
+        result = options.patch || { detail: "simulated model failure" };
+      } else {
+        assert.ok(url.endsWith("/mark"));
+        result = { ok: true };
+      }
+      return { ok, status: ok ? 200 : 503, text: async () => JSON.stringify(result) };
+    },
+    console: { log() {} }, setTimeout, clearTimeout, Uint8Array,
+  });
+  return {
+    elements, stored, requests, placed, panel,
+    get reads() { return reads; },
+    remove() { return requests.find((request) => request.url.endsWith("/remove")); },
+  };
+}
+
+test("panel defaults to LaMa and sends the shared raw-pixel contract", async () => {
+  const h = harness();
+  h.panel.create();
+  await h.panel.show();
+  assert.equal(h.elements.get("model").value, "lama");
+  assert.equal(h.elements.get("prompt-field").classList.contains("hidden"), true);
+  assert.equal(h.elements.get("confirm-button").disabled, false, h.elements.get("log").textContent);
+  await h.elements.get("confirm-button").listeners.click();
+  const payload = h.remove().body;
+  assert.equal(payload.model, "lama");
+  assert.equal(payload.prompt, "");
+  assert.equal(payload.seed, 0);
+  assert.equal(payload.flatFill, true);
+  assert.deepEqual(payload.inner, { x: 4, y: 4, w: 4, h: 4 });
+  assert.equal(Buffer.from(payload.image, "base64").length, 12 * 12 * 3);
+  assert.match(h.elements.get("dialog-status").textContent, /simulated model failure/);
+  assert.equal(h.placed.length, 0);
+});
+
+for (const model of ["aot", "rorem", "flux2"]) {
+  test("panel chooses " + model + " and only enables generative controls when needed", async () => {
+    const h = harness();
+    await h.panel.show();
+    h.elements.get("model").value = model;
+    h.elements.get("model").listeners.change();
+    const generative = model !== "aot";
+    assert.equal(h.elements.get("prompt").disabled, !generative);
+    assert.equal(h.elements.get("seed-field").classList.contains("hidden"), !generative);
+    h.elements.get("prompt").value = "Remove lettering";
+    h.elements.get("seed").value = "17";
+    h.elements.get("flat-fill").checked = false;
+    await h.elements.get("confirm-button").listeners.click();
+    assert.equal(h.remove().body.model, model);
+    assert.equal(h.remove().body.prompt, generative ? "Remove lettering" : "");
+    assert.equal(h.remove().body.seed, generative ? 17 : 0);
+    assert.equal(h.remove().body.flatFill, false);
+  });
+}
+
+test("legacy settings keep connection and pixel options but discard the ComfyUI prompt", async () => {
+  const h = harness({ stored: {
+    "comfyPatch.settings.v3": JSON.stringify({
+      server: "http://localhost:8010", source: "layer", padding: 20, feather: 4, prompt: "OLD COMFY PROMPT",
+    }),
+  } });
+  await h.panel.show();
+  assert.equal(h.elements.get("model").value, "lama");
+  assert.equal(h.elements.get("source").value, "layer");
+  assert.equal(h.elements.get("padding").value, "20");
+  assert.equal(h.elements.get("feather").value, "4");
+  assert.equal(h.elements.get("prompt").value, "");
+  await h.elements.get("confirm-button").listeners.click();
+  const settings = JSON.parse(h.stored.get("localPatch.settings.v1"));
+  assert.equal(settings.model, "lama");
+  assert.equal(settings.server, "http://localhost:8010");
+  assert.equal(settings.prompt, "");
+});
+
+test("local model settings are restored", async () => {
+  const h = harness({ stored: {
+    "localPatch.settings.v1": JSON.stringify({ model: "flux2", prompt: "custom", seed: 56, flatFill: false }),
+  } });
+  await h.panel.show();
+  assert.equal(h.elements.get("model").value, "flux2");
+  assert.equal(h.elements.get("seed").value, "56");
+  assert.equal(h.elements.get("prompt").value, "custom");
+  assert.equal(h.elements.get("flat-fill").checked, false);
+});
+
+test("unavailable models are disabled and cannot read Photoshop pixels", async () => {
+  const h = harness({ unavailable: "lama" });
+  await h.panel.show();
+  assert.equal(h.elements.get("model-lama").disabled, true);
+  assert.equal(h.elements.get("confirm-button").disabled, true);
+  await h.elements.get("confirm-button").listeners.click();
+  assert.equal(h.reads, 0);
+  assert.equal(h.remove(), undefined);
+  assert.match(h.elements.get("dialog-status").textContent, /missing model dependencies/);
+  h.elements.get("model").value = "aot";
+  h.elements.get("model").listeners.change();
+  assert.equal(h.elements.get("confirm-button").disabled, false);
+});
+
+test("old sidecars require a restart instead of silently running ComfyUI", async () => {
+  const h = harness({ oldSidecar: true });
+  await h.panel.show();
+  assert.equal(h.elements.get("confirm-button").disabled, true);
+  assert.match(h.elements.get("log").textContent, /Restart it/);
+  assert.equal(h.remove(), undefined);
+});
+
+test("invalid seeds are reported before any native pixel read", async () => {
+  const h = harness();
+  await h.panel.show();
+  h.elements.get("model").value = "flux2";
+  h.elements.get("seed").value = "-1";
+  await h.elements.get("confirm-button").listeners.click();
+  assert.match(h.elements.get("dialog-status").textContent, /Seed must be an integer/);
+  assert.equal(h.reads, 0);
+});
+
+test("a valid patch keeps placement geometry and migrates layer numbering", async () => {
+  const h = harness({ patch: {
+    model: "lama", seed: 0, width: 4, height: 4, channels: 3,
+    patch: Buffer.alloc(4 * 4 * 3, 200).toString("base64"),
+  } });
+  await h.panel.show();
+  await h.elements.get("confirm-button").listeners.click();
+  assert.equal(h.placed[0].name, "Inpaint patch 3");
+  assert.deepEqual(JSON.parse(JSON.stringify(h.placed[1].targetBounds)), { left: 10, top: 10 });
+  assert.equal(h.elements.get("confirm").classList.contains("hidden"), true);
+});
+
+for (const invalid of [{ model: "comfy" }, { width: 5 }, { channels: 1 }]) {
+  test("unexpected patch metadata is rejected: " + JSON.stringify(invalid), async () => {
+    const h = harness({ patch: { model: "lama", width: 4, height: 4, channels: 3, ...invalid } });
+    await h.panel.show();
+    await h.elements.get("confirm-button").listeners.click();
+    assert.match(h.elements.get("dialog-status").textContent, /unexpected patch/);
+    assert.equal(h.placed.length, 0);
+  });
+}

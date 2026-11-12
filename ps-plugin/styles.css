@@ -191,6 +191,23 @@ input[type="number"] {
   text-align: left;
 }
 
+.check-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.check-field input {
+  width: 16px;
+  min-height: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  padding: 0;
+}
+
 textarea {
   min-height: 76px;
   height: 76px;

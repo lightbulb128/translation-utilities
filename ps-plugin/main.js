@@ -1,10 +1,10 @@
 /*
- * ComfyUI text removal for Photoshop.
+ * Local model text removal for Photoshop.
  *
  * Flow: the user selects a region on any layer, opens this panel, confirms a
  * small dialog (source pixels, padding, feather, prompt), and the panel asks the
  * local sidecar in `backend/app/patch_api.py` for a padded crop plan, hands it
- * the pixels, waits for the Flux Kontext patch and drops it on a new pixel layer
+ * the pixels, waits for the selected inpainting model and drops its patch on a new pixel layer
  * exactly over the selection.
  *
  * The plugin only speaks JSON: raw pixels travel base64 encoded, which keeps the
@@ -21,18 +21,21 @@
   const imaging = photoshop.imaging;
   const entrypoints = require("uxp").entrypoints;
 
-  const SETTINGS_KEY = "comfyPatch.settings.v3";
+  const SETTINGS_KEY = "localPatch.settings.v1";
+  const LEGACY_SETTINGS_KEY = "comfyPatch.settings.v3";
+  const MODEL_IDS = ["lama", "aot", "rorem", "flux2"];
   const DEFAULT_SERVER = "http://127.0.0.1:8010";
   const HEALTH_TIMEOUT = 6000;
   const PLAN_TIMEOUT = 20000;
-  const REMOVE_TIMEOUT = 900000;
+  const REMOVE_TIMEOUT = 1860000;
 
   const state = {
     region: null,
     docId: null,
     layerId: null,
     server: DEFAULT_SERVER,
-    serverDefaults: { prompt: "" },
+    serverDefaults: { prompts: {} },
+    models: [],
     busy: false,
     wired: false,
   };
@@ -42,7 +45,7 @@
   // --------------------------------------------------------------- crash trace
 
   // Native Imaging calls can take Photoshop down with no JS exception, so every
-  // step is logged to the UXP log (`[comfy-patch] …`) and posted to the sidecar,
+  // step is logged to the UXP log (`[inpaint-patch] …`) and posted to the sidecar,
   // whose file survives even when Photoshop's own log buffer does not.
   async function trace(message) {
     note(message);
@@ -65,7 +68,7 @@
   // host or file work is risky; the HTTP trace is written before the modal.
   function note(message) {
     try {
-      console.log("[comfy-patch] " + message);
+      console.log("[inpaint-patch] " + message);
     } catch (error) {
       /* ignore */
     }
@@ -73,8 +76,11 @@
 
   function loadSettings() {
     let stored = {};
+    let legacy = false;
     try {
-      stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") || {};
+      const current = localStorage.getItem(SETTINGS_KEY);
+      legacy = !current;
+      stored = JSON.parse(current || localStorage.getItem(LEGACY_SETTINGS_KEY) || "{}") || {};
     } catch (error) {
       stored = {};
     }
@@ -83,7 +89,10 @@
       padding: Number.isFinite(stored.padding) ? stored.padding : null,
       feather: Number.isFinite(stored.feather) ? stored.feather : 0,
       source: stored.source === "layer" ? "layer" : "composite",
-      prompt: typeof stored.prompt === "string" ? stored.prompt : "",
+      model: !legacy && MODEL_IDS.indexOf(stored.model) >= 0 ? stored.model : "lama",
+      prompt: !legacy && typeof stored.prompt === "string" ? stored.prompt : "",
+      seed: !legacy && Number.isInteger(stored.seed) && stored.seed >= 0 && stored.seed <= 2147483647 ? stored.seed : 0,
+      flatFill: stored.flatFill !== false,
     };
   }
 
@@ -205,25 +214,32 @@
       const base = candidates[i];
       try {
         const body = await request("/api/patch/health", undefined, HEALTH_TIMEOUT, base);
+        if (!body || body.engine !== "local-inpaint" || body.protocolVersion !== 2 || !Array.isArray(body.models)) {
+          throw new Error("This is an old or incompatible sidecar. Restart it with ps-plugin\\start-server.ps1.");
+        }
         if (base !== current) {
           adoptServer(base);
           setLog("Using " + base + " (the other loopback spelling is blocked).", "ok");
         }
         state.serverDefaults = {
-          prompt: body.prompt || "",
+          prompts: body.prompts || {},
         };
+        state.models = body.models;
+        updateModelControls();
         if (body.ok) {
-          setHealth("ok", body.message || "ComfyUI ready");
-          if (!quiet) setLog(body.message || "ComfyUI ready", "ok");
+          setHealth("ok", body.message || "Local inpainting ready");
+          if (!quiet) setLog(body.message || "Local inpainting ready", "ok");
         } else {
-          setHealth("warn", body.message || "ComfyUI not ready");
-          setLog(body.message || body.workflowError || "ComfyUI is not ready", "error");
+          setHealth("warn", body.message || "Local models not ready");
+          setLog(body.message || "Local models are not ready", "error");
         }
         return body;
       } catch (error) {
         failure = error;
       }
     }
+    state.models = [];
+    updateModelControls();
     const message = describeError(failure);
     setHealth("bad", message);
     setLog(
@@ -269,10 +285,10 @@
     let highest = 0;
     const layers = doc.layers || [];
     for (let i = 0; i < layers.length; i += 1) {
-      const match = /^Comfy patch (\d+)/.exec(layers[i].name || "");
+      const match = /^(?:Comfy|Inpaint) patch (\d+)/.exec(layers[i].name || "");
       if (match) highest = Math.max(highest, parseInt(match[1], 10));
     }
-    return "Comfy patch " + (highest + 1);
+    return "Inpaint patch " + (highest + 1);
   }
 
   function showDocumentState() {
@@ -312,6 +328,34 @@
     dialog.classList.add("hidden");
   }
 
+  function generativeModel(model) {
+    return model === "rorem" || model === "flux2";
+  }
+
+  function updateModelControls() {
+    const model = $("model").value || "lama";
+    const option = state.models.find(function (item) { return item.id === model; });
+    const generative = generativeModel(model);
+    MODEL_IDS.forEach(function (id) {
+      const available = state.models.find(function (item) { return item.id === id; });
+      $("model-" + id).disabled = !available || !available.available;
+    });
+    ["model", "padding", "feather", "source", "flat-fill"].forEach(function (id) {
+      $(id).disabled = state.busy;
+    });
+    $("prompt-field").classList.toggle("hidden", !generative);
+    $("seed-field").classList.toggle("hidden", !generative);
+    $("prompt").disabled = state.busy || !generative;
+    $("seed").disabled = state.busy || !generative;
+    $("prompt").placeholder = state.serverDefaults.prompts[model] || "";
+    $("model-detail").textContent = option
+      ? (option.detail || (option.downloaded ? "Weights downloaded." : "Weights download on first use."))
+        + (generative ? " Generative models may take several minutes." : " Direct inpainting; no prompt needed.")
+      : "Check the sidecar connection to load model availability.";
+    $("confirm-button").disabled = state.busy || !option || !option.available;
+    $("cancel-button").disabled = state.busy;
+  }
+
   function openDialog() {
     note("openDialog: clicked");
     const doc = showDocumentState();
@@ -348,21 +392,34 @@
     $("padding").value = String(padding);
     $("feather").value = String(settings.feather);
     $("source").value = settings.source;
-    $("prompt").value = settings.prompt || state.serverDefaults.prompt;
+    $("model").value = settings.model;
+    $("prompt").value = settings.prompt;
+    $("seed").value = String(settings.seed);
+    $("flat-fill").checked = settings.flatFill;
+    updateModelControls();
     setDialogStatus("");
     showDialog($("confirm"));
-    setHint("Confirm the patch settings to queue the job.");
+    setHint("Choose a local model and confirm the patch settings.");
   }
 
   function readDialogSettings() {
     const padding = Math.min(40, Math.max(0, Number($("padding").value) || 0));
     const feather = Math.min(64, Math.max(0, Number($("feather").value) || 0));
+    const model = $("model").value;
+    if (MODEL_IDS.indexOf(model) < 0) throw new Error("Choose a supported inpainting model.");
+    const seed = Number($("seed").value);
+    if (generativeModel(model) && (!Number.isInteger(seed) || seed < 0 || seed > 2147483647)) {
+      throw new Error("Seed must be an integer between 0 and 2147483647.");
+    }
     const settings = {
       server: serverUrl(),
       padding: padding,
       feather: feather,
       source: $("source").value === "layer" ? "layer" : "composite",
       prompt: $("prompt").value.trim(),
+      model: model,
+      seed: generativeModel(model) ? seed : 0,
+      flatFill: $("flat-fill").checked,
     };
     saveSettings(settings);
     return settings;
@@ -453,7 +510,7 @@
             imageData: imageData,
             replace: false,
             targetBounds: { left: target.x, top: target.y },
-            commandName: "Place Comfy patch",
+            commandName: "Place inpaint patch",
           });
           note("putPixels returned");
           if (colorSpace === "RGB") {
@@ -472,7 +529,7 @@
           imageData.dispose();
         }
       },
-      { commandName: "ComfyUI text removal" + (feather ? " (" + feather + " px feather)" : "") }
+      { commandName: "Local text removal" + (feather ? " (" + feather + " px feather)" : "") }
     );
     await trace("place patch done " + layerName);
     return { preview: preview, layerName: layerName };
@@ -483,11 +540,18 @@
   async function runRemoval() {
     note("runRemoval: entered");
     if (state.busy) return;
-    const settings = readDialogSettings();
+    let settings;
+    try {
+      settings = readDialogSettings();
+    } catch (error) {
+      setDialogStatus(describeError(error), "error");
+      setLog(describeError(error), "error");
+      return;
+    }
     note("runRemoval: settings feather=" + settings.feather + " padding=" + settings.padding
       + " source=" + settings.source);
     state.busy = true;
-    $("confirm-button").disabled = true;
+    updateModelControls();
     $("run-button").disabled = true;
     setDialogStatus("Reading the selection…");
     await trace("run: start feather=" + settings.feather + " region=" + JSON.stringify(state.region));
@@ -499,6 +563,12 @@
       const colorSpace = gray ? "Grayscale" : "RGB";
       const profile = gray ? "Gray Gamma 2.2" : documentProfile(doc);
 
+      setDialogStatus("Checking " + settings.model + " availability…");
+      const health = await checkHealth(true);
+      const option = state.models.find(function (item) { return item.id === settings.model; });
+      if (!health || !option || !option.available) {
+        throw new Error(option && option.detail ? option.detail : "Selected model is unavailable. Check the sidecar connection and local model installation.");
+      }
       setDialogStatus("Planning the crop…");
       await trace("run: plan request padding=" + settings.padding + "% source=" + settings.source);
       const plan = await request(
@@ -511,6 +581,7 @@
         },
         PLAN_TIMEOUT
       );
+      if (!plan || !plan.crop || !plan.inner) throw new Error("Invalid crop plan from the sidecar; restart it.");
       await trace("run: plan ok crop " + JSON.stringify(plan.crop));
 
       setDialogStatus("Reading " + plan.crop.w + " × " + plan.crop.h + " pixels…");
@@ -534,7 +605,7 @@
       const channels = shot.components >= 3 ? 3 : 1;
       const pixels = dropAlpha(shot.bytes, shot.components, channels);
 
-      setDialogStatus("Queued on ComfyUI — this usually takes 30–90 s…");
+      setDialogStatus("Generating with " + option.label + "… First use may download weights; generative models can take several minutes.");
       const started = Date.now();
       await trace("run: enqueue crop=" + shot.width + "x" + shot.height + " inner=" + JSON.stringify(inner)
         + " bytes=" + pixels.length + " channels=" + channels);
@@ -546,10 +617,17 @@
           inner: inner,
           channels: channels,
           image: encodeBase64(pixels),
-          prompt: settings.prompt,
+          model: settings.model,
+          prompt: generativeModel(settings.model) ? settings.prompt : "",
+          seed: settings.seed,
+          flatFill: settings.flatFill,
         },
         REMOVE_TIMEOUT
       );
+      if (!patch || patch.model !== settings.model || patch.width !== inner.w
+        || patch.height !== inner.h || patch.channels !== channels) {
+        throw new Error("The sidecar returned an unexpected patch model, size or channel count; restart it.");
+      }
       await trace("run: patch received " + patch.width + "x" + patch.height + " channels=" + patch.channels);
 
       setDialogStatus("Placing the patch on a new layer…");
@@ -563,7 +641,7 @@
       setDialogStatus("Done in " + seconds.toFixed(1) + " s.", "ok");
       setLog(
         placed.layerName + " · " + target.w + " × " + target.h + " px at (" + target.x + ", " + target.y + ")"
-        + " · " + seconds.toFixed(1) + " s",
+        + " · " + option.label + " · " + seconds.toFixed(1) + " s",
         "ok"
       );
       if (placed.preview) {
@@ -579,14 +657,14 @@
       await trace("run: FAILED " + describeError(error));
     } finally {
       state.busy = false;
-      $("confirm-button").disabled = false;
+      updateModelControls();
       $("run-button").disabled = false;
       showDocumentState();
     }
   }
 
   // ------------------------------------------------------------------ self-test  // Exercises only the native calls (read pixels, build image data, create a
-  // layer, write pixels) with a solid magenta patch — no ComfyUI, a second or two.
+  // layer, write pixels) with a solid magenta patch — no model inference.
   async function runSelfTest() {
     note("selftest: clicked");
     if (state.busy) return;
@@ -663,6 +741,7 @@
       setHint("Cancelled. The selection is unchanged.");
     });
     $("confirm-button").addEventListener("click", runRemoval);
+    $("model").addEventListener("change", updateModelControls);
     // Refresh the header when the user touches the panel instead of polling:
     // repeated host DOM reads from a timer are what took Photoshop down.
     document.body.addEventListener("pointerdown", function () {

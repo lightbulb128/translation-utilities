@@ -1,7 +1,6 @@
 """HTTP face of the text-removal black box, for the Photoshop plugin.
 
-The UXP plugin in ``ps-plugin/`` cannot plan Kontext crops or convert ComfyUI
-graphs, so it asks this router for both halves of one job: first the padded crop
+The UXP plugin in ``ps-plugin/`` asks this router for both halves of one job: first the padded crop
 rectangle (``/plan``), then the pixels for it (``/remove``). Requests carry raw
 pixels and no workspace, so the plugin works on any open document without a
 gallery folder.
@@ -15,24 +14,29 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
-import io
+import math
 import tempfile
 import time
-import uuid
+from dataclasses import asdict
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from PIL import Image
+import numpy as np
 
-from .comfy import ComfyClient, ComfyError, CropPlan, load_workflow, plan_crop, workflow_prompt
-from .embed_config import load_config
+from .inpaint import registry as inpaint
+from .inpaint import config
+from .inpaint.pipeline import expand_bounds
+from .inpaint.sd_cpp import InpaintRuntimeError
 
 # Guardrails for what a single plugin request may push through the model.
 MAX_CROP_SIDE = 8192
 MAX_CROP_PIXELS = 24_000_000
+MODEL_TIMEOUT = 1800
 
 router = APIRouter(prefix="/api/patch", tags=["patch"])
 
@@ -55,9 +59,12 @@ class PatchRemoveRequest(BaseModel):
     cropWidth: int = Field(gt=0, le=MAX_CROP_SIDE)
     cropHeight: int = Field(gt=0, le=MAX_CROP_SIDE)
     inner: PatchBox
-    channels: int = Field(default=3, ge=1, le=3)
+    channels: Literal[1, 3] = 3
     image: str
-    prompt: str | None = None
+    model: Literal["lama", "aot", "rorem", "flux2"] = "lama"
+    prompt: str | None = Field(default=None, max_length=4000)
+    seed: int = Field(default=0, ge=0, le=2147483647)
+    flatFill: bool = True
 
 
 class PatchResult(BaseModel):
@@ -67,6 +74,8 @@ class PatchResult(BaseModel):
     channels: int
     seconds: float
     prompt: str
+    model: str
+    seed: int
 
 
 class PatchMark(BaseModel):
@@ -90,23 +99,20 @@ def patch_mark(mark: PatchMark) -> dict:
 
 @router.get("/health")
 def patch_health() -> dict:
-    """ComfyUI reachability plus the defaults the plugin dialog pre-fills."""
-    config = load_config()
-    reachable, workflow_error, message = ComfyClient(config).probe()
-    workflow_default = ""
-    try:
-        workflow_default = workflow_prompt(load_workflow(config.workflow))
-    except ComfyError:
-        pass
+    """Lazy model availability; no model is loaded just to open the panel."""
+    models = inpaint.model_options()
+    ready = any(model.available for model in models)
     return {
-        "ok": reachable and workflow_error is None,
-        "comfyUrl": config.url,
-        "comfyReachable": reachable,
-        "workflowError": workflow_error,
-        "message": message,
-        "padding": config.padding,
-        "prompt": config.prompt or workflow_default,
-        "timeout": config.timeout,
+        "engine": "local-inpaint",
+        "protocolVersion": 2,
+        "ok": ready,
+        "models": [asdict(model) for model in models],
+        "defaultModel": inpaint.LAMA_ID,
+        "message": "Local inpainting ready" if ready else "No inpainting model is available; install/download the local model dependencies.",
+        "padding": 0,
+        "context": config.DEFAULT_TILE_CONTEXT,
+        "prompts": {"rorem": config.DEFAULT_ROREM_PROMPT, "flux2": config.DEFAULT_FLUX_PROMPT},
+        "timeout": MODEL_TIMEOUT,
         "maxSide": MAX_CROP_SIDE,
     }
 
@@ -115,38 +121,36 @@ def patch_health() -> dict:
 def patch_plan(request: PatchPlanRequest) -> dict:
     """Where the plugin should read pixels for a selection, and where the box sits.
 
-    Padding and the Kontext bucket aspect are applied here so the plugin never
-    has to know about the model's input geometry.
+    Keep the shared tiler's context margin, without resizing to a model bucket.
     """
-    config = load_config()
-    padding = config.padding if request.padding is None else request.padding
+    padding = request.padding if request.padding is not None else 0
     box = request.box
     if box.x < 0 or box.y < 0 or box.x + box.w > request.pageWidth or box.y + box.h > request.pageHeight:
         raise HTTPException(status_code=422, detail="selection lies outside the page")
-    plan = plan_crop((box.x, box.y, box.w, box.h), request.pageWidth, request.pageHeight, padding)
-    if plan.w > MAX_CROP_SIDE or plan.h > MAX_CROP_SIDE or plan.w * plan.h > MAX_CROP_PIXELS:
+    context = max(config.DEFAULT_TILE_CONTEXT, math.ceil(max(box.w, box.h) * padding))
+    left, top, right, bottom = expand_bounds(
+        (box.x, box.y, box.x + box.w, box.y + box.h),
+        request.pageWidth, request.pageHeight, context,
+    )
+    width, height = right - left, bottom - top
+    if width > MAX_CROP_SIDE or height > MAX_CROP_SIDE or width * height > MAX_CROP_PIXELS:
         raise HTTPException(
             status_code=422,
-            detail=f"selection is too large to send ({plan.w}x{plan.h}); select a smaller region",
+            detail=f"selection is too large to send ({width}x{height}); select a smaller region",
         )
     return {
-        "crop": {"x": plan.x, "y": plan.y, "w": plan.w, "h": plan.h},
-        "inner": {
-            "x": plan.x + plan.inner_x,
-            "y": plan.y + plan.inner_y,
-            "w": plan.inner_w,
-            "h": plan.inner_h,
-        },
+        "crop": {"x": left, "y": top, "w": width, "h": height},
+        "inner": box.model_dump(),
         "padding": padding,
+        "context": context,
     }
 
 
 @router.post("/remove")
 def patch_remove(request: PatchRemoveRequest) -> PatchResult:
-    """Run the removal workflow on raw crop pixels and return raw patch pixels."""
-    config = load_config()
-    if request.channels not in (1, 3):
-        raise HTTPException(status_code=422, detail="channels must be 1 (grayscale) or 3 (RGB)")
+    """Inpaint a rectangular selection through the shared models; return its raw pixels."""
+    if request.cropWidth * request.cropHeight > MAX_CROP_PIXELS:
+        raise HTTPException(status_code=422, detail="crop exceeds the 24 MP limit; select a smaller region")
     inner = request.inner
     if inner.x < 0 or inner.y < 0 or inner.x + inner.w > request.cropWidth or inner.y + inner.h > request.cropHeight:
         raise HTTPException(status_code=422, detail="inner box lies outside the crop")
@@ -163,43 +167,42 @@ def patch_remove(request: PatchRemoveRequest) -> PatchResult:
 
     mode = "L" if request.channels == 1 else "RGB"
     image = Image.frombytes(mode, (request.cropWidth, request.cropHeight), data)
-    plan = CropPlan(
-        x=0,
-        y=0,
-        w=request.cropWidth,
-        h=request.cropHeight,
-        inner_x=inner.x,
-        inner_y=inner.y,
-        inner_w=inner.w,
-        inner_h=inner.h,
-    )
-    prompt = (request.prompt or "").strip() or config.prompt.strip() or None
+    pixels = np.asarray(image.convert("RGB"))
+    mask = np.zeros((request.cropHeight, request.cropWidth), dtype=np.uint8)
+    mask[inner.y:inner.y + inner.h, inner.x:inner.x + inner.w] = 255
+    prompt = ""
+    if request.model in (inpaint.ROREM_ID, inpaint.FLUX2_ID):
+        default = config.DEFAULT_ROREM_PROMPT if request.model == inpaint.ROREM_ID else config.DEFAULT_FLUX_PROMPT
+        prompt = (request.prompt or "").strip() or default
+    options: dict[str, object] = {"seed": request.seed, "flatFill": request.flatFill, "timeout": MODEL_TIMEOUT}
+    if prompt:
+        options["prompt"] = prompt
 
     started = time.perf_counter()
     try:
-        patch = ComfyClient(config).remove_text(
-            image,
-            plan,
-            job_id=f"ps-{uuid.uuid4().hex[:12]}",
-            prompt=prompt,
-        )
-    except ComfyError as exc:
+        generated = inpaint.remove_mask(pixels, mask, request.model, options)
+    except inpaint.InpaintUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except InpaintRuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     seconds = time.perf_counter() - started
 
-    if request.channels == 1:
-        patch = patch.convert("L")
-    else:
-        patch = patch.convert("RGB")
-    buffer = io.BytesIO()
-    patch.save(buffer, format="PNG")
+    if generated.shape != pixels.shape or generated.dtype != np.uint8:
+        raise HTTPException(status_code=502, detail="inpainting returned invalid patch pixels")
+    patch = Image.fromarray(generated[inner.y:inner.y + inner.h, inner.x:inner.x + inner.w]).convert(mode)
     return PatchResult(
         patch=base64.b64encode(patch.tobytes()).decode("ascii"),
         width=patch.width,
         height=patch.height,
         channels=len(patch.getbands()),
         seconds=round(seconds, 2),
-        prompt=prompt or "",
+        prompt=prompt,
+        model=request.model,
+        seed=request.seed,
     )
 
 
@@ -207,7 +210,7 @@ def create_app():
     """The plugin-only sidecar: this router and nothing else."""
     from fastapi import FastAPI
 
-    sidecar = FastAPI(title="ComfyUI text removal for Photoshop", version="0.1.0")
+    sidecar = FastAPI(title="Local text removal for Photoshop", version="0.2.0")
     sidecar.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -232,7 +235,7 @@ def run(host: str = "127.0.0.1", port: int = 8010) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="ComfyUI text-removal sidecar for the Photoshop plugin")
+    parser = argparse.ArgumentParser(description="Local inpainting sidecar for the Photoshop plugin")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8010)
     args = parser.parse_args()

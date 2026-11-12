@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-12 (editable smart-import review and persistent model cleanup)
+Last updated: 2026-11-12 (Photoshop plugin migrated to shared local inpainting)
 
 ## What this is
 
@@ -44,7 +44,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1 download_models     # prefetch all vision/OCR and four inpainting models
 .\dev.ps1                     # compatibility wrapper for run.ps1 dev
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (278 collected; known launcher failure below)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (301 collected; known launcher failure below)
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
@@ -54,7 +54,7 @@ cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --model lama --image pag
 cd backend;  ..\.venv\Scripts\python.exe -m app.upload.probe --folder final/compressed --limit 1
 ..\.venv\Scripts\python.exe -m playwright install chromium  # only if Chrome/Edge is absent
 .\ps-plugin\start-server.ps1                             # plugin sidecar, 127.0.0.1:8010
-cd ps-plugin; node --test "test/*.test.js"               # plugin pixel helpers
+cd ps-plugin; node --test "test/*.test.js"               # pixel helpers + mocked panel contract
 cd frontend; npm run build                                # tsc -b && vite build
 cd frontend; npx oxlint src                               # lint
 ```
@@ -98,11 +98,10 @@ backend/app/
                segmented wrapping and font-metric fitting),
                labelplus.py (unaccepted-text export)
   embed3_api.py   step 5b /api/embed3 routes (router mounted by main.py)
-  embed_config.py embed.json (ComfyUI url/workflow/padding/prompt) for the
-               Photoshop plugin sidecar
-  comfy.py     ComfyUI adapter: UI->API workflow conversion, queue, poll, crop plan
-  patch_api.py Photoshop-plugin sidecar: /api/patch plan + remove on raw pixels
-  workflows/remove_text.api.json  default Flux Kontext removal workflow (API format)
+  embed_config.py legacy embed.json / ComfyUI configuration (not used by the panel)
+  comfy.py     legacy ComfyUI adapter, no longer in the plugin execution path
+  patch_api.py Photoshop sidecar: shared inpaint model status, crop plan + raw patch
+  workflows/remove_text.api.json  retained legacy Flux Kontext workflow
   jobs.py      in-process ThreadPoolExecutor job runner (polled by the UI)
 frontend/src/
   App.tsx      route switch (/ and tool pages), sets document.title
@@ -119,12 +118,12 @@ frontend/src/
 ```
 
 ```
-ps-plugin/     Photoshop UXP panel for the same removal workflow (README there)
+ps-plugin/     Photoshop UXP panel for shared LaMa/AOT/RORem/FLUX.2 removal (README there)
   manifest.json   UXP manifest v5: panel entrypoint + loopback network permission
   index.html      panel shell + the confirmation dialog
   main.js         selection -> /api/patch/plan -> /api/patch/remove -> new layer
   lib/pixels.js   base64, alpha feathering; unit-tested with node --test
-  test/           node --test files for the helpers
+  test/           node --test pixel helpers and mocked panel/API tests (not live UXP)
   start-server.ps1  runs backend/app/patch_api.py on 127.0.0.1:8010
   install.ps1     copies the panel to %APPDATA%\Adobe\UXP\Plugins\External (no UDT)
   dist/           packaged .ccx output (gitignored)
@@ -416,8 +415,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   into the handoff context for `.e-hentai.org` before navigation (Set-Cookie
   attributes are filtered out).
 - **Local inpainting is mask-first and shared.** `backend/app/inpaint/` owns all
-  four models (`lama`, `aot`, `rorem`, `flux2`); `/api/inpaint` and smart-import
-  jobs both call its shared `remove_mask`. Do not duplicate its mask-filling
+  four models (`lama`, `aot`, `rorem`, `flux2`); `/api/inpaint`, smart-import
+  jobs and the Photoshop sidecar call its shared `remove_mask`. Do not duplicate its mask-filling
   implementation in the Photoshop sidecar or Embed v3.
   `pipeline.inpaint_tiled` packs connected mask components into ≤512 px cores
   with a 128 px context ring and writes back only masked pixels in the core.
@@ -431,7 +430,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `importlib.util.find_spec`), and never load a model just to build
   `/api/inpaint/status`. Weights live in `.models/inpaint/`; the mask is a
   grayscale PNG where white means replace.
-- **ComfyUI workflow conversion** is widget-order based: a UI graph is mapped to
+- **Legacy ComfyUI workflow conversion** (not used by the plugin) is widget-order based: a UI graph is mapped to
   the `/prompt` API shape, `LoadImageOutput` becomes an upload-capable
   `LoadImage`, and `SaveImage.filename_prefix` is set per job. `ImageStitch`
   without `image2` is a passthrough. Flux Kontext snaps inputs to ~1 MP
@@ -452,9 +451,21 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 - **One shared type surface.** Changing a request/response means editing both
   `backend/app/models.py` and `frontend/src/api.ts`.
 - **The Photoshop plugin reuses the black box.** `ps-plugin/` must not re-implement
-  workflow conversion or crop planning: it asks `backend/app/patch_api.py` for the
+  model execution or crop planning: it asks `backend/app/patch_api.py` for the
   padded crop rect, sends raw pixels (base64, no PNG codec in the UXP sandbox) and
-  gets raw patch pixels back. Change one side of `/api/patch/*` and you must change
+  gets raw patch pixels back. The sidecar calls the shared `inpaint.remove_mask`,
+  defaults to LaMa, and supports all four models; there is no ComfyUI fallback or
+  `embed.json` dependency. `/health` is lazy and carries `engine: local-inpaint`,
+  protocol 2 and model availability; incompatible servers require a restart.
+  Planning uses the shared 128 px context margin (or larger requested padding)
+  at source resolution. Only the selection bounding box is white in the mask
+  and only that rectangle is returned; freeform selection masks remain deferred.
+  Generative models expose prompt/seed; uniform-area prefill is toggleable.
+  Keep the manifest ID, panel entrypoint and historical trace filename stable
+  for existing installs. New layers are `Inpaint patch N`, counting old
+  `Comfy patch N` layers too. The new settings key preserves connection/pixel
+  options but discards old ComfyUI prompts. No new native imaging calls are needed.
+  Change one side of `/api/patch/*` and you must change
   the other. It needs Photoshop 25+ (UXP); PS CC 2019 cannot host it. Install/refresh
   with `ps-plugin\install.ps1` — it copies the panel to
   `%APPDATA%\Adobe\UXP\Plugins\External\<id>`, which Photoshop's own log calls the
@@ -503,6 +514,19 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- Photoshop plugin and sidecar now use shared local inpainting: LaMa by default,
+  AOT/RORem/FLUX.2 selectable with availability reasons, generative prompt/seed
+  and optional flat prefill, source-resolution context planning, selection-only
+  masks, raw RGB/grayscale patch output, and explicit runtime/model errors.
+  Panel branding/install hints updated to Local Text Removal, with stable
+  installation IDs and settings/layer-number migration. Old ComfyUI sidecars
+  are rejected by both the panel and startup script. Automated sidecar and
+  mocked-panel checks are in place; live UXP/Photoshop testing is deliberately
+  left to the user.
+  Validation: 44 focused sidecar/inpainting tests and all 19 Node tests pass;
+  frontend build and both PowerShell script syntax checks pass. Full backend:
+  300 passed, with the same pre-existing missing `dev.ps1` launcher failure.
 
 - Editable full-screen smart-import review: region navigation/filtering, independent
   basic/analyzed typography (outside analysis opt-in), selectable snapshot masks
@@ -554,9 +578,9 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `embed_render.py`, `embed_text.py`, `psd.py`, `font_info.py`,
   `psd_templates/`, the `/api/embed/*` routes, the v1 `Embed*` models, the PSD
   round-trip tests (`psd-tools` left `requirements-dev.txt`) and the six frontend
-  files. `comfy.py` and `embed_config.py` stay for the Photoshop plugin sidecar
-  (`patch_api.py`), and `embed_config.load_config()` now returns the `ComfyConfig`
-  directly, with the PSD/text block dropped.
+  files. `comfy.py` and `embed_config.py` remain as legacy utilities only;
+  `embed_config.load_config()` returns `ComfyConfig` directly, with the PSD/text
+  block dropped. The Photoshop sidecar no longer imports either module.
 - Step 5b text layers carry an **accepted** flag (default false, migrated
   documents included). The selected layer shows a round toggle at its
   bounding-box top-right (✕ while unaccepted, ✓ once accepted); unaccepted layers
@@ -784,13 +808,13 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `cache: 'no-store'`. Before the fix `/api/pages/01/preview` had no version at all,
   so a new folder's page 01 was served from the browser cache for a year — verified
   with two workspaces whose page `01` produced a 3 KB and a 900 KB preview.
-- Photoshop plugin (`ps-plugin/`, UXP panel, PS 25+): select a region, confirm
-  padding / feather / prompt in a dialog, and the Flux Kontext patch lands on a new
-  `Comfy patch N` pixel layer over the selection. It talks to
+- Photoshop plugin (`ps-plugin/`, UXP panel, PS 25+): select a region, choose
+  LaMa/AOT/RORem/FLUX.2 and padding/feather settings in a dialog; a local-model
+  patch lands on a new `Inpaint patch N` layer over the selection box. It talks to
   `backend/app/patch_api.py` (`python -m app.patch_api`, port 8010, also mounted
-  in the main app) which owns the crop planning and the ComfyUI call, so the
+  in the main app) which owns crop planning and shared local-model execution, so the
   panel and the sidecar cannot drift. Pixels travel as base64 raw bytes both ways.
-  A *Self-test pixels* button exercises the native path without ComfyUI, and
+  A *Self-test pixels* button exercises the native path without model inference, and
   every step is traced to the UXP log and to `/api/patch/mark`
   (`%TEMP%\comfy-patch-trace.log`) so a native crash still says where it died.
 - Step 6 `/organize`: sampled grayscale scan with a configurable ratio + confirmed
@@ -819,15 +843,16 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 278 collected backend tests (277 pass; the known missing `dev.ps1` launcher
+- 301 collected backend tests (300 pass; the known missing `dev.ps1` launcher
   test fails): launcher arguments/help, model prefetch/cache/environment/
   failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
   panel-based reading order and duplicate merging, layout detection into bubbles,
-  OCR skip/overwrite/failure handling, Kontext crop planning and UI-graph
-  workflow conversion through the plugin sidecar's plan/remove/mark contract and
-  prompt extraction, step 5b bubble/hole selection, union/subtract, bounding-box
+  OCR skip/overwrite/failure handling, legacy workflow prompt extraction,
+  the plugin sidecar's local-model plan/remove/mark contract, lazy health,
+  grayscale output, mask/context boundaries and model errors,
+  step 5b bubble/hole selection, union/subtract, bounding-box
   mask parity with a full-page computation, prefix-cached selection masks,
   replayable fills, source-centred smart import, instance identity through
   deduplication/reading order, segmented wrapping and explicit breaks, ignored
@@ -846,9 +871,10 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   batch-splitting, fake-page gallery create/append/login-guard flows, and cookie
   parsing/injection, and local inpainting mask tiling, flat-colour prefill, the
   `/api/inpaint` contract and the RORem/FLUX.2 stable-diffusion.cpp command line.
-  Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
-  base64/alpha helpers.
-  Latest full backend run: 277 passed, one pre-existing failure in
+  Frontend TypeScript build passes. 19 `node --test` cases cover pixel helpers and
+  mocked panel model selection, availability, settings migration, seed validation,
+  metadata validation and placement. These are not live UXP tests.
+  Latest full backend run: 300 passed, one pre-existing failure in
   `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
   from HEAD. The 87 embed/smart-import/inpainting tests pass; frontend build passes with the
   existing bundle-size warning.
@@ -898,10 +924,9 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   CDP option if the user prefers their everyday Chrome profile. If direct
   Bilibili cookies hit risk control, add a browser-CDP mode behind the same
   `PlatformAdapter.open()` seam.
-- **Photoshop plugin follow-ups**: move `ps-plugin/` and `patch_api.py` from the
-  ComfyUI workflow to `/api/inpaint` (model selector, prompt fields, mask from the
-  selection), keeping the raw-pixel JSON contract. Then batch mode (run over
-  every selection in a layer / all selected layers), a seed field, and an inline
+- **Photoshop plugin follow-ups**: live verification of the local-model migration,
+  freeform selection masks (currently bounding boxes), batch mode (run over
+  every selection in a layer / all selected layers), and an inline
   before/after preview before inserting. It installs with `ps-plugin\install.ps1`
   (user fallback plugin folder, no UDT); publishing to the Marketplace would need
   a registered plugin id plus UDT → Package → `.ccx` (`ps-plugin/dist/`,

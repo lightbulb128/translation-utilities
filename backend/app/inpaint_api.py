@@ -1,9 +1,9 @@
 """HTTP API for the local mask-filling models.
 
-Both the browser and the Photoshop sidecar use the same contract: a base64 PNG
-of the source pixels plus a base64 grayscale mask (white = replace), a model id
-and optional model-specific settings. The response is a base64 PNG of the
-finished page section.
+This PNG interface accepts source pixels plus a grayscale mask (white = replace),
+a model id and optional settings, returning a base64 PNG of the finished section.
+The Photoshop sidecar uses a raw-pixel facade over the same ``remove_mask``
+pipeline so the UXP sandbox needs no PNG codec.
 """
 
 from __future__ import annotations

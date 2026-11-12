@@ -39,7 +39,7 @@ function Disable-PluginCache {
         'Universal Plugin Installer). When that cache exists it lists only',
         'Creative-Cloud-installed plugins, and Photoshop then stops scanning',
         '%APPDATA%\Adobe\UXP\Plugins\External - which is where the unpacked',
-        'ComfyUI Text Removal panel lives.',
+        'Local Text Removal panel lives.',
         '',
         'Run ps-plugin\install.ps1 -Uninstall to remove this and restore a normal',
         'cache file.'
@@ -79,6 +79,6 @@ Disable-PluginCache
 $count = (Get-ChildItem $target -Recurse -File).Count
 Write-Host "Installed $pluginId -> $target ($count files)"
 Write-Host "Plugin cache disabled at $infoFile (kept as a directory so Photoshop scans the folder each launch)"
-Write-Host 'Restart Photoshop, then use Plugins -> ComfyUI Text Removal.'
+Write-Host 'Restart Photoshop, then use Plugins -> Local Text Removal.'
 Write-Host 'Remember to start the sidecar: ps-plugin\start-server.ps1'
 Write-Host 'After editing the plugin, re-run this script and restart Photoshop.'

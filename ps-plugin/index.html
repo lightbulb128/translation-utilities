@@ -8,8 +8,8 @@
     <div class="panel">
       <header class="panel__head">
         <div>
-          <h1>ComfyUI text removal</h1>
-          <p class="muted">Flux Kontext patch from the local ComfyUI queue.</p>
+          <h1>Local text removal</h1>
+          <p class="muted">LaMa, AOT, RORem or FLUX.2 on the local sidecar.</p>
         </div>
         <span id="health-dot" class="dot dot--idle" title="Backend status"></span>
       </header>
@@ -48,6 +48,17 @@
       <p id="selection-line" class="selected"></p>
 
       <label class="field">
+        <span>Inpainting model</span>
+        <select id="model">
+          <option id="model-lama" value="lama">LaMa Manga (default)</option>
+          <option id="model-aot" value="aot">AOT Inpainting</option>
+          <option id="model-rorem" value="rorem">RORem mixed (generative)</option>
+          <option id="model-flux2" value="flux2">FLUX.2 Klein 4B (generative)</option>
+        </select>
+      </label>
+      <p id="model-detail" class="muted small"></p>
+
+      <label class="field">
         <span>Source pixels</span>
         <select id="source">
           <option value="composite">Document composite (what you see)</option>
@@ -66,9 +77,17 @@
         </label>
       </div>
 
-      <label class="field">
-        <span>Prompt</span>
-        <textarea id="prompt" rows="3" spellcheck="false"></textarea>
+      <label class="field hidden" id="prompt-field">
+        <span>Prompt (empty uses the model default)</span>
+        <textarea id="prompt" rows="3" maxlength="4000" spellcheck="false"></textarea>
+      </label>
+      <label class="field hidden" id="seed-field">
+        <span>Seed</span>
+        <input id="seed" type="number" min="0" max="2147483647" step="1" value="0" />
+      </label>
+      <label class="check-field">
+        <input id="flat-fill" type="checkbox" checked />
+        <span>Fast solid fill for uniform areas</span>
       </label>
 
       <p id="dialog-status" class="log"></p>

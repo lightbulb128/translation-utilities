@@ -340,42 +340,25 @@ models load from GGUF with the same split component layout koharu uses: RORem
 needs the SDXL version marker, VAE, CLIP-L and CLIP-G; FLUX.2 Klein needs the
 `flux2` VAE format, Qwen3 text encoder and `--offload-to-cpu`.
 
-## ComfyUI text removal (Photoshop plugin)
-
-> The ComfyUI path below remains available for the current Photoshop panel. The
-> local models above are the replacement path; the panel will move to
-> `/api/inpaint` next.
-
-The Flux Kontext removal workflow is used by the Photoshop panel only; no web page
-talks to ComfyUI. Configure it in the repo-root `embed.json` (gitignored; see
-[embed.example.json](embed.example.json)):
-
-```json
-{
-  "comfy": {
-    "url": "http://127.0.0.1:8188",
-    "workflow": "backend/app/workflows/remove_text.api.json",
-    "timeout": 600,
-    "padding": 0.08,
-    "prompt": ""
-  }
-}
-```
-
-`workflow` accepts either an API-format graph or the UI-format JSON exported from
-ComfyUI (it is converted on the fly, and the image loader is swapped for an
-upload-capable one), so sampler or prompt tweaks made in the ComfyUI editor keep
-working. A missing `embed.json` falls back to the bundled workflow. The sidecar's
-`/api/patch/health` reports whether ComfyUI is reachable.
-
-### The same patches inside Photoshop
+## Local text removal (Photoshop plugin)
 
 `ps-plugin/` is a small UXP panel (Photoshop 25+): select a region on any layer,
-confirm padding/feather/prompt in a dialog, and the patch arrives as a new pixel
-layer over the selection. It asks the local sidecar for both the crop plan and the
-removal
-(`.\ps-plugin\start-server.ps1`, `127.0.0.1:8010`), so nothing about ComfyUI is
-duplicated. Setup and limits: [ps-plugin/README.md](ps-plugin/README.md).
+choose **LaMa (default)**, AOT, RORem or FLUX.2, and generate a new pixel layer
+covering the selection's bounding box. The sidecar
+(`.\ps-plugin\start-server.ps1`, `127.0.0.1:8010`) uses the same
+`inpaint.remove_mask` pipeline as Embed v3, with no ComfyUI, workflow or
+`embed.json` dependency. It plans a source-resolution crop with at least 128 px
+of context, masks only the selection box, and returns only its raw patch pixels.
+Padding, feathering, composite/active-layer input, optional uniform-area prefill,
+and generative prompt/seed controls are available.
+
+The panel is now **Plugins → Local Text Removal**. Re-run
+`.\ps-plugin\install.ps1`, restart Photoshop, and restart the sidecar (or main
+backend). Old sidecars are rejected instead of silently using the old ComfyUI
+workflow. Existing plugin identity, connection and pixel settings are retained;
+old ComfyUI prompts are not migrated. `comfy.py`, `embed_config.py` and the
+bundled workflow remain legacy utilities, not the plugin's execution path.
+Setup and limits: [ps-plugin/README.md](ps-plugin/README.md).
 
 ## Step 5b: Embed v3 (selection cleanup and cached text)
 
@@ -802,8 +785,11 @@ the tilt), crop clamping, generate/export and overwrite behavior, plus Step 4
 source discovery, sidecar round-trips, preview caching, annotation validation,
 model-output validation, merge/edit preservation, prompt staleness, retries,
 cancellation, token accounting and secret redaction. The Photoshop sidecar adds
-Kontext crop planning, UI-graph workflow conversion, and its plan/remove/prompt
-contract.
+source-resolution context planning, selection-only masks, all four local model
+contracts, raw RGB/grayscale output, lazy availability, prompt defaults and error
+mapping. Node tests use mocked Photoshop objects to check panel defaults/model
+choices, settings migration, patch metadata/placement, and the pixel helpers;
+they do not replace live UXP testing.
 The local inpainting tests cover mask tiling/merging, core-only compositing,
 the API contract, and the stable-diffusion.cpp command line for RORem and
 FLUX.2 Klein.
@@ -835,9 +821,10 @@ and title/category plumbing through the browser job.
   are part of the automated test suite.
 - Cancellation is cooperative between model calls; an in-flight HTTP request is
   allowed to finish. Pricing is not estimated from token counts.
-- The current Photoshop panel still calls a running ComfyUI instance through its
-  local sidecar on `127.0.0.1:8010`. The backend's local `/api/inpaint` models are
-  independent of ComfyUI and the panel will move to them next.
+- The Photoshop panel uses the selection's bounding box, not a freeform selection
+  mask. Generative model runs can take several minutes; patch generation is a
+  synchronous request with no mid-inference Cancel action. Live UXP verification
+  of the migrated panel is left to the operator.
 - Step 5b exports flattened PNG only: the text is rasterised and cannot be edited
   as type in Photoshop afterwards. Its cached previews/renders accumulate under
   `.cache/embed-v3/`; deleting that folder is always safe.
