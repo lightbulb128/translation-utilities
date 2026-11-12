@@ -274,6 +274,16 @@ class Embed3Border(BaseModel):
     width: float = Field(default=0.0, ge=0.0, le=500.0)
 
 
+class Embed3PatchAsset(BaseModel):
+    key: str = Field(pattern=r"^[0-9a-f]{64}$")
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
+    w: int = Field(gt=0)
+    h: int = Field(gt=0)
+    model: Literal["lama", "aot", "rorem", "flux2"]
+    seed: int = Field(ge=0, le=2147483647)
+
+
 class Embed3FillOp(BaseModel):
     """A fill recorded with the exact selection it painted, so replay is stable."""
 
@@ -282,6 +292,7 @@ class Embed3FillOp(BaseModel):
     selection: list[Embed3SelectionOp] = Field(default_factory=list)
     bubbleId: Optional[str] = None
     visible: bool = True
+    patch: Optional[Embed3PatchAsset] = None
 
 
 class Embed3SelectionSource(BaseModel):
@@ -426,6 +437,25 @@ class Embed3ImportChoice(BaseModel):
     importText: bool = True
     useAnalysis: bool = True
     applyCleanup: bool = False
+    cleanupMode: Optional[Literal["none", "color", "lama", "aot", "rorem", "flux2"]] = None
+    maskId: Optional[str] = None
+    maskGrow: int = Field(default=0, ge=0, le=64)
+    seed: int = Field(default=0, ge=0, le=2147483647)
+    prompt: str = Field(default="", max_length=4000)
+    flatFill: bool = True
+
+
+class Embed3CleanupState(BaseModel):
+    id: str
+    status: Literal["none", "pending", "ready"]
+    key: str = ""
+    warnings: list[str] = Field(default_factory=list)
+
+
+class Embed3ImportGenerateRequest(BaseModel):
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
+    choices: list[Embed3ImportChoice]
+    removeRaster: bool = False
 
 
 class Embed3ImportResult(BaseModel):
@@ -447,10 +477,14 @@ class Embed3ImportApplyRequest(BaseModel):
     showCleaned: bool = False
     # Drop the page's existing raster fills before the new cleanup fills are added.
     removeRaster: bool = False
+    selectedId: Optional[str] = None
+    original: bool = False
 
 
 class Embed3ImportPreviewResult(BaseModel):
     url: str
+    states: list[Embed3CleanupState] = Field(default_factory=list)
+    layers: list[Embed3TextLayer] = Field(default_factory=list)
 
 
 class Embed3ExportRequest(BaseModel):

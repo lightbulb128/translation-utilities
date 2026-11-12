@@ -13,6 +13,9 @@ from app.embed3 import render, smart
 from app.embed3 import text as text_engine
 from app.embed3.fonts import registry
 from app.embed3.store import Embed3Store
+from app.embed3.review import ImportReview
+from app.inpaint import registry as inpaint_registry
+from app.jobs import Job, JobCancelled
 from app.models import Embed3ImportChoice, Embed3ImportRequest, Embed3SelectionOp, TranslateBubble
 from app.translate import clear_detection, detect_page_layout
 from app.translate_store import TranslateStore
@@ -708,3 +711,365 @@ def test_preview_choice_api_rejects_invalid_entries(tmp_path: Path, monkeypatch:
         response = client.post("/api/embed3/pages/01/import-texts/apply", json={"token": proposal["token"], "choices": choices})
         assert response.status_code == 409, response.text
     assert client.get("/api/embed3/pages/01").json()["texts"] == []
+
+
+def outside_proposal(root: Path):
+    store = fixture_page(root)
+    translations = TranslateStore(root)
+    document = translations.load_document("01")
+    document.bubbles[0].kind = "outside_bubble"
+    translations.save_document("01", document)
+    return store, store.prepare_import("01", Embed3ImportRequest(fontId=font_id(), preview=True))
+
+
+def test_review_outside_analysis_is_opt_in_cached_and_independent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, result = outside_proposal(tmp_path)
+    entry = result.entries[0]
+    review = ImportReview(store)
+    choice = Embed3ImportChoice(id=entry.id, useAnalysis=False, cleanupMode="none")
+    analyze = smart.analyse
+    calls = []
+
+    def measured(*args, **kwargs):
+        calls.append(1)
+        return analyze(*args, **kwargs)
+
+    monkeypatch.setattr(smart, "analyse", measured)
+    basic = review.preview("01", result.token, [choice], False)
+    assert not calls and basic.layers[0] == entry.basic
+    choice.useAnalysis = True
+    analyzed = review.preview("01", result.token, [choice], False)
+    assert len(calls) == 1
+    assert analyzed.layers[0].bubbleId == entry.basic.bubbleId
+    choice.cleanupMode = "color"
+    choice.maskGrow = 2
+    cleaned = review.preview("01", result.token, [choice], True)
+    assert len(calls) == 1 and cleaned.states[0].status == "ready"
+    assert cleaned.layers == analyzed.layers
+    choice.useAnalysis = False
+    assert review.preview("01", result.token, [choice], True).layers[0] == entry.basic
+    choice.useAnalysis = True
+    assert review.preview("01", result.token, [choice], True).layers == analyzed.layers
+    assert len(calls) == 1
+    assert not store.document_path("01").exists()
+
+
+@pytest.mark.parametrize("model", ["lama", "aot", "rorem", "flux2"])
+def test_review_model_generation_is_explicit_cached_and_persistent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    import shutil
+    from app.embed3 import store as store_module
+
+    store, result = outside_proposal(tmp_path)
+    source_bytes = store.page("01").path.read_bytes()
+    entry = result.entries[0]
+    mask = next(source for source in entry.basic.selections if source.kind == "text")
+    choice = Embed3ImportChoice(
+        id=entry.id, importText=False, useAnalysis=False, cleanupMode=model, maskId=mask.id, seed=19,
+    )
+    calls = []
+
+    def infer(image, selected, model_id, options):
+        calls.append((model_id, options))
+        assert selected.any()
+        return np.full_like(image, 200)
+
+    monkeypatch.setattr(inpaint_registry, "remove_mask", infer)
+    review = ImportReview(store)
+    before = review.preview("01", result.token, [choice], True)
+    assert before.states[0].status == "pending" and not calls
+    with pytest.raises(ValueError, match="generate cleanup"):
+        store.apply_import("01", result.token, False, [choice])
+    assert not calls and not store.document_path("01").exists()
+
+    review.generate("01", result.token, [choice], False, Job("test"))
+    assert len(calls) == 1 and calls[0][0] == model and calls[0][1]["seed"] == 19
+    ready = review.preview("01", result.token, [choice], True)
+    assert ready.states[0].status == "ready"
+    original_key = ready.states[0].key
+    choice.maskGrow = 3
+    assert review.preview("01", result.token, [choice], True).states[0].status == "pending"
+    choice.maskGrow = 0
+    assert review.preview("01", result.token, [choice], True).states[0].key == original_key
+    review.generate("01", result.token, [choice], False, Job("test"))
+    assert len(calls) == 1
+    # Changing typography must not invalidate cleanup.
+    choice.useAnalysis = True
+    assert review.preview("01", result.token, [choice], True).states[0].status == "ready"
+    choice.seed = 20
+    assert review.preview("01", result.token, [choice], True).states[0].status == "pending"
+    choice.seed = 19
+    applied = store.apply_import("01", result.token, False, [choice])
+    patch = applied.document.fills[0].patch
+    assert patch is not None and patch.model == model and patch.seed == 19
+    assert store.patch_asset_path(patch.key).is_file()
+    assert store.page("01").path.read_bytes() == source_bytes
+
+    # Neither a cold replay nor export depends on the disposable preview cache.
+    shutil.rmtree(tmp_path / ".cache" / "embed-v3")
+    monkeypatch.setattr(store_module, "_composite_cache", {})
+    fresh = Embed3Store(tmp_path)
+    pixels = fresh.composite_array("01")
+    assert tuple(pixels[135, 135]) == (200, 200, 200)
+    assert tuple(pixels[10, 10]) == (255, 255, 255)
+    exported = render.export_page(fresh, "01")
+    assert exported["mode"] == "gray"
+    with Image.open(fresh.export_path("01")) as image:
+        assert image.mode == "L" and image.getpixel((135, 135)) == 200
+    assert len(calls) == 1
+
+
+def test_review_model_cache_restores_a_b_a_and_tracks_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, result = outside_proposal(tmp_path)
+    choice = Embed3ImportChoice(id=result.entries[0].id, useAnalysis=False, cleanupMode="lama")
+    calls = []
+
+    def infer(image, mask, model, options):
+        calls.append(model)
+        return image.copy()
+
+    monkeypatch.setattr(inpaint_registry, "remove_mask", infer)
+    review = ImportReview(store)
+    for model in ("lama", "aot", "lama"):
+        choice.cleanupMode = model
+        review.generate("01", result.token, [choice], False, Job("test"))
+    assert calls == ["lama", "aot"]
+    choice.flatFill = False
+    assert review.preview("01", result.token, [choice], True).states[0].status == "pending"
+    choice.flatFill = True
+    choice.prompt = "new prompt"
+    assert review.preview("01", result.token, [choice], True).states[0].status == "pending"
+    choice.prompt = ""
+    assert review.preview("01", result.token, [choice], True).states[0].status == "ready"
+
+
+def test_review_cleanup_baseline_and_raster_opacity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.models import Embed3FillOp
+
+    store = fixture_page(tmp_path)
+    document = store.load_document("01")
+    document.fills = [Embed3FillOp(id="old", color="#646464", selection=[
+        Embed3SelectionOp(kind="rect", x=0, y=0, w=320, h=480),
+    ])]
+    document.rasterOpacity = 0.5
+    store.save_document("01", document)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    entry = result.entries[0]
+    source = next(source for source in entry.basic.selections if source.kind == "box")
+    choice = Embed3ImportChoice(id=entry.id, importText=False, cleanupMode="lama", maskId=source.id)
+    inputs = []
+
+    def infer(image, mask, model, options):
+        inputs.append(image.copy())
+        return np.full_like(image, 200)
+
+    monkeypatch.setattr(inpaint_registry, "remove_mask", infer)
+    review = ImportReview(store)
+    review.generate("01", result.token, [choice], False, Job("test"))
+    assert np.all(inputs[0] == 100)  # opacity has not already been applied
+    assert review.preview("01", result.token, [choice], True, True).states[0].status == "pending"
+    applied = store.apply_import("01", result.token, False, [choice])
+    assert len(applied.document.fills) == 2
+    assert tuple(store.composite_array("01")[135, 135]) == (100, 100, 100)
+    # Undo/redo is just document replay, with no inference.
+    store.save_document("01", document)
+    assert tuple(store.composite_array("01")[135, 135]) == (50, 50, 50)
+    store.save_document("01", applied.document)
+    assert tuple(store.composite_array("01")[135, 135]) == (100, 100, 100)
+    assert len(inputs) == 1
+
+
+def test_review_cancellation_or_stale_inference_never_commits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, result = outside_proposal(tmp_path)
+    choice = Embed3ImportChoice(id=result.entries[0].id, cleanupMode="flux2", useAnalysis=False)
+    job = Job("test")
+
+    def cancel(image, mask, model, options):
+        job.cancel_requested = True
+        return image.copy()
+
+    monkeypatch.setattr(inpaint_registry, "remove_mask", cancel)
+    with pytest.raises(JobCancelled):
+        ImportReview(store).generate("01", result.token, [choice], False, job)
+    assert not store.document_path("01").exists()
+    assert ImportReview(store).preview("01", result.token, [choice], True).states[0].status == "pending"
+
+    def stale(image, mask, model, options):
+        store.save_document("01", store.load_document("01"))
+        return image.copy()
+
+    monkeypatch.setattr(inpaint_registry, "remove_mask", stale)
+    with pytest.raises(ValueError, match="embedding edits changed"):
+        ImportReview(store).generate("01", result.token, [choice], False, Job("test"))
+    assert not list((store.output_dir / "patches").glob("*.png"))
+
+
+def test_review_rejects_changed_detection_mask_and_invalid_mask_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, result = outside_proposal(tmp_path)
+    choice = Embed3ImportChoice(id=result.entries[0].id, cleanupMode="color", maskId="unknown")
+    with pytest.raises(ValueError, match="mask is unavailable"):
+        ImportReview(store).preview("01", result.token, [choice], False)
+    translation = store.translation_document("01")
+    assert translation is not None and translation.bubbles[0].detection is not None
+    asset = translation.bubbles[0].detection.textMask
+    assert asset is not None
+    Image.new("1", (asset.width, asset.height)).save(store.translate_dir / asset.file)
+    with pytest.raises(ValueError, match="detection masks changed"):
+        store.apply_import("01", result.token, False)
+    original = smart.basic_text
+
+    def change_during_prepare(*args, **kwargs):
+        Image.new("1", (asset.width, asset.height), 1).save(store.translate_dir / asset.file)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(smart, "basic_text", change_during_prepare)
+    with pytest.raises(ValueError, match="detection masks changed while preparing"):
+        store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+
+
+def test_review_patch_assets_are_validated_before_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, result = outside_proposal(tmp_path)
+    choice = Embed3ImportChoice(id=result.entries[0].id, cleanupMode="lama", useAnalysis=False)
+    monkeypatch.setattr(inpaint_registry, "remove_mask", lambda image, *args: image.copy())
+    review = ImportReview(store)
+    review.generate("01", result.token, [choice], False, Job("test"))
+    _proposal, _result, fills, _states, _masks = review.resolve("01", result.token, [choice])
+    patch = fills[0].patch
+    assert patch is not None
+    Image.new("RGBA", (patch.w, patch.h)).save(store.patch_asset_path(patch.key))
+    with pytest.raises(ValueError, match="patch is corrupt"):
+        store.apply_import("01", result.token, False, [choice])
+    assert not store.document_path("01").exists()
+
+
+def test_review_generate_and_preview_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    store, result = outside_proposal(tmp_path)
+    monkeypatch.setitem(main._state, "workspace", Workspace(tmp_path))
+    monkeypatch.setattr(inpaint_registry, "remove_mask", lambda image, *args: np.full_like(image, 180))
+    client = TestClient(main.app)
+    choice = Embed3ImportChoice(id=result.entries[0].id, cleanupMode="aot", importText=False).model_dump()
+    body = {"token": result.token, "choices": [choice]}
+    response = client.post("/api/embed3/pages/01/import-texts/generate", json=body)
+    assert response.status_code == 200, response.text
+    job_id = response.json()["id"]
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        job = client.get(f"/api/jobs/{job_id}").json()
+        if job["status"] not in ("queued", "running"):
+            break
+        time.sleep(0.01)
+    assert job["status"] == "done", job
+    response = client.post("/api/embed3/pages/01/import-texts/preview", json={
+        **body, "selectedId": result.entries[0].id, "showCleaned": True,
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["states"][0]["status"] == "ready"
+    assert client.get(response.json()["url"]).status_code == 200
+    assert not store.document_path("01").exists()
+    applied = client.post("/api/embed3/pages/01/import-texts/apply", json=body)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["document"]["fills"][0]["patch"]["model"] == "aot"
+
+
+@pytest.mark.parametrize("kind", ["box", "text", "bubble", "cleanup"])
+def test_review_mask_choice_and_growth_are_reflected_in_color_cleanup(tmp_path: Path, kind: str) -> None:
+    store = fixture_page(tmp_path)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    entry = result.entries[0]
+    source = next(source for source in entry.basic.selections if source.kind == kind)
+    choice = Embed3ImportChoice(id=entry.id, importText=False, cleanupMode="color", maskId=source.id)
+    review = ImportReview(store)
+    _proposal, _result, original, states, _masks = review.resolve("01", result.token, [choice])
+    assert states[0].status == "ready"
+    first = original[0].selection[0]
+    choice.maskGrow = 4
+    _proposal, _result, grown, _states, _masks = review.resolve("01", result.token, [choice])
+    second = grown[0].selection[0]
+    assert second.w > first.w and second.h > first.h
+    assert second.mask != first.mask
+    assert not store.document_path("01").exists()
+
+
+def test_review_masks_protect_neighbors_and_empty_preview_does_not_block_text(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    translations = TranslateStore(tmp_path)
+    document = translations.load_document("01")
+    first = document.bubbles[0]
+    second = first.model_copy(deep=True)
+    second.id, second.order, second.translation = "neighbor", 1, "Sample"
+    document.bubbles.append(second)
+    translations.save_document("01", document)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    choices = [Embed3ImportChoice(id=entry.id, cleanupMode="none") for entry in result.entries]
+    preview = ImportReview(store).preview("01", result.token, choices, False, selected_id=first.id)
+    assert len(preview.layers) == 2  # an empty safe mask must not block text-only review
+    choices[0].cleanupMode = "color"
+    with pytest.raises(ValueError, match="mask is empty"):
+        store.apply_import("01", result.token, False, choices)
+
+    document.bubbles[1].box.x += 30
+    document.bubbles[1].box.w = 15
+    translations.save_document("01", document)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    choices = [Embed3ImportChoice(id=entry.id, cleanupMode="none") for entry in result.entries]
+    choices[0].cleanupMode = "color"
+    choices[0].maskId = next(source.id for source in result.entries[0].basic.selections if source.kind == "bubble")
+    _proposal, _result, fills, states, _masks = ImportReview(store).resolve("01", result.token, choices)
+    assert any("protect" in warning for warning in states[0].warnings)
+    mask = store.selection_mask("01", store.load_document("01"), fills[0].selection)
+    box = document.bubbles[1].box
+    assert not mask[box.y:box.y + box.h, box.x:box.x + box.w].any()
+
+
+def test_review_selection_highlight_stays_blue_on_grayscale(tmp_path: Path) -> None:
+    store, result = outside_proposal(tmp_path)
+    choice = Embed3ImportChoice(id=result.entries[0].id, useAnalysis=False, cleanupMode="none")
+    preview = ImportReview(store).preview("01", result.token, [choice], True, selected_id=choice.id, original=True)
+    key = preview.url.rsplit("/", 1)[-1].removesuffix(".jpg")
+    with Image.open(store.import_asset_path(key, "jpg")) as image:
+        assert image.mode == "RGB"
+        red, green, blue = image.getpixel((160, 130))
+        assert blue > red + 50 and green > red
+    assert not store.document_path("01").exists()
+
+
+def test_review_changed_model_stamp_invalidates_only_that_cached_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.embed3 import review as review_module
+
+    store, result = outside_proposal(tmp_path)
+    choice = Embed3ImportChoice(id=result.entries[0].id, useAnalysis=False, cleanupMode="lama")
+    monkeypatch.setattr(inpaint_registry, "remove_mask", lambda image, *args: image.copy())
+    monkeypatch.setattr(review_module, "_model_stamp", lambda model: ["v1", model])
+    review = ImportReview(store)
+    review.generate("01", result.token, [choice], False, Job("test"))
+    assert review.preview("01", result.token, [choice], True).states[0].status == "ready"
+    monkeypatch.setattr(review_module, "_model_stamp", lambda model: ["v2", model])
+    assert review.preview("01", result.token, [choice], True).states[0].status == "pending"
+    monkeypatch.setattr(review_module, "_model_stamp", lambda model: ["v1", model])
+    assert review.preview("01", result.token, [choice], True).states[0].status == "ready"
+
+
+def test_review_failed_or_pre_cancelled_generation_keeps_plan_retryable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, result = outside_proposal(tmp_path)
+    choice = Embed3ImportChoice(id=result.entries[0].id, useAnalysis=False, cleanupMode="lama")
+    calls = []
+
+    def fail(*args):
+        calls.append(1)
+        raise RuntimeError("model failed")
+
+    monkeypatch.setattr(inpaint_registry, "remove_mask", fail)
+    review = ImportReview(store)
+    cancelled = Job("test")
+    cancelled.cancel_requested = True
+    with pytest.raises(JobCancelled):
+        review.generate("01", result.token, [choice], False, cancelled)
+    assert not calls
+    with pytest.raises(RuntimeError, match="model failed"):
+        review.generate("01", result.token, [choice], False, Job("test"))
+    assert review.preview("01", result.token, [choice], True).states[0].status == "pending"
+    assert not store.document_path("01").exists()
+    monkeypatch.setattr(inpaint_registry, "remove_mask", lambda image, *args: image.copy())
+    review.generate("01", result.token, [choice], False, Job("test"))
+    assert review.preview("01", result.token, [choice], True).states[0].status == "ready"

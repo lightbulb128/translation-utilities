@@ -15,6 +15,7 @@ from .embed3 import render as render_page
 from .embed3 import text as text_engine
 from .embed3.fonts import CACHE_ROOT, font_stamp, registry
 from .embed3.store import Embed3Store, EmptyRawDirectoryError, new_fill_id
+from .embed3.review import ImportReview
 from .jobs import Jobs
 from .models import (
     Embed3ExportRequest,
@@ -24,6 +25,7 @@ from .models import (
     Embed3Font,
     Embed3Fonts,
     Embed3ImportRequest,
+    Embed3ImportGenerateRequest,
     Embed3ImportApplyRequest,
     Embed3ImportPreviewResult,
     Embed3ImportResult,
@@ -330,14 +332,30 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
     @router.post("/pages/{page_id}/import-texts/preview", response_model=Embed3ImportPreviewResult)
     def preview_import_choices(page_id: str, request: Embed3ImportApplyRequest) -> dict:
         try:
-            url = store().preview_import_choices(
+            result = ImportReview(store()).preview(
                 page_id, request.token, request.choices, request.showCleaned, request.removeRaster,
+                request.selectedId, request.original,
             )
-            return {"url": url}
+            return result.model_dump()
         except KeyError as exc:
             raise unknown_page(page_id) from exc
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/pages/{page_id}/import-texts/generate")
+    def generate_import_cleanup(page_id: str, request: Embed3ImportGenerateRequest) -> dict:
+        current = store()
+        try:
+            _proposal, result = current.load_import_proposal(page_id, request.token)
+            ImportReview.choices(result, request.choices)
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        job = jobs.submit("embed3-cleanup", lambda job: ImportReview(current).generate(
+            page_id, request.token, request.choices, request.removeRaster, job,
+        ))
+        return job.snapshot()
 
     @router.get("/import-preview/{key}.jpg")
     def import_preview(key: str) -> FileResponse:

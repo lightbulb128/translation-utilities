@@ -30,7 +30,7 @@ restores that selection.
 
 ## Requirements
 
-- Windows, Python 3.11+ (a `.venv` with the deps already exists in this repo)
+- Windows, Python 3.11+ (the install command creates the root `.venv` if needed)
 - Node.js 20+ (only to build the frontend)
 - Chrome or Edge for the Xiaohongshu and E-Hentai browser handoffs. Playwright uses
   the installed browser; run `..\.venv\Scripts\python.exe -m playwright install
@@ -39,10 +39,22 @@ restores that selection.
 ## Run
 
 ```powershell
+.\run.ps1 install                # backend + frontend + local AI dependencies (auto CUDA/CPU)
 .\run.ps1 run                    # builds the UI if needed, serves 127.0.0.1:8030
 .\run.ps1 run --port 1234         # serves the built app on port 1234
-.\run.ps1 download_models        # prefetches Koharu, Baberu OCR and Manga OCR
+.\run.ps1 download_models        # prefetches all vision/OCR and four inpainting models
 ```
+
+`install` creates or reuses the repository's `.venv`, installs PyTorch, the core
+backend and optional local AI requirements, then runs `npm ci --include=dev` in
+the frontend. Python and npm must already be installed and available on `PATH`.
+It selects CUDA 12.8 PyTorch wheels when `nvidia-smi` reports driver support for
+CUDA 12.8 or newer; otherwise it uses CPU wheels (with a warning for an old,
+unreadable or failing NVIDIA driver). An existing PyTorch build for a different
+backend is reinstalled to match. The generative inpainting runtime remains
+CUDA-only; CPU PyTorch supports the direct inpainting and vision models.
+Model weights are not installed by this command: run `download_models`
+separately. Neither install nor download_models accepts port options.
 
 Development (auto-reload API + Vite HMR on http://127.0.0.1:5173):
 
@@ -59,8 +71,9 @@ instead of silently choosing another port. Ctrl+C stops the development servers.
 PowerShell-style `-Port` / `-ApiPort` also work. Running `.\run.ps1` without a
 command still starts the built app, and `.\dev.ps1` forwards to `.\run.ps1 dev`.
 Use `.\run.ps1 --help` for usage. Commands work from any current directory.
-The launcher requires the root `.venv` and backend dependencies; it installs
-frontend dependencies with `npm ci` only when `node_modules` is missing.
+The run/dev commands require the root `.venv` and backend dependencies (set up
+with `.\run.ps1 install`); they install frontend dependencies with `npm ci` only
+when `node_modules` is missing.
 
 Then open a workspace: choose the project folder. Step 2 reads `scan/` (or image
 files directly in the folder); Step 4 reads images only from `raw/`. Pages are
@@ -115,8 +128,11 @@ The local models are optional: install them once with
 .\run.ps1 download_models
 ```
 
-The download command fetches all three supported local models without loading
-them into RAM/VRAM or installing packages. Re-running reuses downloaded files.
+The download command fetches all three vision/OCR models plus LaMa Manga, AOT
+Inpainting, RORem and FLUX.2 Klein, including the generative models' VAE/text
+encoders and the shared Windows CUDA stable-diffusion.cpp runtime. This is a
+multi-GB download; it does not load models into RAM/VRAM or install packages.
+Re-running reuses downloaded files.
 It uses the same `.models/` paths and Hugging Face cache as inference; the optional
 `VISION_MODEL_DIR` override is read from the environment or repo-root `.env`.
 If you skip it, weights still download on first use. Everything else keeps
@@ -282,6 +298,7 @@ cores with a 128 px context ring, and only masked pixels are written back.
 ```powershell
 # Torch models use the optional vision dependencies.
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt
+.\run.ps1 download_models   # all vision/OCR and inpainting models, including runtime
 
 cd backend
 ..\.venv\Scripts\python.exe -m app.inpaint --status
@@ -426,13 +443,17 @@ only the selected font, never the other current style settings.
   checked; that option explicitly replaces their text, position and typography.
   Applying is undoable, and a proposal is rejected if the source, translations,
   chosen font or embedding document changed while it was being reviewed.
-  Each entry has independent **Import text**, **Use analyzed typography** and
-  **Apply cleanup** checkboxes, with All/None controls for each option.
-  **Outside-balloon** text never runs source typography analysis or automatic
-  wrapping/cleanup: it keeps its explicit line breaks, uses black unrotated text,
-  and derives orientation from the bounding-box aspect ratio and size from actual
-  font metrics fitted to that box. Disabling analysis for inside-balloon text uses
-  this same basic layout. Cleanup can be accepted without importing its text.
+  The full-screen review workspace has a filterable region list, a zoomable page
+  preview and settings for the selected entry. **Import text**, **Use analyzed
+  typography**, cleanup mask and clearing method are independent. Inside text
+  starts analyzed; outside text starts basic; clearing starts at **None**.
+  Basic typography preserves typed line breaks, uses black unrotated text, and
+  fits the chosen font to the annotation box. Outside entries can opt into
+  analysis, but artwork/screentones make the estimates less reliable.
+  Original-scan, mask-tint and cleaned-result previews are available; the blue
+  selected-region outline and mask tint are never exported.
+  Cleanup can be accepted without importing its text. Bulk controls affect all
+  entries, including entries hidden by the Pending/Warnings filters.
 - **Remove all text layers**, below New text / Smart import, confirms before
   removing every text layer on the current page. Raster edits, selections and
   translation data are preserved. The removal is autosaved and supports undo/redo.
@@ -446,7 +467,11 @@ only the selected font, never the other current style settings.
   shared balloon the fill is clipped to the entry's own text box, so disjoint
   entries can share a balloon. Tone, shading or artwork inside the balloon, a
   missing or unsafe balloon mask, and overlap with another text entry all skip the
-  cleanup with specific reasons. Older pages still import text using their boxes;
+  suggested cleanup with specific reasons. Users can instead explicitly select a
+  detected text mask, balloon mask (which may include its outline), or text box,
+  with 0–64 document pixels of mask growth. This also enables outside-text cleanup.
+  Other entries' annotation boxes are always protected; overlapping cleanup
+  masks warn and paint in reading order. Older pages still import text using their boxes;
   re-detect them to enable associated-mask cleanup. Detection masks are coarse
   text areas, not glyph cutouts. A page that already has raster fills can still be
   imported with cleanup: **Remove old rasterized edits** deletes the existing fill
@@ -457,6 +482,24 @@ only the selected font, never the other current style settings.
   cannot change an existing fill. Raster previews carry a persistent content stamp
   so reloading cannot show an older, pre-cleanup browser-cached image.
   Source scans are never modified.
+- **Model-based import cleanup** offers LaMa, AOT, RORem and FLUX.2 alongside
+  detected-color fill and None. Mask and color previews update automatically;
+  an uncached model result requires **Generate cleanup** or **Generate all
+  pending**. Model availability comes from `/api/inpaint/status`; missing models
+  are disabled with a reason. Uniform-area solid prefill is optional. Generative
+  methods expose a prompt and recorded seed; **Regenerate** chooses a new seed.
+  Jobs report progress and errors; cancellation takes effect after the current
+  region's inference returns. All entries use the same frozen, full-opacity
+  raster baseline (or the source when **Remove old rasterized edits** is checked),
+  so generation order cannot change their inputs. Raster opacity is applied once,
+  when compositing. Cached results cover exact input pixels, mask placement/growth,
+  model/runtime stamps, seed and effective options. Switching A → B → A reuses A.
+  Selected uncached results block Apply; Apply commits the previewed pixels and
+  never starts a model. Accepted RGBA patches live in `embed-v3/patches/`, alongside
+  immutable masks in `embed-v3/masks/`; replay, undo/redo and PNG export need no
+  model or preview cache. The existing per-edit hide/delete controls work on model
+  patches too. Review choices are session-local; resumable review routes and
+  obsolete-asset garbage collection remain future work.
 - **Cleanup tint preview:** checking Apply cleanup highlights that entry's exact
   proposed removal mask in blue — the eroded balloon interior, or the part of it
   inside the entry's box when the balloon is shared — not just its text box or the
@@ -716,9 +759,10 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | GET | `/api/embed3/fonts/{id}/sample` | cached font sample PNG |
 | POST | `/api/embed3/pages/{id}/texts/{layer}/render` | rasterise and cache one text layer |
 | GET | `/api/embed3/pages/{id}/texts/{layer}.png` | cached text bitmap |
-| POST | `/api/embed3/pages/{id}/import-texts` | `{fontId, overwrite?, preview?}`; smart layout, warnings and optional cleanup suggestions |
-| POST | `/api/embed3/pages/{id}/import-texts/apply` | `{token, choices?}`; apply independent per-entry text/style/cleanup choices (legacy `includeCleanup` supported) |
-| POST | `/api/embed3/pages/{id}/import-texts/preview` | `{token, choices, showCleaned?}`; render exact per-entry choices with cleanup tint or solid fills |
+| POST | `/api/embed3/pages/{id}/import-texts` | `{fontId, lineHeight?, overwrite?, preview?}`; immutable smart-layout proposal, warnings and snapshot mask sources |
+| POST | `/api/embed3/pages/{id}/import-texts/apply` | `{token, choices?, removeRaster?}`; atomically apply selected text and ready color/model cleanup (legacy `includeCleanup` supported) |
+| POST | `/api/embed3/pages/{id}/import-texts/preview` | `{token, choices, showCleaned?, removeRaster?, selectedId?, original?}`; content-keyed preview plus per-entry cleanup states and proposed layers; never starts model inference |
+| POST | `/api/embed3/pages/{id}/import-texts/generate` | `{token, choices, removeRaster?}`; queue cached model cleanup through the shared job progress/cancellation API |
 | GET | `/api/embed3/import-preview/{key}.jpg` | content-keyed page preview, at most 1600 px long edge |
 | GET | `/api/embed3/export/status` | which `embed-v3/` PNGs already exist, and how many unaccepted layers will be skipped |
 | POST | `/api/embed3/export` | `{pageIds, overwrite}` → queue PNG export (accepted text only) |

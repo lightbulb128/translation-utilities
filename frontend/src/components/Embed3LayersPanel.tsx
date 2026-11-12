@@ -87,7 +87,7 @@ export function Embed3LayersPanel(props: Props) {
             title={
               page.translatedCount === 0
                 ? 'No translated bubbles on this page yet'
-                : 'Preview automatic layout using only the selected font, not the current text style'
+                : 'Review per-region typography, cleanup masks and clearing methods using the selected font and line height'
             }
             className="flex flex-1 items-center justify-center gap-1 rounded-md border border-ink-700 bg-ink-850 px-2 py-1.5 text-[11px] text-ink-300 hover:border-ink-500 hover:text-ink-0 disabled:opacity-50"
           >
@@ -155,8 +155,9 @@ export function Embed3LayersPanel(props: Props) {
 
         {[...doc.fills].reverse().map((fill) => (
           <li key={fill.id} className="flex items-center gap-2 py-1 pl-9 pr-4 text-[10px] text-ink-500">
-            <span className="min-w-0 flex-1 truncate">
-              {fill.bubbleId ? 'Auto cleanup' : 'Manual fill'} · {fill.color}
+            <span className="min-w-0 flex-1 truncate" title={fill.patch
+              ? `${fill.patch.model} · seed ${fill.patch.seed} · saved patch (no inference on export)` : undefined}>
+              {fill.bubbleId ? 'Auto cleanup' : 'Manual fill'} · {fill.patch ? fill.patch.model : fill.color}
             </span>
             <button type="button" disabled={props.busy}
               title={fill.visible === false ? 'Show fill' : 'Hide fill'}

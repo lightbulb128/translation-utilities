@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
 import numpy as np
 
 from .. import imaging
@@ -33,6 +33,7 @@ from ..models import (
     Embed3ImportResult,
     Embed3ImportEntry,
     Embed3ImportChoice,
+    Embed3PatchAsset,
     Embed3SelectionSource,
     Embed3PageInfo,
     Embed3SelectionOp,
@@ -232,6 +233,42 @@ class Embed3Store:
             raise ValueError("saved cleanup mask is corrupt")
         return mask
 
+    def patch_asset_path(self, key: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{64}", key):
+            raise ValueError("invalid patch asset key")
+        target = self.output_dir / "patches" / f"{key}.png"
+        if not target.resolve().is_relative_to(self.root):
+            raise ValueError("patch assets must stay inside the workspace")
+        return target
+
+    def save_patch(
+        self, rgba: np.ndarray, x: int, y: int, model: str, seed: int,
+    ) -> Embed3PatchAsset:
+        key = hashlib.sha256(str(rgba.shape).encode() + rgba.tobytes()).hexdigest()
+        target = self.patch_asset_path(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with _lock_for(target):
+            if not target.is_file():
+                with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".png", delete=False) as temp:
+                    name = Path(temp.name)
+                try:
+                    Image.fromarray(rgba).save(name, format="PNG")
+                    name.replace(target)
+                finally:
+                    name.unlink(missing_ok=True)
+        return Embed3PatchAsset.model_validate({
+            "key": key, "x": x, "y": y, "w": rgba.shape[1], "h": rgba.shape[0],
+            "model": model, "seed": seed,
+        })
+
+    def load_patch(self, key: str) -> np.ndarray:
+        with Image.open(self.patch_asset_path(key)) as image:
+            rgba = np.asarray(image.convert("RGBA"))
+        actual = hashlib.sha256(str(rgba.shape).encode() + rgba.tobytes()).hexdigest()
+        if actual != key:
+            raise ValueError("saved cleanup patch is corrupt")
+        return rgba
+
     def preview_path(self, page_id: str, size: str, version: str) -> Path:
         long_edge = PREVIEW_SIZES.get(size)
         if long_edge is None:
@@ -304,6 +341,15 @@ class Embed3Store:
         return self.load_document(page_id)
 
     def validate_selections(self, document: Embed3PageDoc) -> None:
+        page = self.page(document.pageId)
+        for fill in document.fills:
+            if fill.patch is not None:
+                patch = fill.patch
+                rgba = self.load_patch(patch.key)
+                if rgba.shape != (patch.h, patch.w, 4):
+                    raise ValueError("saved patch dimensions do not match its metadata")
+                if patch.x + patch.w > page.width or patch.y + patch.h > page.height:
+                    raise ValueError("saved patch is outside the source page")
         for op in [
             *document.selection, *(op for fill in document.fills for op in fill.selection),
             *(op for layer in document.texts for source in layer.selections for op in source.selection),
@@ -364,6 +410,7 @@ class Embed3Store:
             raise ValueError("translation source has changed; review or re-detect the page before importing")
         if document.sourceVersion != version:
             raise ValueError("embedding source has changed; reopen and review the document before importing")
+        mask_stamps = self.import_mask_stamps(translation)
         face = registry.face(request.fontId)
         pixels = np.asarray(self.base_image(page_id))
         existing_by_bubble = {
@@ -386,7 +433,7 @@ class Embed3Store:
             text_assets = self.detection_assets(detection, "text") if valid else []
             balloon_assets = self.detection_assets(detection, "bubble") if valid else []
             if not valid:
-                result.warnings.append(f"{bubble.order + 1}: No current instance association; re-detect to enable cleanup.")
+                result.warnings.append(f"{bubble.order + 1}: No current instance association; only box-based cleanup is available.")
             shared = bool(balloon_assets and sum(
                 any(asset in self.detection_assets(other.detection, "bubble") for asset in balloon_assets)
                 for other in translation.bubbles
@@ -471,6 +518,8 @@ class Embed3Store:
                 result.cleanup.append(entry.cleanup)
         if self.source_version(page_id) != version:
             raise ValueError("source changed while preparing the import")
+        if self.import_mask_stamps(translation) != mask_stamps:
+            raise ValueError("detection masks changed while preparing the import")
         if request.preview:
             result.previewUrl = self.import_preview(page_id, document)
             with_cleanup = document.model_copy(deep=True)
@@ -481,6 +530,7 @@ class Embed3Store:
             "baseDocument": self.load_document(page_id).model_dump(mode="json"),
             "font": [request.fontId, font_stamp(face.info)],
             "translation": translation.model_dump(mode="json"),
+            "maskStamps": mask_stamps,
             "result": result.model_dump(mode="json"),
         }, sort_keys=True, ensure_ascii=False)
         result.token = hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -489,6 +539,18 @@ class Embed3Store:
         with _lock_for(path):
             _atomic_write(path, payload)
         return result
+
+    def import_mask_stamps(self, translation: TranslatePageDoc) -> dict[str, str]:
+        stamps = {}
+        for bubble in translation.bubbles:
+            for kind in ("text", "bubble"):
+                for asset in self.detection_assets(bubble.detection, kind):
+                    path = self.translate_dir / asset.file
+                    if not path.resolve().is_relative_to(self.translate_dir.resolve()) or not path.resolve().is_relative_to(self.root):
+                        raise ValueError("detection mask must stay inside the workspace")
+                    stat = path.stat()
+                    stamps[asset.file] = f"{stat.st_mtime_ns}-{stat.st_size}"
+        return stamps
 
     @staticmethod
     def detection_assets(detection, kind: str) -> list[TranslateMaskAsset]:
@@ -545,8 +607,11 @@ class Embed3Store:
 
     def import_preview(
         self, page_id: str, document: Embed3PageDoc, tint: list[Embed3FillOp] | None = None,
+        highlight: list[int] | None = None,
     ) -> str:
-        signature = document.model_dump_json() + json.dumps([fill.model_dump(mode="json") for fill in tint or []], sort_keys=True)
+        signature = document.model_dump_json() + json.dumps(
+            [[fill.model_dump(mode="json") for fill in tint or []], highlight], sort_keys=True,
+        )
         key = hashlib.sha256(signature.encode("utf-8")).hexdigest()
         path = self.import_asset_path(key, "jpg")
         with _lock_for(path):
@@ -560,16 +625,21 @@ class Embed3Store:
                     overlay, *_ = raster.overlay_from_mask(mask, max(image.size))
                     image = Image.alpha_composite(image.convert("RGBA"), overlay).convert("RGB")
                 image.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+                if highlight:
+                    image = image.convert("RGB")
+                    page = self.page(page_id)
+                    sx, sy = image.width / page.width, image.height / page.height
+                    x, y, w, h = highlight
+                    ImageDraw.Draw(image).rectangle(
+                        (x * sx, y * sy, (x + w) * sx, (y + h) * sy), outline="#3884ff", width=2,
+                    )
                 path.parent.mkdir(parents=True, exist_ok=True)
                 temp = path.with_suffix(".tmp.jpg")
                 image.save(temp, format="JPEG", quality=90)
                 temp.replace(path)
         return f"/api/embed3/import-preview/{key}.jpg"
 
-    def import_proposal(
-        self, page_id: str, token: str, include_cleanup: bool = False,
-        choices: list[Embed3ImportChoice] | None = None,
-    ) -> tuple[dict, Embed3ImportResult, list[Embed3FillOp]]:
+    def load_import_proposal(self, page_id: str, token: str) -> tuple[dict, Embed3ImportResult]:
         payload = self.import_asset_path(token, "json").read_text(encoding="utf-8")
         if hashlib.sha256(payload.encode("utf-8")).hexdigest() != token:
             raise ValueError("import proposal is corrupt")
@@ -582,68 +652,49 @@ class Embed3Store:
         translation = self.translation_document(page_id)
         if translation is None or translation.model_dump(mode="json") != proposal["translation"]:
             raise ValueError("translations changed; prepare a new import preview")
+        if "maskStamps" in proposal and self.import_mask_stamps(translation) != proposal["maskStamps"]:
+            raise ValueError("detection masks changed; prepare a new import preview")
         font_id, stamp = proposal["font"]
         if font_stamp(registry.get(font_id)) != stamp:
             raise ValueError("font changed; prepare a new import preview")
         if self.document_version(page_id) != proposal["base"]:
             raise ValueError("embedding edits changed; prepare a new import preview")
-        selected = choices if choices is not None else [
-            Embed3ImportChoice(id=entry.id, applyCleanup=include_cleanup and entry.cleanup is not None)
-            for entry in result.entries
-        ]
-        if len({choice.id for choice in selected}) != len(selected) or {choice.id for choice in selected} != {entry.id for entry in result.entries}:
-            raise ValueError("import choices must contain each proposed entry exactly once")
-        by_id = {entry.id: entry for entry in result.entries}
-        base = Embed3PageDoc.model_validate(proposal["baseDocument"])
-        created, updated, fills = [], [], []
-        for choice in selected:
-            entry = by_id[choice.id]
-            if choice.applyCleanup and entry.cleanup is None:
-                raise ValueError(f"cleanup is unavailable for region {entry.order + 1}")
-            if choice.importText:
-                layer = (entry.analyzed if choice.useAnalysis and entry.analyzed is not None else entry.basic).model_copy(deep=True)
-                index = next((index for index, item in enumerate(base.texts) if item.id == layer.id), None)
-                if index is None:
-                    base.texts.append(layer)
-                    created.append(layer.id)
-                else:
-                    base.texts[index] = layer
-                    updated.append(layer.id)
-            if choice.applyCleanup and entry.cleanup is not None:
-                fills.append(entry.cleanup)
-        result.document, result.created, result.updated = base, created, updated
+        return proposal, result
+
+    def import_proposal(
+        self, page_id: str, token: str, include_cleanup: bool = False,
+        choices: list[Embed3ImportChoice] | None = None,
+    ) -> tuple[dict, Embed3ImportResult, list[Embed3FillOp]]:
+        from .review import ImportReview
+
+        proposal, result, fills, _states, _masks = ImportReview(self).resolve(
+            page_id, token, choices, include_cleanup=include_cleanup, require_ready=True,
+        )
         return proposal, result, fills
 
     def preview_import_choices(
         self, page_id: str, token: str, choices: list[Embed3ImportChoice] | None, show_cleaned: bool,
         remove_raster: bool = False,
     ) -> str:
-        _proposal, result, fills = self.import_proposal(page_id, token, choices=choices)
-        if remove_raster:
-            result.document.fills = []
-        if show_cleaned:
-            result.document.fills.extend(fills)
-        self.validate_selections(result.document)
-        return self.import_preview(page_id, result.document, None if show_cleaned else fills)
+        from .review import ImportReview
+
+        return ImportReview(self).preview(page_id, token, choices, show_cleaned, remove_raster).url
 
     def apply_import(
         self, page_id: str, token: str, include_cleanup: bool,
         choices: list[Embed3ImportChoice] | None = None, remove_raster: bool = False,
     ) -> Embed3ImportResult:
-        proposal, result, fills = self.import_proposal(page_id, token, include_cleanup, choices)
-        for fill in fills:
-            for op in fill.selection:
-                if op.mask is not None:
-                    self.load_mask(op.mask)
-        if remove_raster:
-            result.document.fills = []
+        from .review import ImportReview
+
+        proposal, result, fills, _states, _masks = ImportReview(self).resolve(
+            page_id, token, choices, remove_raster, include_cleanup, require_ready=True,
+        )
         result.document.fills.extend(fills)
         self.validate_selections(result.document)
         target = self.document_path(page_id)
         target.parent.mkdir(parents=True, exist_ok=True)
         with _lock_for(target):
-            if self.document_version(page_id) != proposal["base"]:
-                raise ValueError("embedding edits changed; prepare a new import preview")
+            self.load_import_proposal(page_id, token)
             _atomic_write(target, result.document.model_dump_json(
                 indent=2, exclude={"rasterVersion": True, "texts": {"__all__": {"needRender"}}},
             ))
@@ -746,6 +797,7 @@ class Embed3Store:
             document.fills,
             opacity=document.rasterOpacity,
             mask_loader=self.load_mask,
+            patch_loader=self.load_patch,
         )
         pixels.flags.writeable = False
         with _composite_guard:

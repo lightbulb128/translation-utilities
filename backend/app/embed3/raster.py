@@ -151,6 +151,7 @@ def resolve_color(image: np.ndarray, mask: np.ndarray, color: str) -> tuple[int,
 def fill_array(
     image: Image.Image, fills: Iterable, opacity: float = 1.0,
     mask_loader: MaskLoader | None = None,
+    patch_loader: Callable[[str], np.ndarray] | None = None,
 ) -> np.ndarray:
     """Replay fills in order, resolving 'sample' against the pixels at that step.
 
@@ -165,6 +166,19 @@ def fill_array(
     pixels = source.copy()
     for fill in steps:
         if not getattr(fill, "visible", True):
+            continue
+        patch = getattr(fill, "patch", None)
+        if patch is not None:
+            if patch_loader is None:
+                raise ValueError("patch replay requires a patch loader")
+            rgba = patch_loader(patch.key)
+            if rgba.shape != (patch.h, patch.w, 4):
+                raise ValueError("saved patch dimensions do not match its metadata")
+            if patch.x + patch.w > pixels.shape[1] or patch.y + patch.h > pixels.shape[0]:
+                raise ValueError("saved patch is outside the source page")
+            target = pixels[patch.y:patch.y + patch.h, patch.x:patch.x + patch.w]
+            selected = rgba[:, :, 3] > 0
+            target[selected] = rgba[:, :, :3][selected]
             continue
         selection = list(getattr(fill, "selection", []) or [])
         if not selection:

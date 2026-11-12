@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-12 (local mask-filling API with LaMa, AOT, RORem and FLUX.2)
+Last updated: 2026-11-12 (editable smart-import review and persistent model cleanup)
 
 ## What this is
 
@@ -38,12 +38,13 @@ chrome carries no step numbers (the numbering above is documentation only).
 ## Commands
 
 ```powershell
+.\run.ps1 install             # backend + frontend + local AI deps; auto CUDA 12.8/CPU
 .\run.ps1 run --port 8030      # build UI if needed, serve 127.0.0.1:8030 (default)
 .\run.ps1 dev --port 5173      # Vite UI; --api-port 8000 controls API + proxy
-.\run.ps1 download_models     # prefetch Koharu, Baberu OCR and Manga OCR
+.\run.ps1 download_models     # prefetch all vision/OCR and four inpainting models
 .\dev.ps1                     # compatibility wrapper for run.ps1 dev
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (238 collected; known launcher failure below)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (278 collected; known launcher failure below)
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
@@ -91,6 +92,7 @@ backend/app/
                xiaohongshu, browser (Playwright handoff)
   upload_api.py   step 7 /api/upload routes (router mounted by main.py)
   embed3/       step 5b: fonts.py (inventory/faces), text.py (HarfBuzz layout),
+               review.py (editable import resolution, mask/model cache and jobs),
                raster.py (selections/fills), store.py (documents/caches),
                render.py (flatten + PNG export), smart.py (source analysis,
                segmented wrapping and font-metric fitting),
@@ -276,7 +278,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   rotation, spacing, ligatures or borders during import.
   Outside-balloon entries use plain text with existing newlines, black/no rotation
   and aspect-ratio orientation plus actual-font box fitting. No segmentation or
-  source-pixel typography analysis is run for these entries.
+  source-pixel typography analysis is run for these entries by default. Review
+  can explicitly enable cached, box-constrained analysis for outside text.
 - **Step 5b smart import is preview/apply.** Import previews do not save proposed
   text or fills. They show at most 1600 px previews, per-entry import/analyzed-style/
   cleanup choices with All/None controls, and specific warnings. Apply validates
@@ -284,15 +287,16 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   document before an atomic write; the UI blocks competing edits while reviewing
   and records the apply in undo history. Existing layers are skipped unless the
   operator explicitly requests re-layout, which replaces typography and position.
-  Basic and analyzed layers are rendered when preparing a proposal; per-entry
-  preview/apply uses those same immutable variants, not rerun inference.
-  Cleanup repaints the *balloon interior*, never the detected text mask (which
+  Basic and inside-analyzed layers are rendered when preparing a proposal;
+  outside analysis is opt-in and cached independently of cleanup. Preview/apply
+  never runs a cleanup model. Suggested color cleanup repaints the *balloon interior*, not the detected text mask (which
   routinely stops short of the last glyphs): the fill is the balloon mask eroded
   by a quarter of the inferred font size, so the outline and its immediate margin
   survive, and inside a shared balloon it is clipped to the entry's own box. The
   interior must be explained by paper and lettering alone; tone, shading or
   artwork inside the balloon declines the cleanup. Cleanup also cannot overlap
-  another entry's box. Missing/unsafe balloon masks require manual cleanup.
+  another entry's box. Missing/unsafe balloon masks disable the suggestion, but
+  review permits explicit text/balloon/box masks with growth and a clearing mode.
   The background colour is the modal colour of the balloon interior, so a short
   text mask cannot skew it. Suggested cleanup is proposed even when the page
   already has raster fills: the dialog's **Remove old rasterized edits** switch
@@ -304,10 +308,24 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   preview dialog fills the viewport and its image pans and zooms independently of
   the editor (wheel, drag, double-click, `+`/`-`/`0`), so small lettering can be
   inspected before applying.
+  `embed3/review.py` resolves immutable proposals plus editable choices. Clearing
+  defaults to None; modes are color/lama/aot/rorem/flux2 for inside and outside
+  entries. Only the explicit `/import-texts/generate` job runs `inpaint.remove_mask`.
+  Results are keyed by exact input pixels, snapshot mask/placement, model/runtime
+  stamps and effective options, including resolved seed. All jobs use the same
+  pre-import raster layer at opacity 1; `removeRaster` drops old edits first.
+  Apply rejects pending results and rechecks source/font/translation/detection
+  mask stamps/document before writing. Cancellation is cooperative between
+  regions and immediately after inference, before publishing a result.
+  Review choices are session-local; no resumable route is implemented.
 - **Step 5b cleanup stays on one raster layer.** Mask selections reference immutable
   SHA-256 assets under `embed-v3/masks/`, not disposable caches or live translation
   masks. Fill replay, preview, export and prefix-cached selections all use the same
   asset loader. Each fill can be hidden or deleted from the history list.
+  Model fills also carry an immutable RGBA patch under `embed-v3/patches/` and
+  its placement/model/seed. Replay validates assets, writes only alpha-selected
+  pixels, and applies raster opacity once after all edits. Never store accepted
+  pixels only in `.cache/` or run inference during replay, undo/redo or export.
   `Embed3PageDoc.rasterVersion` is derived from source and fills/opacity, never
   trusted from the client or persisted. Raster-preview URLs include it so a reload
   cannot reuse pre-cleanup pixels when the local preview counter resets.
@@ -398,8 +416,9 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   into the handoff context for `.e-hentai.org` before navigation (Set-Cookie
   attributes are filtered out).
 - **Local inpainting is mask-first and shared.** `backend/app/inpaint/` owns all
-  four models (`lama`, `aot`, `rorem`, `flux2`) and `/api/inpaint` is the only
-  entry point; do not add a second mask-filling path in the Photoshop sidecar.
+  four models (`lama`, `aot`, `rorem`, `flux2`); `/api/inpaint` and smart-import
+  jobs both call its shared `remove_mask`. Do not duplicate its mask-filling
+  implementation in the Photoshop sidecar or Embed v3.
   `pipeline.inpaint_tiled` packs connected mask components into ≤512 px cores
   with a 128 px context ring and writes back only masked pixels in the core.
   Flat components whose surrounding ring is uniform are filled with its median
@@ -485,6 +504,42 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
+- Editable full-screen smart-import review: region navigation/filtering, independent
+  basic/analyzed typography (outside analysis opt-in), selectable snapshot masks
+  and growth, color/none/four-model cleanup, explicit generation jobs with progress,
+  cooperative cancellation and errors, A/B/A result reuse, generative seeds/prompts,
+  and source/mask/document stale checks. Immutable RGBA patches replay through
+  the existing raster layer, visibility/history, undo/redo and PNG export without
+  inference or disposable caches. Source scans and translation data stay unchanged.
+  Validation: 277 backend tests pass; the existing launcher test for missing
+  `dev.ps1` still fails (278 collected). Frontend build and scoped lint pass.
+  Isolated synthetic browser checks cover defaults, outside cleanup/analysis,
+  explicit generation, A/B/A reuse, numeric commits, apply, undo/redo,
+  hide/show, reload persistence, light theme and keeping review open on stale
+  apply errors. Model inference in these integration checks is simulated;
+  real-model quality/performance tuning remains deferred.
+
+- `run.ps1 install` creates or reuses the root `.venv`, installs PyTorch plus
+  core/vision backend requirements, and runs frontend `npm ci --include=dev`.
+  Driver CUDA support reported by `nvidia-smi` selects CUDA 12.8 wheels when
+  supported, otherwise CPU wheels; old/unreadable/failing driver detection warns.
+  Existing mismatched PyTorch builds are replaced. Model downloads remain a
+  separate command, all installation errors stop the launcher, and port options
+  are rejected. Installer tests use isolated launcher copies and mocked commands
+  to avoid changing the real environment or downloading packages.
+  Validation: 258 backend tests pass, with the existing missing `dev.ps1`
+  launcher-test failure unchanged; frontend production build passes. Actual
+  dependency installation was not run against the shared environment.
+- Quickstart model prefetch now downloads LaMa Manga, AOT Inpainting, RORem and
+  FLUX.2 Klein through the existing inpainting downloader, including all VAE/text
+  encoder assets and the shared stable-diffusion.cpp runtime. It retains the
+  vision/OCR downloads, `.env` / `VISION_MODEL_DIR` handling and cache reuse;
+  success is reported only after every download completes. Regression tests
+  cover the complete asset list, runtime dispatch, cache reuse, model-directory
+  overrides and weight/runtime failures without downloading real weights.
+  Validation: 240 backend tests pass; the existing missing `dev.ps1` launcher
+  test fails. Frontend production build passes. Live weight downloads were not
+  run.
 - Local text-removal backend: `/api/inpaint/status`, `/api/inpaint/remove` and
   `/api/inpaint/unload`, plus `python -m app.inpaint` for status, downloads and
   one-off page runs. Four models are selectable: LaMa Manga and AOT Inpainting
@@ -707,8 +762,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   wrapping with punctuation penalties, actual-font fitting against balloon masks,
   non-destructive preview/apply with stale-proposal rejection and undo, optional
   safe solid fills stored as independent immutable masks, and per-fill hide/delete
-  history. Older documents use box fitting until re-detected; model-based inpainting
-  and real-page accuracy tuning remain deferred.
+  history. Older documents use box fitting until re-detected; model-based cleanup
+  is available in review, while real-page accuracy tuning remains deferred.
 - Step 5b performance: on a real 4262×6052 page a bubble click answers in ~0.1–0.15 s
   (a click that grabs the whole paper background selects ~21 M pixels and takes
   ~0.3–0.5 s), a rectangle click in ~0.07 s, and a repeated selection (page reload,
@@ -764,7 +819,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 238 backend tests (launcher arguments/help, model prefetch/cache/environment/
+- 278 collected backend tests (277 pass; the known missing `dev.ps1` launcher
+  test fails): launcher arguments/help, model prefetch/cache/environment/
   failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
@@ -789,12 +845,12 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   handoff shape, E-Hentai registry, category, size/format/count, title,
   batch-splitting, fake-page gallery create/append/login-guard flows, and cookie
   parsing/injection, and local inpainting mask tiling, flat-colour prefill, the
-  `/api/inpaint` contract and the RORem/FLUX.2 stable-diffusion.cpp command line).
+  `/api/inpaint` contract and the RORem/FLUX.2 stable-diffusion.cpp command line.
   Frontend TypeScript build passes. 6 `node --test` cases cover the plugin's
   base64/alpha helpers.
-  Latest full backend run: 237 passed, one pre-existing failure in
+  Latest full backend run: 277 passed, one pre-existing failure in
   `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
-  from HEAD. The 84 embed/patch/vision tests pass; frontend build passes with the
+  from HEAD. The 87 embed/smart-import/inpainting tests pass; frontend build passes with the
   existing bundle-size warning.
   Synthetic-page browser checks cover preview/cancel/apply, font-only import,
   per-entry typography/cleanup choices, exact blue-tinted and cleaned-result
@@ -822,8 +878,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   (the detector order is geometric, ellipsis-only bubbles are not detected at the
   recommended thresholds), an "unload local models" action to free VRAM, and OCR
   for a hand-drawn selection without re-detecting the page.
-- **Step 5b follow-ups**: model-based inpainting saved as immutable patch assets,
-  finer glyph-mask refinement, furigana filtering, shared-balloon joint fitting,
+- **Step 5b follow-ups**: resumable import-review sessions/routes, finer glyph-mask
+  refinement, furigana filtering, shared-balloon joint fitting,
   a real-page pass to tune source analysis and wrapping on colour covers and dense
   dialogue, cache/obsolete-instance/proposal garbage collection, and an optional
   "keep stale bitmap visible" editing mode. The "complete rasters are flattened" limitation is

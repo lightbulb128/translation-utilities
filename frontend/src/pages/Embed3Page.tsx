@@ -918,10 +918,10 @@ export function Embed3Page() {
       setPreviewVersions((state) => ({ ...state, [pageId]: (state[pageId] ?? 0) + 1 }))
       void previewSelection(pageId, result.document.selection)
       notify('info', `Imported ${result.created.length} new and re-laid out ${result.updated.length} text layer(s).`)
+      cancelImport()
     } catch (cause) {
       notify('error', cause instanceof Error ? cause.message : String(cause))
     } finally {
-      cancelImport()
       setImporting(false)
     }
   }, [cancelImport, clearTemporarySelection, enqueue, historyFor, importPreview, notify, previewSelection, setDocLocal, syncPageInfo])

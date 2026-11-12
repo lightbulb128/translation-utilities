@@ -184,6 +184,15 @@ export type Embed3FillOp = {
   selection: Embed3SelectionOp[]
   bubbleId?: string | null
   visible?: boolean
+  patch?: {
+    key: string
+    x: number
+    y: number
+    w: number
+    h: number
+    model: InpaintModelId
+    seed: number
+  } | null
 }
 
 export type Embed3TextLayer = {
@@ -226,6 +235,35 @@ export type Embed3ImportChoice = {
   importText: boolean
   useAnalysis: boolean
   applyCleanup: boolean
+  cleanupMode?: 'none' | 'color' | InpaintModelId
+  maskId?: string
+  maskGrow?: number
+  seed?: number
+  prompt?: string
+  flatFill?: boolean
+}
+
+export type InpaintModelId = 'lama' | 'aot' | 'rorem' | 'flux2'
+export type InpaintModelOption = {
+  id: InpaintModelId
+  label: string
+  available: boolean
+  downloaded: boolean
+  generative: boolean
+  detail?: string | null
+}
+
+export type Embed3CleanupState = {
+  id: string
+  status: 'none' | 'pending' | 'ready'
+  key: string
+  warnings: string[]
+}
+
+export type Embed3ImportPreviewResult = {
+  url: string
+  states: Embed3CleanupState[]
+  layers: Embed3TextLayer[]
 }
 
 export type Embed3ImportEntry = {
@@ -813,11 +851,21 @@ export const api = {
 
   embed3PreviewImport: (
     pageId: string, token: string, choices: Embed3ImportChoice[], showCleaned: boolean, removeRaster = false,
+    selectedId?: string, original = false,
   ) =>
-    request<{ url: string }>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts/preview`, {
+    request<Embed3ImportPreviewResult>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts/preview`, {
       method: 'POST',
-      body: JSON.stringify({ token, choices, showCleaned, removeRaster }),
+      body: JSON.stringify({ token, choices, showCleaned, removeRaster, selectedId, original }),
     }),
+
+  embed3GenerateCleanup: (
+    pageId: string, token: string, choices: Embed3ImportChoice[], removeRaster = false,
+  ) => request<Job>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts/generate`, {
+    method: 'POST',
+    body: JSON.stringify({ token, choices, removeRaster }),
+  }),
+
+  inpaintStatus: () => request<{ models: InpaintModelOption[] }>('/api/inpaint/status'),
 
   embed3Export: (pageIds: string[], overwrite = false) =>
     request<Job>('/api/embed3/export', {

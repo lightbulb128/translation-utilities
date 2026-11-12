@@ -1,9 +1,10 @@
-"""Prefetch local vision weights without loading inference models."""
+"""Prefetch local vision and inpainting assets without loading inference models."""
 
 from __future__ import annotations
 
 from dotenv import load_dotenv
 
+from ..inpaint.download import download as download_inpaint_models
 from . import layout, ocr
 from .config import ROOT, model_dir
 
@@ -29,6 +30,7 @@ def download_models() -> None:
         cache_dir=str(model_dir() / "hf"),
         allow_patterns=["*.json", "*.txt", "*.safetensors", "*.model"],
     )
+    download_inpaint_models()
     print("All local model downloads complete.", flush=True)
 
 

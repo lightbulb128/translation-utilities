@@ -1,4 +1,4 @@
-# Repository launcher: run, dev, or download_models. Both --port and -Port work.
+# Repository launcher: install, run, dev, or download_models. Both --port and -Port work.
 $ErrorActionPreference = 'Stop'
 
 $command = 'run'
@@ -14,12 +14,15 @@ for ($i = 0; $i -lt $arguments.Count; $i++) {
     if ($option -in '--help', '-h', '-?') {
         Write-Host @'
 Usage:
+  .\run.ps1 install
   .\run.ps1 run [--port 8030]
   .\run.ps1 dev [--port 5173] [--api-port 8000]
   .\run.ps1 download_models
 
 No command defaults to run. Development --port is the browser UI port.
 PowerShell-style -Port and -ApiPort are also supported.
+install sets up backend, frontend and local AI dependencies (auto CUDA/CPU).
+Model weights are downloaded separately with download_models.
 '@
         return
     }
@@ -36,11 +39,11 @@ PowerShell-style -Port and -ApiPort are also supported.
     if ($option -in '--port', '-Port') { $port = $value }
     else { $apiPort = $value }
 }
-if ($command -notin 'run', 'dev', 'download_models') {
+if ($command -notin 'install', 'run', 'dev', 'download_models') {
     throw "Unknown command '$command'. Use .\run.ps1 --help."
 }
-if ($command -eq 'download_models' -and ($port -or $apiPort)) {
-    throw 'download_models does not accept port options.'
+if ($command -in 'install', 'download_models' -and ($port -or $apiPort)) {
+    throw "$command does not accept port options."
 }
 if ($command -ne 'dev' -and $apiPort) {
     throw '--api-port is only supported by dev.'
@@ -59,8 +62,57 @@ if ($command -eq 'dev' -and $port -eq $apiPort) {
 
 $root = $PSScriptRoot
 $python = Join-Path $root '.venv\Scripts\python.exe'
+$frontend = Join-Path $root 'frontend'
+if ($command -eq 'install') {
+    if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+        throw 'npm is missing. Install Node.js 20+ and reopen PowerShell.'
+    }
+    if (-not (Test-Path $python)) {
+        if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+            throw 'Python is missing. Install Python 3.11+ and reopen PowerShell.'
+        }
+        Write-Host 'Creating .venv...'
+        & python -m venv (Join-Path $root '.venv')
+        if ($LASTEXITCODE -ne 0) { throw "Python environment creation failed (exit $LASTEXITCODE)." }
+        if (-not (Test-Path $python)) { throw "Python environment creation did not produce $python." }
+    }
+
+    $torchVariant = 'cpu'
+    if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
+        $gpuInfo = (& nvidia-smi 2>$null) -join "`n"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning 'nvidia-smi failed; using CPU PyTorch wheels.'
+        }
+        elseif ($gpuInfo -match 'CUDA Version:\s*(\d+)\.(\d+)') {
+            $cudaVersion = [version]"$($Matches[1]).$($Matches[2])"
+            if ($cudaVersion -ge [version]'12.8') { $torchVariant = 'cu128' }
+            else { Write-Warning "Driver supports CUDA $cudaVersion, below 12.8; using CPU PyTorch wheels." }
+        }
+        else { Write-Warning 'Could not determine driver CUDA support; using CPU PyTorch wheels.' }
+    }
+    Write-Host "Installing PyTorch ($torchVariant)..."
+    $installedTorch = & $python -c "import importlib.metadata, importlib.util; print(importlib.metadata.version('torch') if importlib.util.find_spec('torch') else '')"
+    if ($LASTEXITCODE -ne 0) { throw "PyTorch installation check failed (exit $LASTEXITCODE)." }
+    $torchArguments = @('-m', 'pip', 'install', '--upgrade')
+    if ($installedTorch -and -not ([string]$installedTorch).Trim().EndsWith("+$torchVariant")) {
+        $torchArguments += '--force-reinstall'
+    }
+    & $python @torchArguments --index-url "https://download.pytorch.org/whl/$torchVariant" 'torch>=2.10' torchvision
+    if ($LASTEXITCODE -ne 0) { throw "PyTorch dependency install failed (exit $LASTEXITCODE)." }
+    & $python -m pip install -r (Join-Path $root 'backend\requirements.txt') -r (Join-Path $root 'backend\requirements-vision.txt')
+    if ($LASTEXITCODE -ne 0) { throw "Backend dependency install failed (exit $LASTEXITCODE)." }
+
+    Push-Location $frontend
+    try {
+        npm ci --include=dev
+        if ($LASTEXITCODE -ne 0) { throw "Frontend dependency install failed (exit $LASTEXITCODE)." }
+    }
+    finally { Pop-Location }
+    Write-Host 'All dependencies installed. Run .\run.ps1 download_models to prefetch model weights.'
+    return
+}
 if (-not (Test-Path $python)) {
-    throw "Python environment missing. Run: python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt"
+    throw 'Python environment missing. Run: .\run.ps1 install'
 }
 
 if ($command -eq 'download_models') {
@@ -73,7 +125,6 @@ if ($command -eq 'download_models') {
     return
 }
 
-$frontend = Join-Path $root 'frontend'
 if ($command -eq 'dev' -or -not (Test-Path (Join-Path $frontend 'dist\index.html'))) {
     Push-Location $frontend
     try {
