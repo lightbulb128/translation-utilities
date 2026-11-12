@@ -285,13 +285,18 @@ class Embed3PatchAsset(BaseModel):
 
 
 class Embed3FillOp(BaseModel):
-    """A fill recorded with the exact selection it painted, so replay is stable."""
+    """A fill recorded with the exact selection it painted, so replay is stable.
+
+    ``erase`` clears the raster layer back to the source pixels under its
+    selection, so a brush stroke can undo earlier fills without deleting them.
+    """
 
     id: str
     color: str = "sample"
     selection: list[Embed3SelectionOp] = Field(default_factory=list)
     bubbleId: Optional[str] = None
     visible: bool = True
+    erase: bool = False
     patch: Optional[Embed3PatchAsset] = None
 
 
@@ -343,7 +348,9 @@ class Embed3PageDoc(BaseModel):
     sourceVersion: str = ""
     rasterVersion: str = ""
     # Opacity of the single raster edit layer when composited over the scan.
-    rasterOpacity: float = Field(default=1.0, ge=0.0, le=1.0)
+    # New documents start at 70% so the untouched lettering stays visible for
+    # comparison; 100% is one L press / click away.
+    rasterOpacity: float = Field(default=0.7, ge=0.0, le=1.0)
     selection: list[Embed3SelectionOp] = Field(default_factory=list)
     fills: list[Embed3FillOp] = Field(default_factory=list)
     texts: list[Embed3TextLayer] = Field(default_factory=list)
@@ -366,6 +373,29 @@ class Embed3FillRequest(BaseModel):
     color: str = "sample"
     selection: Optional[list[Embed3SelectionOp]] = None
     preserveSelection: bool = False
+
+
+class Embed3ModelFillRequest(BaseModel):
+    """Inpaint the current selection with one of the local text-removal models."""
+
+    model: Literal["lama", "aot", "rorem", "flux2"] = "lama"
+    selection: Optional[list[Embed3SelectionOp]] = None
+    preserveSelection: bool = False
+    seed: int = Field(default=0, ge=0, le=2147483647)
+    prompt: str = ""
+    flatFill: bool = True
+
+
+class Embed3ErasePoint(BaseModel):
+    x: int
+    y: int
+
+
+class Embed3EraseRequest(BaseModel):
+    """A round brush stroke in source pixels; the server rasterises the mask."""
+
+    points: list[Embed3ErasePoint] = Field(min_length=1, max_length=4096)
+    radius: int = Field(default=30, ge=1, le=400)
 
 
 class Embed3ImportRequest(BaseModel):
@@ -479,6 +509,8 @@ class Embed3ImportApplyRequest(BaseModel):
     removeRaster: bool = False
     selectedId: Optional[str] = None
     original: bool = False
+    # Preview-only: opacity of the cleaned raster layer in the proposed result.
+    cleanupOpacity: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
 class Embed3ImportPreviewResult(BaseModel):

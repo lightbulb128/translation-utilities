@@ -18,6 +18,8 @@ from ..models import Embed3SelectionOp
 from .text import parse_color
 
 SELECTION_TINT = (56, 132, 255, 112)
+# The eraser shows painted raster pixels instead of the current selection.
+RASTER_TINT = (255, 122, 46, 120)
 MaskLoader = Callable[[str], np.ndarray]
 
 
@@ -148,24 +150,32 @@ def resolve_color(image: np.ndarray, mask: np.ndarray, color: str) -> tuple[int,
     return parse_color(str(color))
 
 
-def fill_array(
+def replay(
     image: Image.Image, fills: Iterable, opacity: float = 1.0,
     mask_loader: MaskLoader | None = None,
     patch_loader: Callable[[str], np.ndarray] | None = None,
-) -> np.ndarray:
+) -> tuple[np.ndarray, np.ndarray]:
     """Replay fills in order, resolving 'sample' against the pixels at that step.
 
-    ``opacity`` blends the finished raster layer over the untouched source, which
-    is what a layer-opacity control means here. Returns the composited RGB array.
+    Returns the composited RGB array and the mask of pixels the raster layer
+    actually covers. Erase fills restore the source pixels under their selection
+    and clear that coverage, so they only affect fills replayed before them.
     """
     source = source_rgb(image)
     steps = list(fills)
-    # No fills means the raster layer is empty: every opacity level shows the source.
-    if not steps:
-        return source
     pixels = source.copy()
+    painted = np.zeros(source.shape[:2], dtype=bool)
     for fill in steps:
         if not getattr(fill, "visible", True):
+            continue
+        selection = list(getattr(fill, "selection", []) or [])
+        if not selection:
+            continue
+        if getattr(fill, "erase", False):
+            mask = selection_mask(pixels, selection, mask_loader)
+            if mask.any():
+                pixels[mask] = source[mask]
+                painted &= ~mask
             continue
         patch = getattr(fill, "patch", None)
         if patch is not None:
@@ -179,19 +189,33 @@ def fill_array(
             target = pixels[patch.y:patch.y + patch.h, patch.x:patch.x + patch.w]
             selected = rgba[:, :, 3] > 0
             target[selected] = rgba[:, :, :3][selected]
-            continue
-        selection = list(getattr(fill, "selection", []) or [])
-        if not selection:
+            painted[patch.y:patch.y + patch.h, patch.x:patch.x + patch.w] |= selected
             continue
         mask = selection_mask(pixels, selection, mask_loader)
         if not mask.any():
             continue
         pixels[mask] = resolve_color(pixels, mask, str(getattr(fill, "color", "sample")))
+        painted |= mask
     level = max(0.0, min(1.0, float(opacity)))
     if level < 1.0:
         # cv2 keeps this in integer math; numpy float32 needs ~10x the time and memory.
         pixels = cv2.addWeighted(source, 1.0 - level, pixels, level, 0.0)
-    return pixels
+    return pixels, painted
+
+
+def fill_array(
+    image: Image.Image, fills: Iterable, opacity: float = 1.0,
+    mask_loader: MaskLoader | None = None,
+    patch_loader: Callable[[str], np.ndarray] | None = None,
+) -> np.ndarray:
+    """Replay fills in order, resolving 'sample' against the pixels at that step.
+
+    ``opacity`` blends the finished raster layer over the untouched source, which
+    is what a layer-opacity control means here. Returns the composited RGB array.
+    """
+    return replay(
+        image, fills, opacity, mask_loader=mask_loader, patch_loader=patch_loader,
+    )[0]
 
 
 def apply_fills(image: Image.Image, fills: Iterable, opacity: float = 1.0) -> Image.Image:
@@ -200,7 +224,7 @@ def apply_fills(image: Image.Image, fills: Iterable, opacity: float = 1.0) -> Im
 
 
 def overlay_from_mask(
-    mask: np.ndarray, max_side: int
+    mask: np.ndarray, max_side: int, tint: tuple[int, int, int, int] = SELECTION_TINT,
 ) -> tuple[Image.Image, float, int, int, int]:
     """Tinted preview-sized overlay plus coverage stats for a selection mask."""
     height, width = mask.shape
@@ -217,10 +241,10 @@ def overlay_from_mask(
         resized = mask
     rgba = np.empty((out_h, out_w, 4), np.uint8)
     # Per-plane writes: `rgba[resized] = tint` costs ~90 ms on a full page.
-    rgba[..., 0] = SELECTION_TINT[0]
-    rgba[..., 1] = SELECTION_TINT[1]
-    rgba[..., 2] = SELECTION_TINT[2]
-    rgba[..., 3] = resized.view(np.uint8) * SELECTION_TINT[3]
+    rgba[..., 0] = tint[0]
+    rgba[..., 1] = tint[1]
+    rgba[..., 2] = tint[2]
+    rgba[..., 3] = resized.view(np.uint8) * tint[3]
     return Image.fromarray(rgba, "RGBA"), coverage, pixels, out_w, out_h
 
 

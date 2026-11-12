@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Crop,
+  Eraser,
   FolderOpen,
   ImageIcon,
   Languages,
@@ -48,6 +49,7 @@ const TOOLS: { id: Embed3Tool; label: string; icon: typeof MousePointer2 }[] = [
   { id: 'bubble', label: 'Bubble selection (click paper)', icon: Scan },
   { id: 'rect', label: 'Rectangle selection', icon: Crop },
   { id: 'text', label: 'Place new text', icon: Type },
+  { id: 'erase', label: 'Erase raster edits (brush)', icon: Eraser },
 ]
 
 export function Embed3TopBar(props: Props) {

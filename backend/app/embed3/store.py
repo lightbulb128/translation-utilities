@@ -23,9 +23,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageDraw
+import cv2
 import numpy as np
 
 from .. import imaging
+from ..inpaint import config as inpaint_config
+from ..inpaint import registry as inpaint_registry
 from ..models import (
     Embed3PageDoc,
     Embed3FillOp,
@@ -46,11 +49,13 @@ from ..workspace import IMAGE_EXTENSIONS, natural_key
 from . import raster
 from . import text as text_engine
 from . import smart
+from . import generate
 from . import render as render_page
 from .fonts import font_stamp, registry
 
 PREVIEW_SIZES = {"thumb": 320, "mid": 1600, "hi": 3200}
 SELECTION_VERSION = 1
+RASTER_PREVIEW_VERSION = 1
 _write_locks: dict[str, threading.Lock] = {}
 _write_locks_guard = threading.Lock()
 # Decoding a scan and replaying its fills costs ~0.3 s on a full page, and every
@@ -343,6 +348,8 @@ class Embed3Store:
     def validate_selections(self, document: Embed3PageDoc) -> None:
         page = self.page(document.pageId)
         for fill in document.fills:
+            if fill.erase and not fill.selection:
+                raise ValueError("erase fills require a selection")
             if fill.patch is not None:
                 patch = fill.patch
                 rgba = self.load_patch(patch.key)
@@ -772,6 +779,138 @@ class Embed3Store:
 
     def apply_fills(self, page_id: str, document: Embed3PageDoc | None = None) -> Image.Image:
         return Image.fromarray(self.composite_array(page_id, document), "RGB")
+
+    def raster_edits(self, page_id: str, document: Embed3PageDoc | None = None) -> np.ndarray:
+        """Pixels the raster layer currently covers, after replaying erases."""
+        document = document or self.load_document(page_id)
+        _pixels, painted = raster.replay(
+            self.base_image(page_id),
+            document.fills,
+            opacity=document.rasterOpacity,
+            mask_loader=self.load_mask,
+            patch_loader=self.load_patch,
+        )
+        return painted
+
+    def raster_edit_preview(self, page_id: str, size: str) -> tuple[Path, float, int]:
+        long_edge = PREVIEW_SIZES.get(size)
+        if long_edge is None:
+            raise ValueError(f"unknown preview size {size}")
+        document = self.load_document(page_id)
+        digest = hashlib.sha1(
+            (
+                f"{RASTER_PREVIEW_VERSION}:{self.source_version(page_id)}:"
+                f"{self.fills_signature(document)}:{long_edge}"
+            ).encode("utf-8")
+        ).hexdigest()[:20]
+        target = self.cache_dir / "raster" / f"{_safe_name(page_id)}-{long_edge}-{digest}.png"
+        stats_file = target.with_suffix(".json")
+        if target.is_file() and stats_file.is_file():
+            try:
+                stats = json.loads(stats_file.read_text(encoding="utf-8"))
+                return target, float(stats["coverage"]), int(stats["pixels"])
+            except (OSError, ValueError, KeyError):
+                pass
+        overlay, coverage, pixels, _width, _height = raster.overlay_from_mask(
+            self.raster_edits(page_id, document), long_edge, raster.RASTER_TINT,
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_suffix(".tmp.png")
+        overlay.save(temp, format="PNG")
+        temp.replace(target)
+        stats_file.write_text(
+            json.dumps({"coverage": coverage, "pixels": pixels}), encoding="utf-8",
+        )
+        return target, coverage, pixels
+
+    def erase_stroke(
+        self, page_id: str, points: list[tuple[int, int]], radius: int,
+    ) -> Embed3PageDoc:
+        """Brush the raster layer back to the source pixels under the stroke."""
+        page = self.page(page_id)
+        width, height = page.width, page.height
+        stroke = np.zeros((height, width), np.uint8)
+        clipped = [
+            (min(max(0, int(x)), width - 1), min(max(0, int(y)), height - 1))
+            for x, y in points
+        ]
+        if not clipped:
+            raise ValueError("erase stroke has no points")
+        size = min(400, max(1, int(radius)))
+        if len(clipped) > 1:
+            cv2.polylines(
+                stroke, [np.array(clipped, np.int32)], False, 255, size * 2, cv2.LINE_8,
+            )
+        # Round caps: a polyline alone leaves square ends and a single point empty.
+        for point in {clipped[0], clipped[-1]}:
+            cv2.circle(stroke, point, size, 255, -1)
+        mask = stroke > 0
+        if not mask.any():
+            raise ValueError("erase stroke is empty")
+        selection = self.save_mask(mask, 0, 0)
+        document = self.load_document(page_id)
+        document.fills.append(
+            Embed3FillOp(id=new_fill_id(), selection=[selection], erase=True),
+        )
+        return self.save_document(page_id, document)
+
+    def inpaint_fill(
+        self, page_id: str, selection: list[Embed3SelectionOp], model: str, *,
+        seed: int = 0, prompt: str = "", flat_fill: bool = True, job=None,
+    ) -> dict:
+        """Fill the selection with a local model and store an immutable patch."""
+        if model not in inpaint_registry.MODEL_IDS:
+            raise ValueError(f"unknown inpainting model {model!r}")
+        if not selection:
+            raise ValueError("create a selection before filling")
+        page = self.page(page_id)
+        document = self.load_document(page_id)
+        # Infer against the complete raster layer; opacity is applied at replay time.
+        frozen = document.model_copy(deep=True)
+        frozen.rasterOpacity = 1
+        pixels = self.composite_array(page_id, frozen)
+        mask = self.selection_mask(page_id, frozen, selection)
+        if not mask.any():
+            raise ValueError("the selection is empty")
+        rows = np.flatnonzero(mask.any(axis=1))
+        cols = np.flatnonzero(mask.any(axis=0))
+        x0, y0 = int(cols[0]), int(rows[0])
+        x1, y1 = int(cols[-1]) + 1, int(rows[-1]) + 1
+        context = inpaint_config.DEFAULT_TILE_CONTEXT
+        left, top = max(0, x0 - context), max(0, y0 - context)
+        right, bottom = min(page.width, x1 + context), min(page.height, y1 + context)
+        crop = np.ascontiguousarray(pixels[top:bottom, left:right])
+        crop_mask = mask[top:bottom, left:right]
+        options = generate.inpaint_options(
+            model, seed=seed, prompt=prompt, flat_fill=flat_fill,
+        )
+        if job is not None:
+            job.check_cancelled()
+            job.progress(0, 1, f"{model} · {x1 - x0}×{y1 - y0} px")
+        with generate.generation_lock:
+            if job is not None:
+                job.check_cancelled()
+            generated = inpaint_registry.remove_mask(
+                crop, crop_mask.astype(np.uint8) * 255, model, options,
+            )
+        if job is not None:
+            job.check_cancelled()
+        if generated.shape != crop.shape or generated.dtype != np.uint8:
+            raise ValueError("inpainting returned invalid patch pixels")
+        rgba = np.dstack((
+            generated[y0 - top:y1 - top, x0 - left:x1 - left],
+            mask[y0:y1, x0:x1].astype(np.uint8) * 255,
+        ))
+        patch = self.save_patch(rgba, x0, y0, model, seed)
+        fill = Embed3FillOp(id=new_fill_id(), selection=list(selection), patch=patch)
+        # Reload after inference so edits made while the model ran are kept.
+        latest = self.load_document(page_id)
+        latest.fills.append(fill)
+        self.save_document(page_id, latest)
+        return {
+            "pageId": page_id, "fill": fill.id,
+            "patch": patch.key, "x": x0, "y": y0, "w": patch.w, "h": patch.h,
+        }
 
     def composite_signature(self, page_id: str, document: Embed3PageDoc) -> str:
         return f"{self.source_version(page_id)}:{self.fills_signature(document)}"

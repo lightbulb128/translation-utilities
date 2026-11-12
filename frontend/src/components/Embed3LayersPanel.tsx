@@ -50,7 +50,7 @@ const labelClass = 'text-[9px] uppercase tracking-wide text-ink-500'
 export const RASTER_LAYER_ID = 'raster'
 
 /** Opacity steps the raster layer row cycles through. */
-const RASTER_OPACITY_STEPS = [1, 0.7, 0]
+export const RASTER_OPACITY_STEPS = [1, 0.7, 0]
 
 export function Embed3LayersPanel(props: Props) {
   const { page, doc, selectedId } = props
@@ -155,9 +155,14 @@ export function Embed3LayersPanel(props: Props) {
 
         {[...doc.fills].reverse().map((fill) => (
           <li key={fill.id} className="flex items-center gap-2 py-1 pl-9 pr-4 text-[10px] text-ink-500">
-            <span className="min-w-0 flex-1 truncate" title={fill.patch
-              ? `${fill.patch.model} · seed ${fill.patch.seed} · saved patch (no inference on export)` : undefined}>
-              {fill.bubbleId ? 'Auto cleanup' : 'Manual fill'} · {fill.patch ? fill.patch.model : fill.color}
+            <span className="min-w-0 flex-1 truncate" title={fill.erase
+              ? 'Erase stroke: restores the source pixels under it'
+              : fill.patch
+                ? `${fill.patch.model} · seed ${fill.patch.seed} · saved patch (no inference on export)`
+                : undefined}>
+              {fill.erase
+                ? 'Erase stroke'
+                : `${fill.bubbleId ? 'Auto cleanup' : 'Manual fill'} · ${fill.patch ? fill.patch.model : fill.color}`}
             </span>
             <button type="button" disabled={props.busy}
               title={fill.visible === false ? 'Show fill' : 'Hide fill'}

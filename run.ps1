@@ -1,4 +1,4 @@
-# Repository launcher: install, run, dev, or download_models. Both --port and -Port work.
+# Repository launcher: install, build, run, dev, or download_models. Both --port and -Port work.
 $ErrorActionPreference = 'Stop'
 
 $command = 'run'
@@ -15,6 +15,7 @@ for ($i = 0; $i -lt $arguments.Count; $i++) {
         Write-Host @'
 Usage:
   .\run.ps1 install
+  .\run.ps1 build
   .\run.ps1 run [--port 8030]
   .\run.ps1 dev [--port 5173] [--api-port 8000]
   .\run.ps1 download_models
@@ -22,6 +23,7 @@ Usage:
 No command defaults to run. Development --port is the browser UI port.
 PowerShell-style -Port and -ApiPort are also supported.
 install sets up backend, frontend and local AI dependencies (auto CUDA/CPU).
+build produces the release frontend bundle in frontend\dist for run to serve.
 Model weights are downloaded separately with download_models.
 '@
         return
@@ -39,10 +41,10 @@ Model weights are downloaded separately with download_models.
     if ($option -in '--port', '-Port') { $port = $value }
     else { $apiPort = $value }
 }
-if ($command -notin 'install', 'run', 'dev', 'download_models') {
+if ($command -notin 'install', 'build', 'run', 'dev', 'download_models') {
     throw "Unknown command '$command'. Use .\run.ps1 --help."
 }
-if ($command -in 'install', 'download_models' -and ($port -or $apiPort)) {
+if ($command -in 'install', 'build', 'download_models' -and ($port -or $apiPort)) {
     throw "$command does not accept port options."
 }
 if ($command -ne 'dev' -and $apiPort) {
@@ -111,6 +113,36 @@ if ($command -eq 'install') {
     Write-Host 'All dependencies installed. Run .\run.ps1 download_models to prefetch model weights.'
     return
 }
+
+function Install-FrontendDependencies {
+    Push-Location $frontend
+    try {
+        if (-not (Test-Path 'node_modules')) {
+            npm ci
+            if ($LASTEXITCODE -ne 0) { throw "Frontend dependency install failed (exit $LASTEXITCODE)." }
+        }
+    }
+    finally { Pop-Location }
+}
+
+function Build-Frontend {
+    if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+        throw 'npm is missing. Install Node.js 20+ and reopen PowerShell.'
+    }
+    Install-FrontendDependencies
+    Push-Location $frontend
+    try {
+        npm run build
+        if ($LASTEXITCODE -ne 0) { throw "Frontend build failed (exit $LASTEXITCODE)." }
+    }
+    finally { Pop-Location }
+}
+
+if ($command -eq 'build') {
+    Build-Frontend
+    Write-Host "Frontend build ready in $(Join-Path $frontend 'dist')."
+    return
+}
 if (-not (Test-Path $python)) {
     throw 'Python environment missing. Run: .\run.ps1 install'
 }
@@ -125,20 +157,12 @@ if ($command -eq 'download_models') {
     return
 }
 
-if ($command -eq 'dev' -or -not (Test-Path (Join-Path $frontend 'dist\index.html'))) {
-    Push-Location $frontend
-    try {
-        if (-not (Test-Path 'node_modules')) {
-            npm ci
-            if ($LASTEXITCODE -ne 0) { throw "Frontend dependency install failed (exit $LASTEXITCODE)." }
-        }
-        if ($command -eq 'run') {
-            Write-Host 'Building frontend (first run only)...'
-            npm run build
-            if ($LASTEXITCODE -ne 0) { throw "Frontend build failed (exit $LASTEXITCODE)." }
-        }
-    }
-    finally { Pop-Location }
+if ($command -eq 'dev') {
+    Install-FrontendDependencies
+}
+elseif (-not (Test-Path (Join-Path $frontend 'dist\index.html'))) {
+    Write-Host 'No frontend build found; building it now (use .\run.ps1 build to rebuild).'
+    Build-Frontend
 }
 
 if ($command -eq 'run') {

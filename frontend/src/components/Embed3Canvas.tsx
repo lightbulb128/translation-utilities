@@ -1,11 +1,11 @@
 import type Konva from 'konva'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Image as KonvaImage, Layer, Rect, Stage } from 'react-konva'
+import { Circle, Image as KonvaImage, Layer, Line, Rect, Stage } from 'react-konva'
 import { Check, Maximize, X } from 'lucide-react'
 import { api, type Embed3PageDoc, type Embed3PageInfo, type Embed3TextLayer } from '../api'
 import { useCanvasPalette } from '../lib/theme'
 
-export type Embed3Tool = 'select' | 'bubble' | 'rect' | 'text'
+export type Embed3Tool = 'select' | 'bubble' | 'rect' | 'text' | 'erase'
 
 type Props = {
   page: Embed3PageInfo
@@ -15,7 +15,11 @@ type Props = {
   showAnnotations: boolean
   annotations: { x: number; y: number; w: number; h: number }[]
   selectionUrl: string | null
+  rasterOverlayUrl: string | null
   tool: Embed3Tool
+  brushRadius: number
+  zoomScale: number
+  zoomToken: number
   selectedId: string | null
   onSelect: (id: string | null) => void
   onMoveText: (id: string, anchorX: number, y: number) => void
@@ -23,6 +27,7 @@ type Props = {
   onBubbleSelect: (x: number, y: number, subtract: boolean) => void
   onRectSelect: (x: number, y: number, w: number, h: number, subtract: boolean) => void
   onPlaceText: (x: number, y: number) => void
+  onEraseStroke: (points: { x: number; y: number }[], radius: number) => void
 }
 
 const MIN_SCALE = 0.02
@@ -48,7 +53,11 @@ export function Embed3Canvas(props: Props) {
     showAnnotations,
     annotations,
     selectionUrl,
+    rasterOverlayUrl,
     tool,
+    brushRadius,
+    zoomScale,
+    zoomToken,
     selectedId,
     onSelect,
     onMoveText,
@@ -56,6 +65,7 @@ export function Embed3Canvas(props: Props) {
     onBubbleSelect,
     onRectSelect,
     onPlaceText,
+    onEraseStroke,
   } = props
   const palette = useCanvasPalette()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -66,6 +76,8 @@ export function Embed3Canvas(props: Props) {
   const [panning, setPanning] = useState(false)
   const [base, setBase] = useState<HTMLImageElement | null>(null)
   const [drawing, setDrawing] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
+  const [stroke, setStroke] = useState<{ points: { x: number; y: number }[]; radius: number } | null>(null)
+  const strokeRef = useRef<{ points: { x: number; y: number }[]; radius: number } | null>(null)
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null)
   const start = useRef<{ x: number; y: number; screenX: number; screenY: number } | null>(null)
   const moved = useRef(false)
@@ -118,6 +130,28 @@ export function Embed3Canvas(props: Props) {
     const frame = window.requestAnimationFrame(fit)
     return () => window.cancelAnimationFrame(frame)
   }, [fit, page.id])
+
+  const pageRef = useRef(page)
+  useEffect(() => {
+    pageRef.current = page
+  }, [page])
+  const sizeRef = useRef(size)
+  useEffect(() => {
+    sizeRef.current = size
+  }, [size])
+
+  useEffect(() => {
+    if (!zoomToken) return
+    const { w, h } = sizeRef.current
+    const current = pageRef.current
+    if (w < 10 || h < 10) return
+    const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, zoomScale))
+    setView({
+      scale,
+      x: (w - current.width * scale) / 2,
+      y: (h - current.height * scale) / 2,
+    })
+  }, [zoomScale, zoomToken])
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
@@ -198,6 +232,14 @@ export function Embed3Canvas(props: Props) {
     if (tool === 'rect') {
       setDrawing({ x: Math.round(point.x), y: Math.round(point.y), w: 0, h: 0 })
     }
+    if (tool === 'erase') {
+      const next = {
+        radius: brushRadius,
+        points: [{ x: Math.round(point.x), y: Math.round(point.y) }],
+      }
+      strokeRef.current = next
+      setStroke(next)
+    }
   }
 
   const move = (event: Konva.KonvaEventObject<MouseEvent>) => {
@@ -221,6 +263,21 @@ export function Embed3Canvas(props: Props) {
         h: Math.round(Math.abs(point.y - origin.y)),
       })
     }
+    if (stroke && origin) {
+      const current = strokeRef.current
+      if (current) {
+        const last = current.points[current.points.length - 1]
+        const spacing = Math.max(1, brushRadius / 3)
+        if (Math.hypot(point.x - last.x, point.y - last.y) >= spacing) {
+          const next = {
+            radius: current.radius,
+            points: [...current.points, { x: Math.round(point.x), y: Math.round(point.y) }],
+          }
+          strokeRef.current = next
+          setStroke(next)
+        }
+      }
+    }
   }
 
   const end = (event: Konva.KonvaEventObject<MouseEvent>) => {
@@ -232,6 +289,13 @@ export function Embed3Canvas(props: Props) {
       return
     }
     const subtract = event.evt.altKey
+    if (tool === 'erase') {
+      const current = strokeRef.current
+      if (current?.points.length) onEraseStroke(current.points, current.radius)
+      strokeRef.current = null
+      setStroke(null)
+      return
+    }
     if (tool === 'rect' && drawing) {
       if (drawing.w >= 4 && drawing.h >= 4) {
         onRectSelect(drawing.x, drawing.y, drawing.w, drawing.h, subtract)
@@ -256,7 +320,6 @@ export function Embed3Canvas(props: Props) {
       : tool === 'select'
         ? 'default'
         : 'crosshair'
-
   const selectedLayer = doc.texts.find((layer) => layer.id === selectedId && layer.visible) ?? null
   const acceptButton = selectedLayer
     ? {
@@ -292,13 +355,21 @@ export function Embed3Canvas(props: Props) {
           pointerRef.current = null
           setPointer(null)
           setDrawing(null)
+          strokeRef.current = null
+          setStroke(null)
         }}
       >
         <Layer imageSmoothingEnabled={!pixelated} listening={!panning && !spaceDown}>
           <Rect x={0} y={0} width={page.width} height={page.height} fill={palette.page} listening={false} />
           {base && <KonvaImage image={base} x={0} y={0} width={page.width} height={page.height} listening={false} />}
 
-          <SelectionImage url={selectionUrl} width={page.width} height={page.height} />
+          {tool === 'erase' && (
+            <SelectionImage url={rasterOverlayUrl} width={page.width} height={page.height} />
+          )}
+
+          {tool !== 'erase' && (
+            <SelectionImage url={selectionUrl} width={page.width} height={page.height} />
+          )}
 
           {showAnnotations &&
             annotations.map((box, index) => (
@@ -337,6 +408,30 @@ export function Embed3Canvas(props: Props) {
               stroke={palette.warn}
               strokeWidth={2}
               dash={[8, 5]}
+              strokeScaleEnabled={false}
+              listening={false}
+            />
+          )}
+
+          {tool === 'erase' && stroke && (
+            <Line
+              points={stroke.points.flatMap((point) => [point.x, point.y])}
+              stroke={palette.warn}
+              strokeWidth={stroke.radius * 2}
+              lineCap="round"
+              lineJoin="round"
+              opacity={0.45}
+              listening={false}
+            />
+          )}
+
+          {tool === 'erase' && pointer && !panning && !spaceDown && (
+            <Circle
+              x={pointer.x}
+              y={pointer.y}
+              radius={brushRadius}
+              stroke={palette.accent}
+              strokeWidth={1}
               strokeScaleEnabled={false}
               listening={false}
             />
@@ -383,7 +478,9 @@ export function Embed3Canvas(props: Props) {
               ? 'click paper to select · Alt subtracts · middle-drag pans'
               : tool === 'rect'
                 ? 'drag a rectangle · Alt subtracts · middle-drag pans'
-                : 'click to place text'}
+                : tool === 'erase'
+                  ? 'drag to erase raster edits · tinted areas are painted · middle-drag pans'
+                  : 'click to place text'}
         </span>
       </div>
 
@@ -474,9 +571,9 @@ function TextLayerNode({ page, layer, selected, interactive, onSelect, onMove }:
         width={width}
         height={height}
         fill={palette.warnSoft}
-        stroke={selected ? palette.accent : palette.warn}
-        strokeWidth={selected ? 2 : 1}
-        dash={[6, 4]}
+        stroke={layer.accepted ? palette.accent : palette.warn}
+        strokeWidth={selected ? 4 : 2}
+        dash={layer.accepted ? undefined : [6, 4]}
         strokeScaleEnabled={false}
         listening={interactive}
         draggable={interactive}
@@ -513,32 +610,19 @@ function TextLayerNode({ page, layer, selected, interactive, onSelect, onMove }:
         onClick={() => onSelect(layer.id)}
         onTap={() => onSelect(layer.id)}
       />
-      {selected && (
-        <Rect
-          x={left}
-          y={top}
-          width={layer.w}
-          height={layer.h}
-          stroke={palette.accent}
-          strokeWidth={1}
-          dash={[6, 4]}
-          strokeScaleEnabled={false}
-          listening={false}
-        />
-      )}
-      {!layer.accepted && !selected && (
-        <Rect
-          x={left}
-          y={top}
-          width={layer.w}
-          height={layer.h}
-          stroke={palette.warn}
-          strokeWidth={1}
-          dash={[3, 4]}
-          strokeScaleEnabled={false}
-          listening={false}
-        />
-      )}
+      {/* Every layer keeps a visible box: orange while unaccepted, blue once
+          accepted, and twice as thick for the selected layer. */}
+      <Rect
+        x={left}
+        y={top}
+        width={layer.w}
+        height={layer.h}
+        stroke={layer.accepted ? palette.accent : palette.warn}
+        strokeWidth={selected ? 4 : 2}
+        dash={layer.accepted ? undefined : [6, 4]}
+        strokeScaleEnabled={false}
+        listening={false}
+      />
     </>
   )
 }

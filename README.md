@@ -16,7 +16,7 @@ artifact:
 | 2 | **Align & Crop** (`/align`) | `scan/` | `cut/` | implemented |
 | 3 | Clean (`/clean`) | `cut/` | `clean/` | out of scope — use a Photoshop batch |
 | 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | local layout + OCR models, LLM translation |
-| 5b | **Embed v3** (`/embed3`) | `raw/` + `translate/` | `embed-v3/<page>.png` | selection cleanup, cached multi-font text, PNG only |
+| 5b | **Embed v3** (`/embed3`) | `raw/` + `translate/` | `embed-v3/<page>.png` | selection cleanup (colour or local models), erase brush, cached multi-font text, PNG only |
 | 6 | Organize (`/organize`) | `final/original/` | `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
 | 7 | Upload (`/upload`) | any folder under `final/` | platform image URLs / draft, or a browser handoff | Bilibili (API), Xiaohongshu and E-Hentai (browser) |
 
@@ -40,7 +40,8 @@ restores that selection.
 
 ```powershell
 .\run.ps1 install                # backend + frontend + local AI dependencies (auto CUDA/CPU)
-.\run.ps1 run                    # builds the UI if needed, serves 127.0.0.1:8030
+.\run.ps1 build                  # release frontend bundle in frontend\dist
+.\run.ps1 run                    # serves the built UI on 127.0.0.1:8030
 .\run.ps1 run --port 1234         # serves the built app on port 1234
 .\run.ps1 download_models        # prefetches all vision/OCR and four inpainting models
 ```
@@ -55,6 +56,13 @@ backend is reinstalled to match. The generative inpainting runtime remains
 CUDA-only; CPU PyTorch supports the direct inpainting and vision models.
 Model weights are not installed by this command: run `download_models`
 separately. Neither install nor download_models accepts port options.
+
+`build` produces the release frontend bundle (`npm run build`, i.e.
+`tsc -b && vite build`) in `frontend\dist` and needs only Node.js; it runs
+`npm ci` first when `node_modules` is missing. `run` never rebuilds an existing
+bundle — it serves `frontend\dist` as-is (building it once only when no build
+exists yet), so re-run `.\run.ps1 build` after changing the UI. `dev` always uses
+Vite directly and never builds.
 
 Development (auto-reload API + Vite HMR on http://127.0.0.1:5173):
 
@@ -73,7 +81,7 @@ command still starts the built app, and `.\dev.ps1` forwards to `.\run.ps1 dev`.
 Use `.\run.ps1 --help` for usage. Commands work from any current directory.
 The run/dev commands require the root `.venv` and backend dependencies (set up
 with `.\run.ps1 install`); they install frontend dependencies with `npm ci` only
-when `node_modules` is missing.
+when `node_modules` is missing. `build` needs only Node.js and no `.venv`.
 
 Then open a workspace: choose the project folder. Step 2 reads `scan/` (or image
 files directly in the folder); Step 4 reads images only from `raw/`. Pages are
@@ -380,14 +388,43 @@ only the selected font, never the other current style settings.
   old lettering inside the region is covered; *Rectangle* adds a dragged box.
   Repeated selections union;
   hold Alt to subtract. **Fill** paints the current selection on the raster layer
-  with either the sampled paper colour (default) or a chosen colour. The selection
+  with either the sampled paper colour (default) or a chosen colour, or fills it
+  with one of the four local text-removal models. The selection
   stays active after a fill until **Deselect**, exactly like a paint program.
   All fills are stored as a replayable op log in `embed-v3/<page>.json`, and the
   raster layer has its own opacity (select *Raster edits*, or click the percentage
   button on its row to cycle 100 % → 70 % → 0 %) that fades every fill back toward
-  the untouched scan.
+  the untouched scan. New pages start at **70 %**, so the original lettering stays
+  visible while you compare placement. The setting only affects the editor and
+  previews: PNG export always bakes the raster layer at 100 %.
   The fill history under *Raster edits* lets you hide, restore or delete individual
   fills; these changes also support undo/redo.
+- **Keyboard.** With no text field focused: `A` picks the select/move tool, `W` the
+  bubble selection, `M` the rectangle selection, `T` places new text, `E`/`5` the
+  erase brush, `1`–`5` stay
+  as aliases for the tool buttons, `L` cycles the raster layer opacity
+  (100 % → 70 % → 0 %) and `0` zooms to 100 % document size. `D` deselects the
+  focused text layer first; with nothing focused it clears the active selection
+  (same as **Deselect**). With a text layer
+  selected: `Z` switches vertical/horizontal, `+`/`-` step the font size by 6 px and
+  clamp it to multiples of 6 (blocks of held presses create one undo entry), the
+  arrow keys nudge (Shift = 10 px), and `Delete` removes the layer.
+- **Fill with a model.** *Fill with* selects either `Colour` or LaMa, AOT, RORem or
+  FLUX.2. A model fill runs as a background job: the selection becomes the mask
+  (inference adds 128 px of context around its bounding box but only the selected
+  pixels are written), and the result is stored as an immutable RGBA patch in
+  `embed-v3/patches/` together with the exact selection that produced it. Replay,
+  undo/redo and PNG export read that patch and never infer again. Availability
+  comes from `/api/inpaint/status` (unavailable models are disabled with the
+  reason); generative models take a seed. A model fill and smart-import cleanup
+  share one accelerator slot, so only one inference runs at a time.
+- **Erase brushes the raster layer.** The *Erase* tool shows a tint over every
+  pixel the raster layer currently covers, so painted areas are obvious; dragging
+  brushes them back to the source scan and the tint disappears there. Each stroke
+  is a normal raster-history entry (`erase: true`) with an immutable mask under
+  `embed-v3/masks/`, so it replays in order (a later fill paints over the erased
+  area again) and can be hidden, deleted, undone or redone. The brush radius is
+  set in document pixels (default 30) and follows the page zoom.
 - **Text layers are separate from pixels.** Every text layer has a font from the
   repository's `.fonts/` folder, size, colour, vertical/horizontal orientation,
   rotation, OpenType ligature switch, opacity and any number of border rings (fixed
@@ -411,7 +448,10 @@ only the selected font, never the other current style settings.
   size, small rotations and text colour. The character size is the source's em:
   glyph-ink bands are divided by the typical 0.88 ink/em ratio, so imported text
   comes out at the original size (the fit may only shrink it to stay inside the
-  balloon, and then bisects back to the largest size that fits).
+  balloon, and then bisects back to the largest size that fits). The resulting
+  font size, for both analyzed and basic box-fitted text, is rounded down to a
+  multiple of 6 px — the same grid the `+`/`-` hotkeys step on — so snapping can
+  never grow text past what was fitted.
   Chinese word segmentation (local `jieba`) and punctuation penalties guide line
   breaks; wrapping and font size are fitted together using the actual font's
   HarfBuzz/FreeType metrics. Explicit translation newlines remain unchanged; automatic
@@ -433,8 +473,8 @@ only the selected font, never the other current style settings.
   Basic typography preserves typed line breaks, uses black unrotated text, and
   fits the chosen font to the annotation box. Outside entries can opt into
   analysis, but artwork/screentones make the estimates less reliable.
-  Original-scan, mask-tint and cleaned-result previews are available; the blue
-  selected-region outline and mask tint are never exported.
+  The Preview menu offers the original scan or the cleaned result at 70 % (default)
+  or 100 % opacity under the proposed text; tint and guides are never exported.
   Cleanup can be accepted without importing its text. Bulk controls affect all
   entries, including entries hidden by the Pending/Warnings filters.
 - **Remove all text layers**, below New text / Smart import, confirms before
@@ -466,7 +506,9 @@ only the selected font, never the other current style settings.
   so reloading cannot show an older, pre-cleanup browser-cached image.
   Source scans are never modified.
 - **Model-based import cleanup** offers LaMa, AOT, RORem and FLUX.2 alongside
-  detected-color fill and None. Mask and color previews update automatically;
+  detected-color fill and None. Inside-balloon entries start with the proposed
+  colour cleanup checked; outside-balloon entries start at None. Mask and color
+  previews update automatically;
   an uncached model result requires **Generate cleanup** or **Generate all
   pending**. Model availability comes from `/api/inpaint/status`; missing models
   are disabled with a reason. Uniform-area solid prefill is optional. Generative
@@ -483,13 +525,14 @@ only the selected font, never the other current style settings.
   model or preview cache. The existing per-edit hide/delete controls work on model
   patches too. Review choices are session-local; resumable review routes and
   obsolete-asset garbage collection remain future work.
-- **Cleanup tint preview:** checking Apply cleanup highlights that entry's exact
-  proposed removal mask in blue — the eroded balloon interior, or the part of it
-  inside the entry's box when the balloon is shared — not just its text box or the
-  detected text areas. Multiple
-  checked entries show their union. **Show cleaned result** replaces the tint with
-  the actual proposed solid fills. Typography and import choices update the same
-  preview. Tint is preview-only and never enters a saved raster fill or PNG export.
+- **Import preview modes:** the dialog's Preview menu shows the untouched
+  **Original scan**, the **cleaned result at 70 % opacity + proposed text**
+  (default), or the **cleaned result at 100 % opacity + proposed text**. The
+  preview is read-only, renders at most 1600 px, and never starts a model. A spinner
+  next to the dialog title reports an in-flight preview update without changing the
+  header height. The REST preview route still supports requesting the union-tinted
+  mask view (`showCleaned: false`); the tint is preview-only and never enters a
+  saved fill or PNG export.
 - **Selection sources:** the layer list has **Selection · user**, plus child
   selections under each imported text for its text bounding box, detected text
   area(s), detected balloon(s) and suggested cleanup when available. They are
@@ -506,13 +549,17 @@ only the selected font, never the other current style settings.
   layers in documents saved before this feature). Selecting a layer shows a round
   button at the top-right corner of its bounding box: it displays ✕ while the
   layer is unaccepted and ✓ once accepted. Clicking it toggles the state — the
-  toggle is a normal document edit (autosave and undo/redo). Unaccepted layers
-  are marked with a thin dashed outline on the canvas and a ✕ badge in the layer
-  list; accepted layers show a green ✓ in the list. The editor always draws both.
+  toggle is a normal document edit (autosave and undo/redo). Every text layer draws
+  a box on the canvas: an orange dashed outline while unaccepted and a blue solid
+  outline once accepted, 2 px thick and 4 px while the layer is selected. The layer
+  list adds a ✕ badge for unaccepted layers and a green ✓ for accepted ones; the
+  editor always draws both.
 - **Export** writes `embed-v3/<page>.png` at full resolution, as grayscale when the
   scan has no colour (text and rings are desaturated to match). Only **accepted**
   visible text is rasterised; the background and raster fills are always included,
-  so unaccepted lettering survives only as LabelPlus data. Existing files are
+  and the raster layer is baked at **100 % opacity** regardless of the editor's
+  layer-opacity setting. Unaccepted lettering survives only as LabelPlus data.
+  Existing files are
   replaced only after confirmation; the export panel reports how many unaccepted
   layers will be left out. There is deliberately no PSD output here.
 - **Export LabelPlus** writes `embed-v3/labelplus.txt` for **all pages** in one
@@ -738,13 +785,16 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/embed3/pages/{id}/selection` | `{selection}` → tinted overlay URL and coverage |
 | GET | `/api/embed3/pages/{id}/selection/{hash}.png` | cached selection overlay |
 | POST | `/api/embed3/pages/{id}/fill` | `{color, selection?}` → append a raster fill |
+| POST | `/api/embed3/pages/{id}/fill-model` | `{model, selection?, seed?, prompt?, flatFill?}` → queue a local-model fill and store its patch |
+| POST | `/api/embed3/pages/{id}/erase` | `{points, radius}` → append an erase stroke that restores the source pixels |
+| GET | `/api/embed3/pages/{id}/raster-overlay?size=` | tinted PNG of the pixels the raster layer covers (erase tool) |
 | GET | `/api/embed3/fonts` | fonts found under `.fonts/` and their features |
 | GET | `/api/embed3/fonts/{id}/sample` | cached font sample PNG |
 | POST | `/api/embed3/pages/{id}/texts/{layer}/render` | rasterise and cache one text layer |
 | GET | `/api/embed3/pages/{id}/texts/{layer}.png` | cached text bitmap |
 | POST | `/api/embed3/pages/{id}/import-texts` | `{fontId, lineHeight?, overwrite?, preview?}`; immutable smart-layout proposal, warnings and snapshot mask sources |
 | POST | `/api/embed3/pages/{id}/import-texts/apply` | `{token, choices?, removeRaster?}`; atomically apply selected text and ready color/model cleanup (legacy `includeCleanup` supported) |
-| POST | `/api/embed3/pages/{id}/import-texts/preview` | `{token, choices, showCleaned?, removeRaster?, selectedId?, original?}`; content-keyed preview plus per-entry cleanup states and proposed layers; never starts model inference |
+| POST | `/api/embed3/pages/{id}/import-texts/preview` | `{token, choices, showCleaned?, removeRaster?, selectedId?, original?, cleanupOpacity?}`; content-keyed preview plus per-entry cleanup states and proposed layers; never starts model inference |
 | POST | `/api/embed3/pages/{id}/import-texts/generate` | `{token, choices, removeRaster?}`; queue cached model cleanup through the shared job progress/cancellation API |
 | GET | `/api/embed3/import-preview/{key}.jpg` | content-keyed page preview, at most 1600 px long edge |
 | GET | `/api/embed3/export/status` | which `embed-v3/` PNGs already exist, and how many unaccepted layers will be skipped |
@@ -794,7 +844,12 @@ The local inpainting tests cover mask tiling/merging, core-only compositing,
 the API contract, and the stable-diffusion.cpp command line for RORem and
 FLUX.2 Klein.
 Step 5b covers bubble flood fill with hole filling, selection union/subtraction,
-replayable fills, source-centred smart import with exact explicit line breaks, render-cache
+replayable fills, local-model fills with stored patches, erase strokes that restore
+the source, the erase-tool coverage tint, kind-aware import cleanup defaults,
+preview-only cleanup opacity, the 70 % default raster layer, opaque raster export,
+the 6 px import size
+grid, source-centred smart
+import with exact explicit line breaks, render-cache
 invalidation, rotation around the top-centre anchor, border rings and flattened
 PNG export. Step 6 covers grayscale detection/conversion, JPEG compression and size caps,
 `x`/`xc` pairing across extensions, split input priority, merge keep/run rules

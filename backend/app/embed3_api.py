@@ -16,12 +16,15 @@ from .embed3 import text as text_engine
 from .embed3.fonts import CACHE_ROOT, font_stamp, registry
 from .embed3.store import Embed3Store, EmptyRawDirectoryError, new_fill_id
 from .embed3.review import ImportReview
+from .inpaint import registry as inpaint_registry
 from .jobs import Jobs
 from .models import (
+    Embed3EraseRequest,
     Embed3ExportRequest,
     Embed3ExportStatus,
     Embed3FillOp,
     Embed3FillRequest,
+    Embed3ModelFillRequest,
     Embed3Font,
     Embed3Fonts,
     Embed3ImportRequest,
@@ -271,6 +274,70 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @router.post("/pages/{page_id}/fill-model")
+    def fill_model(page_id: str, request: Embed3ModelFillRequest) -> dict:
+        current = store()
+        _current, document = load(page_id)
+        chosen = request.selection if request.selection is not None else document.selection
+        if not chosen:
+            raise HTTPException(status_code=400, detail="create a selection before filling")
+        option = next(
+            (item for item in inpaint_registry.model_options() if item.id == request.model), None,
+        )
+        if option is None or not option.available:
+            raise HTTPException(
+                status_code=409,
+                detail=option.detail if option is not None and option.detail
+                else f"{request.model} is not available",
+            )
+        if not request.preserveSelection:
+            document.selection = list(chosen)
+            try:
+                current.save_document(page_id, document)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        def work(job) -> dict:
+            return current.inpaint_fill(
+                page_id, list(chosen), request.model,
+                seed=request.seed, prompt=request.prompt,
+                flat_fill=request.flatFill, job=job,
+            )
+
+        return jobs.submit("embed3-fill", work).snapshot()
+
+    @router.post("/pages/{page_id}/erase", response_model=Embed3PageDoc)
+    def erase(page_id: str, request: Embed3EraseRequest) -> dict:
+        current = store()
+        try:
+            document = current.erase_stroke(
+                page_id,
+                [(point.x, point.y) for point in request.points],
+                request.radius,
+            )
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return document.model_dump(exclude_none=True)
+
+    @router.get("/pages/{page_id}/raster-overlay")
+    def raster_overlay(
+        page_id: str, size: str = Query("hi", pattern="^(thumb|mid|hi)$"),
+    ) -> FileResponse:
+        current = store()
+        try:
+            target, _coverage, _pixels = current.raster_edit_preview(page_id, size)
+        except KeyError as exc:
+            raise unknown_page(page_id) from exc
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return FileResponse(
+            target,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=31536000"},
+        )
+
     # --------------------------------------------------------------- text
 
     @router.post("/pages/{page_id}/texts/{layer_id}/render", response_model=Embed3TextLayer)
@@ -334,7 +401,7 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
         try:
             result = ImportReview(store()).preview(
                 page_id, request.token, request.choices, request.showCleaned, request.removeRaster,
-                request.selectedId, request.original,
+                request.selectedId, request.original, request.cleanupOpacity,
             )
             return result.model_dump()
         except KeyError as exc:

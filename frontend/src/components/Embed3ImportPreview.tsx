@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Maximize2, Minus, Plus } from 'lucide-react'
+import { Loader2, Maximize2, Minus, Plus } from 'lucide-react'
 import {
   api, type Embed3ImportChoice, type Embed3ImportResult, type Embed3ImportPreviewResult,
   type InpaintModelOption, type Job,
@@ -31,11 +31,13 @@ function isModel(mode: Embed3ImportChoice['cleanupMode']) {
 export function Embed3ImportPreview({ result, busy, onCancel, onApply }: Props) {
   const [choices, setChoices] = useState<Embed3ImportChoice[]>(() => result.entries.map((entry) => ({
     id: entry.id, importText: true, useAnalysis: Boolean(entry.analyzed), applyCleanup: false,
-    cleanupMode: 'none', maskGrow: 0, seed: 0, prompt: '', flatFill: true,
+    // Inside balloons default to the proposed colour cleanup; outside text starts at None.
+    cleanupMode: entry.kind === 'inside_bubble' && entry.cleanup ? 'color' : 'none',
+    maskGrow: 0, seed: 0, prompt: '', flatFill: true,
   })))
   const [selectedId, setSelectedId] = useState(result.entries[0]?.id ?? '')
   const [filter, setFilter] = useState('all')
-  const [previewMode, setPreviewMode] = useState<'mask' | 'cleaned' | 'original'>('mask')
+  const [previewMode, setPreviewMode] = useState<'original' | 'cleaned70' | 'cleaned100'>('cleaned70')
   const [removeRaster, setRemoveRaster] = useState(false)
   const existingFills = result.document.fills.length
   const [url, setUrl] = useState(result.previewUrl)
@@ -144,8 +146,11 @@ export function Embed3ImportPreview({ result, busy, onCancel, onApply }: Props) 
     const timer = window.setTimeout(() => {
       setPreviewBusy(true)
       setError(null)
-      api.embed3PreviewImport(result.document.pageId, result.token, choices, previewMode === 'cleaned',
-        removeRaster, selectedId, previewMode === 'original')
+      api.embed3PreviewImport(
+        result.document.pageId, result.token, choices, previewMode !== 'original',
+        removeRaster, selectedId, previewMode === 'original',
+        previewMode === 'cleaned100' ? 1 : 0.7,
+      )
         .then((preview) => {
           if (!active) return
           setPreview(preview)
@@ -291,7 +296,17 @@ export function Embed3ImportPreview({ result, busy, onCancel, onApply }: Props) 
         <header className="shrink-0 border-b border-ink-700 px-5 py-3">
           <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
             <div className="min-w-0 flex-1">
-              <h2 id="smart-import-title" className="text-sm font-semibold text-ink-0">Smart import review</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 id="smart-import-title" className="text-sm font-semibold text-ink-0">Smart import review</h2>
+                {(previewBusy || imageBusy) && (
+                  <span role="status" aria-label="Updating preview" title="Updating preview">
+                    <Loader2 size={13} className="animate-spin text-ink-400" />
+                  </span>
+                )}
+                {previewMode !== 'original' && pending > 0 && (
+                  <span className="text-[11px] text-ink-500">{pending} pending cleanup(s) not shown</span>
+                )}
+              </div>
               <p className="mt-1 text-[12px] text-ink-400">
                 {result.created.length} new, {result.updated.length} re-laid out. Only your selected font and line
                 height are inherited. Inside text starts analyzed; outside text starts basic. Cleanup is opt-in.
@@ -304,14 +319,13 @@ export function Embed3ImportPreview({ result, busy, onCancel, onApply }: Props) 
                 <select aria-label="Preview mode" value={previewMode} disabled={busy} className={controlClass}
                   onChange={(event) => { setPreviewBusy(true); setPreviewMode(event.target.value as typeof previewMode) }}>
                   <option value="original">Original scan</option>
-                  <option value="mask">Selected masks + proposed text</option>
-                  <option value="cleaned">Cleaned result + proposed text</option>
+                  <option value="cleaned70">Cleaned result 70% opaque + proposed text</option>
+                  <option value="cleaned100">Cleaned result 100% opaque + proposed text</option>
                 </select>
               </label>
               <p className="mt-1 text-[11px] text-ink-500">
-                Blue outlines mark the selected region; tint and outlines are never exported.
-                {previewMode === 'cleaned' && pending > 0 && ` ${pending} pending cleanup(s) are not shown yet.`}
-                {(previewBusy || imageBusy) && ' Updating preview…'}
+                Preview only; nothing here is saved or exported. The proposed text is drawn over
+                the selected cleanup.
               </p>
               <label className="mt-2 flex items-center gap-2 text-[12px] text-ink-300">
                 <input type="checkbox" checked={removeRaster} disabled={busy || !existingFills}

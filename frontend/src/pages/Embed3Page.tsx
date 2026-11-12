@@ -12,6 +12,8 @@ import {
   type Embed3SelectionPreview,
   type Embed3TextLayer,
   type Embed3WorkspaceInfo,
+  type InpaintModelId,
+  type InpaintModelOption,
   type Job,
 } from '../api'
 import { ConfirmOverwrite } from '../components/ConfirmOverwrite'
@@ -20,7 +22,7 @@ import { Embed3Canvas, type Embed3Tool } from '../components/Embed3Canvas'
 import { Embed3Filmstrip } from '../components/Embed3Filmstrip'
 import { Embed3Landing } from '../components/Embed3Landing'
 import { Embed3ImportPreview } from '../components/Embed3ImportPreview'
-import { Embed3LayersPanel, RASTER_LAYER_ID } from '../components/Embed3LayersPanel'
+import { Embed3LayersPanel, RASTER_LAYER_ID, RASTER_OPACITY_STEPS } from '../components/Embed3LayersPanel'
 import { Embed3Sidebar } from '../components/Embed3Sidebar'
 import type { TextStyleValues } from '../components/Embed3StyleFields'
 import { Embed3TopBar } from '../components/Embed3TopBar'
@@ -112,8 +114,14 @@ export function Embed3Page() {
   const [lastStyle, setLastStyle] = useState<TextStyle | null>(() => readStoredStyle())
   const [tolerance, setTolerance] = useState(10)
   const [grow, setGrow] = useState(2)
+  const [brushRadius, setBrushRadius] = useState(30)
+  const [zoomScale, setZoomScale] = useState(1)
+  const [zoomToken, setZoomToken] = useState(0)
   const [fillColor, setFillColor] = useState('#ffffff')
   const [useSample, setUseSample] = useState(true)
+  const [fillMode, setFillMode] = useState<'color' | InpaintModelId>('color')
+  const [fillSeed, setFillSeed] = useState(0)
+  const [inpaintModels, setInpaintModels] = useState<InpaintModelOption[]>([])
   const [selectionPreview, setSelectionPreview] = useState<Embed3SelectionPreview | null>(null)
   const [selectionBusy, setSelectionBusy] = useState(false)
   const [temporarySelection, setTemporarySelection] = useState<{ pageId: string; source: Embed3SelectionSource } | null>(null)
@@ -151,6 +159,7 @@ export function Embed3Page() {
   const renderFailures = useRef<Set<string>>(new Set())
   const fillsDirty = useRef(false)
   const opacityCommitAt = useRef(0)
+  const fontStepAt = useRef(0)
   const currentIdRef = useRef<string | null>(null)
   const page = info?.pages.find((item) => item.id === currentId) ?? null
   const document = currentId ? documents[currentId] ?? null : null
@@ -378,6 +387,12 @@ export function Embed3Page() {
         if (alive && !status.fontReady) notify('error', status.message)
       })
       .catch(() => undefined)
+    api
+      .inpaintStatus()
+      .then((status) => {
+        if (alive) setInpaintModels(status.models)
+      })
+      .catch(() => undefined)
     return () => {
       alive = false
     }
@@ -580,6 +595,34 @@ export function Embed3Page() {
     setSelectionBusy(false)
   }, [commit, currentId])
 
+  const runJob = useCallback(async (starter: () => Promise<Job>) => {
+    let started: Job
+    try {
+      started = await starter()
+    } catch (cause) {
+      notify('error', cause instanceof Error ? cause.message : String(cause))
+      return null
+    }
+    setJob(started)
+    const finished = await new Promise<Job>((resolve) => {
+      const timer = window.setInterval(async () => {
+        try {
+          const latest = await api.job(started.id)
+          setJob(latest)
+          if (['done', 'error', 'cancelled'].includes(latest.status)) {
+            window.clearInterval(timer)
+            resolve(latest)
+          }
+        } catch {
+          window.clearInterval(timer)
+          resolve(started)
+        }
+      }, JOB_POLL)
+    })
+    if (finished.status === 'error') notify('error', finished.errors[0] ?? 'job failed')
+    return finished
+  }, [notify])
+
   const fillSelection = useCallback(async () => {
     const pageId = currentId
     const current = pageId ? docsRef.current[pageId] : null
@@ -597,11 +640,38 @@ export function Embed3Page() {
     history.future = []
     setHistoryTick((value) => value + 1)
     const snapshotRevision = revision.current[pageId] ?? 0
+    const modelFill = fillMode !== 'color'
     mutationRef.current = true
     setSelectionBusy(true)
     try {
-      const color = useSample ? 'sample' : fillColor
       await enqueue(() => api.saveEmbed3Page(current))
+      if (modelFill) {
+        const finished = await runJob(() => api.embed3FillModel(pageId, {
+          model: fillMode,
+          selection,
+          preserveSelection: Boolean(temporary),
+          seed: fillSeed,
+        }))
+        if (finished?.status !== 'done') return
+        const saved = await enqueue(() => api.embed3Page(pageId))
+        revision.current[pageId] = (revision.current[pageId] ?? 0) + 1
+        const latest = docsRef.current[pageId]
+        if ((revision.current[pageId] ?? 0) - 1 === snapshotRevision || !latest) {
+          setDocLocal(pageId, saved)
+          setDirtyIds((state) => ({ ...state, [pageId]: false }))
+          syncPageInfo(pageId, saved)
+          void previewSelection(pageId, saved.selection)
+        } else {
+          // Text typed while the model ran: keep it and take only the pixels.
+          const merged = { ...latest, fills: saved.fills }
+          setDocLocal(pageId, merged)
+          syncPageInfo(pageId, merged)
+          void previewSelection(pageId, merged.selection)
+        }
+        setPreviewVersions((state) => ({ ...state, [pageId]: (state[pageId] ?? 0) + 1 }))
+        return
+      }
+      const color = useSample ? 'sample' : fillColor
       const filled = await enqueue(() => api.embed3Fill(pageId, color, selection, Boolean(temporary)))
       revision.current[pageId] = (revision.current[pageId] ?? 0) + 1
       const latest = docsRef.current[pageId]
@@ -628,17 +698,61 @@ export function Embed3Page() {
   }, [
     enqueue,
     fillColor,
+    fillMode,
+    fillSeed,
     historyFor,
     notify,
     previewSelection,
+    runJob,
     setDocLocal,
     syncPageInfo,
     useSample,
     currentId,
   ])
 
+  const eraseStroke = useCallback(async (points: { x: number; y: number }[], radius: number) => {
+    const pageId = currentId
+    const current = pageId ? docsRef.current[pageId] : null
+    if (!pageId || !current || !points.length) return
+    if (job && ['queued', 'running'].includes(job.status)) {
+      notify('info', 'Wait for the running job to finish before erasing.')
+      return
+    }
+    const history = historyFor(pageId)
+    history.past.push(cloneDoc(current))
+    if (history.past.length > HISTORY_LIMIT) history.past.shift()
+    history.future = []
+    setHistoryTick((value) => value + 1)
+    const snapshotRevision = revision.current[pageId] ?? 0
+    mutationRef.current = true
+    try {
+      await enqueue(() => api.saveEmbed3Page(current))
+      const erased = await enqueue(() => api.embed3Erase(pageId, points, radius))
+      revision.current[pageId] = (revision.current[pageId] ?? 0) + 1
+      const latest = docsRef.current[pageId]
+      if ((revision.current[pageId] ?? 0) - 1 === snapshotRevision || !latest) {
+        setDocLocal(pageId, erased)
+        setDirtyIds((state) => ({ ...state, [pageId]: false }))
+        syncPageInfo(pageId, erased)
+        void previewSelection(pageId, erased.selection)
+      } else {
+        // Keep text typed while the stroke was saving; take only the fill log.
+        const merged = { ...latest, fills: erased.fills }
+        setDocLocal(pageId, merged)
+        syncPageInfo(pageId, merged)
+        void previewSelection(pageId, merged.selection)
+      }
+      setPreviewVersions((state) => ({ ...state, [pageId]: (state[pageId] ?? 0) + 1 }))
+    } catch (cause) {
+      notify('error', cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      mutationRef.current = false
+      setMutationTick((value) => value + 1)
+    }
+  }, [currentId, enqueue, historyFor, job, notify, previewSelection, setDocLocal, syncPageInfo])
+
   const changeText = useCallback(
-    (layerId: string, patch: Partial<Embed3TextLayer>) => {
+    (layerId: string, patch: Partial<Embed3TextLayer>, record = true) => {
       if (!currentId) return
       const current = docsRef.current[currentId]
       if (!current) return
@@ -653,9 +767,26 @@ export function Embed3Page() {
       commit(currentId, (documentState) => ({
         ...documentState,
         texts: documentState.texts.map((layer) => (layer.id === layerId ? nextLayer : layer)),
-      }))
+      }), record)
     },
     [commit, currentId],
+  )
+
+  // Hotkey font stepping: 6 px increments snapped to multiples of 6; one history
+  // entry per held-key burst.
+  const stepFontSize = useCallback(
+    (layer: Embed3TextLayer, direction: number) => {
+      const size = direction > 0
+        ? Math.ceil((layer.fontSize + 0.001) / 6) * 6
+        : Math.floor((layer.fontSize - 0.001) / 6) * 6
+      const next = Math.max(6, size)
+      if (Math.abs(next - layer.fontSize) < 0.001) return
+      const now = Date.now()
+      const record = now - fontStepAt.current > 800
+      fontStepAt.current = now
+      changeText(layer.id, { fontSize: next }, record)
+    },
+    [changeText],
   )
 
   const moveText = useCallback(
@@ -764,6 +895,16 @@ export function Embed3Page() {
     },
     [commit, currentId],
   )
+
+  const cycleRasterOpacity = useCallback(() => {
+    if (!currentId) return
+    const current = docsRef.current[currentId]
+    if (!current) return
+    const index = RASTER_OPACITY_STEPS.findIndex(
+      (step) => Math.abs(step - current.rasterOpacity) < 0.02,
+    )
+    changeRasterOpacity(RASTER_OPACITY_STEPS[(index + 1) % RASTER_OPACITY_STEPS.length])
+  }, [changeRasterOpacity, currentId])
 
   const toggleVisible = useCallback(
     (layerId: string) => {
@@ -957,34 +1098,6 @@ export function Embed3Page() {
     await chain.current.catch(() => undefined)
   }, [dirtyIds, savePage])
 
-  const runJob = useCallback(async (starter: () => Promise<Job>) => {
-    let started: Job
-    try {
-      started = await starter()
-    } catch (cause) {
-      notify('error', cause instanceof Error ? cause.message : String(cause))
-      return null
-    }
-    setJob(started)
-    const finished = await new Promise<Job>((resolve) => {
-      const timer = window.setInterval(async () => {
-        try {
-          const latest = await api.job(started.id)
-          setJob(latest)
-          if (['done', 'error', 'cancelled'].includes(latest.status)) {
-            window.clearInterval(timer)
-            resolve(latest)
-          }
-        } catch {
-          window.clearInterval(timer)
-          resolve(started)
-        }
-      }, JOB_POLL)
-    })
-    if (finished.status === 'error') notify('error', finished.errors[0] ?? 'job failed')
-    return finished
-  }, [notify])
-
   const startExport = useCallback(
     async (overwrite: boolean) => {
       if (!info || !page) return
@@ -1138,14 +1251,87 @@ export function Embed3Page() {
         nudge(0, event.shiftKey ? 10 : 1)
         return
       }
+      const plain = !mod && !event.altKey
+      const selectedLayer = document?.texts.find((layer) => layer.id === selectedId) ?? null
+      if (plain && selectedLayer) {
+        if (event.key === 'z' || event.key === 'Z') {
+          event.preventDefault()
+          changeText(selectedLayer.id, { vertical: !selectedLayer.vertical })
+          return
+        }
+        if (event.key === '+' || event.key === '=') {
+          event.preventDefault()
+          stepFontSize(selectedLayer, 1)
+          return
+        }
+        if (event.key === '-' || event.key === '_') {
+          event.preventDefault()
+          stepFontSize(selectedLayer, -1)
+          return
+        }
+      }
+      if (plain) {
+        if (event.key === 'a' || event.key === 'A') {
+          setTool('select')
+          return
+        }
+        if (event.key === 'd' || event.key === 'D') {
+          // Deselect the focused object first; a second press clears the mask selection.
+          if (selectedId) setSelectedId(null)
+          else deselect()
+          return
+        }
+        if (event.key === 'm' || event.key === 'M') {
+          setTool('rect')
+          return
+        }
+        if (event.key === 'w' || event.key === 'W') {
+          setTool('bubble')
+          return
+        }
+        if (event.key === 't' || event.key === 'T') {
+          setTool('text')
+          return
+        }
+        if (event.key === 'e' || event.key === 'E') {
+          setTool('erase')
+          return
+        }
+        if (event.key === '0') {
+          event.preventDefault()
+          setZoomScale(1)
+          setZoomToken((token) => token + 1)
+          return
+        }
+        if (event.key === 'l' || event.key === 'L') {
+          cycleRasterOpacity()
+          return
+        }
+      }
+      // Digits remain aliases for the tool buttons.
       if (event.key === '1') setTool('select')
       if (event.key === '2') setTool('bubble')
       if (event.key === '3') setTool('rect')
       if (event.key === '4') setTool('text')
+      if (event.key === '5') setTool('erase')
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [deleteSelected, document, importing, importPreview, removeTextsPageId, nudge, redo, selectedId, undo])
+  }, [
+    changeText,
+    cycleRasterOpacity,
+    deleteSelected,
+    deselect,
+    document,
+    importing,
+    importPreview,
+    nudge,
+    redo,
+    removeTextsPageId,
+    selectedId,
+    stepFontSize,
+    undo,
+  ])
 
   const pickFolder = async () => {
     setOpening(true)
@@ -1279,7 +1465,18 @@ export function Embed3Page() {
               showAnnotations={showAnnotations}
               annotations={annotations}
               selectionUrl={selectionPreview?.url ?? null}
+              rasterOverlayUrl={tool === 'erase'
+                ? api.embed3RasterOverlayUrl(
+                    page.id,
+                    'hi',
+                    previewVersions[page.id] ?? 0,
+                    `${page.sourceVersion}:${document.rasterVersion}`,
+                  )
+                : null}
               tool={tool}
+              brushRadius={brushRadius}
+              zoomScale={zoomScale}
+              zoomToken={zoomToken}
               selectedId={selectedId}
               onSelect={setSelectedId}
               onMoveText={moveText}
@@ -1309,6 +1506,7 @@ export function Embed3Page() {
                 })
               }
               onPlaceText={addTextAt}
+              onEraseStroke={(points, radius) => void eraseStroke(points, radius)}
             />
             {(error || pageError) && (
               <div className="absolute left-3 right-3 top-3 rounded border border-red-500/40 bg-red-500/10 px-3 py-2 text-[11px] text-red-200 light:text-red-700">
@@ -1340,17 +1538,26 @@ export function Embed3Page() {
             defaultStyle={effectiveStyle()}
             selectionPreview={selectionPreview}
             selectionBusy={selectionBusy}
+            tool={tool}
+            brushRadius={brushRadius}
             tolerance={tolerance}
             grow={grow}
             fillColor={fillColor}
             useSample={useSample}
+            fillMode={fillMode}
+            fillSeed={fillSeed}
+            fillBusy={Boolean(job && ['queued', 'running'].includes(job.status))}
+            models={inpaintModels}
             busy={saving || Boolean(renderingId) || renderingAll || importing}
             textBusy={importing}
             renderingId={renderingId}
             onTolerance={setTolerance}
             onGrow={setGrow}
+            onBrushRadius={setBrushRadius}
             onFillColor={setFillColor}
             onUseSample={setUseSample}
+            onFillMode={setFillMode}
+            onFillSeed={setFillSeed}
             onFill={() => void fillSelection()}
             onDeselect={deselect}
             onRasterOpacity={changeRasterOpacity}

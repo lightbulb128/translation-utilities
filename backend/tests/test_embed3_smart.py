@@ -30,6 +30,13 @@ def font_id() -> str:
     return font.id
 
 
+def set_opaque(store: Embed3Store, document=None) -> None:
+    """Saved documents default to 70% opacity; these assertions check fill pixels."""
+    document = document or store.load_document("01")
+    document.rasterOpacity = 1.0
+    store.save_document("01", document)
+
+
 def fixture_page(root: Path, *, inverse: bool = False) -> Embed3Store:
     (root / "raw").mkdir()
     paper, ink = ("black", "white") if inverse else ("white", "black")
@@ -327,6 +334,7 @@ def test_preview_is_non_destructive_and_cleanup_replays_after_detection_is_clear
     assert tuple(before[135, 135]) == (0, 0, 0)
     applied = store.apply_import("01", result.token, True)
     assert len(applied.document.fills) == 1
+    set_opaque(store, applied.document)
     clear_detection(TranslateStore(tmp_path), "01")
     reloaded = Embed3Store(tmp_path)
     filled = np.asarray(reloaded.apply_fills("01"))
@@ -474,6 +482,7 @@ def test_cleanup_can_be_applied_without_importing_text(tmp_path: Path) -> None:
     applied = store.apply_import("01", result.token, False, [choice])
     assert not applied.document.texts and not applied.created
     assert len(applied.document.fills) == 1
+    set_opaque(store, applied.document)
     assert tuple(np.asarray(store.apply_fills("01"))[135, 135]) == (255, 255, 255)
 
 
@@ -494,6 +503,7 @@ def test_cleanup_repaints_glyphs_the_detected_text_mask_missed(tmp_path: Path) -
     result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
     choice = Embed3ImportChoice(id=result.entries[0].id, importText=False, applyCleanup=True)
     store.apply_import("01", result.token, False, [choice])
+    set_opaque(store)
     filled = np.asarray(store.apply_fills("01"))
     assert tuple(filled[140, 135]) == (255, 255, 255)
     assert tuple(filled[305, 135]) == (255, 255, 255)
@@ -579,6 +589,7 @@ def test_exact_cleanup_tint_is_preview_only(tmp_path: Path) -> None:
     choices[0].applyCleanup = True
     applied = store.apply_import("01", result.token, False, choices)
     assert not applied.document.texts
+    set_opaque(store, applied.document)
     assert tuple(np.asarray(store.apply_fills("01"))[135, 135]) == (255, 255, 255)
 
 
@@ -642,6 +653,7 @@ def test_shared_balloon_allows_safe_disjoint_cleanups(tmp_path: Path) -> None:
     ]
     applied = store.apply_import("01", result.token, False, choices)
     assert len(applied.document.texts) == 2 and len(applied.document.fills) == 1
+    set_opaque(store, applied.document)
     pixels = np.asarray(store.apply_fills("01"))
     assert tuple(pixels[135, 135]) == (255, 255, 255)
     assert tuple(pixels[135, 181]) == (0, 0, 0)
@@ -803,6 +815,7 @@ def test_review_model_generation_is_explicit_cached_and_persistent(tmp_path: Pat
     assert patch is not None and patch.model == model and patch.seed == 19
     assert store.patch_asset_path(patch.key).is_file()
     assert store.page("01").path.read_bytes() == source_bytes
+    set_opaque(store, applied.document)
 
     # Neither a cold replay nor export depends on the disposable preview cache.
     shutil.rmtree(tmp_path / ".cache" / "embed-v3")
@@ -1073,3 +1086,68 @@ def test_review_failed_or_pre_cancelled_generation_keeps_plan_retryable(tmp_path
     monkeypatch.setattr(inpaint_registry, "remove_mask", lambda image, *args: image.copy())
     review.generate("01", result.token, [choice], False, Job("test"))
     assert review.preview("01", result.token, [choice], True).states[0].status == "ready"
+
+def test_import_default_cleanup_applies_inside_balloons_only() -> None:
+    from app.models import (
+        Embed3FillOp, Embed3ImportEntry, Embed3ImportResult, Embed3PageDoc, Embed3TextLayer,
+    )
+
+    layer = Embed3TextLayer(id="text-1", anchorX=10, y=20, text="你好")
+    inside = Embed3ImportEntry(id="in", order=0, kind="inside_bubble", basic=layer)
+    outside = Embed3ImportEntry(
+        id="out", order=1, kind="outside_bubble", basic=layer.model_copy(deep=True),
+    )
+    inside.cleanup = Embed3FillOp(id="fill-in")
+    outside.cleanup = Embed3FillOp(id="fill-out")
+    result = Embed3ImportResult(
+        created=[], updated=[],
+        document=Embed3PageDoc(pageId="01", sourceFile="01.png"),
+        entries=[inside, outside],
+    )
+
+    default = ImportReview.choices(result, None, include_cleanup=True)
+    assert [choice.applyCleanup for choice in default] == [True, False]
+    assert [choice.id for choice in default] == ["in", "out"]
+
+def test_preview_api_uses_the_requested_cleanup_opacity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+
+    fixture_page(tmp_path)
+    monkeypatch.setitem(main._state, "workspace", Workspace(tmp_path))
+    client = TestClient(main.app)
+    proposal = client.post(
+        "/api/embed3/pages/01/import-texts", json={"fontId": font_id(), "preview": True},
+    ).json()
+    choice = {"id": proposal["entries"][0]["id"], "importText": False, "applyCleanup": True}
+
+    def preview(opacity: float) -> np.ndarray:
+        response = client.post("/api/embed3/pages/01/import-texts/preview", json={
+            "token": proposal["token"], "choices": [choice],
+            "showCleaned": True, "cleanupOpacity": opacity,
+        })
+        assert response.status_code == 200, response.text
+        image = client.get(response.json()["url"])
+        assert image.status_code == 200
+        with Image.open(io.BytesIO(image.content)) as opened:
+            return np.asarray(opened.convert("RGB"))
+
+    opaque = preview(1.0)
+    blended = preview(0.7)
+    assert int(opaque[135, 135].min()) > 240
+    assert 150 <= int(blended[135, 135].min()) <= 200
+    # The 100% preview is fully opaque, so it cannot equal the 70% one.
+    assert not np.array_equal(opaque, blended)
+
+def test_imported_font_sizes_land_on_the_6px_grid(tmp_path: Path) -> None:
+    store = fixture_page(tmp_path)
+    result = store.prepare_import("01", Embed3ImportRequest(fontId=font_id()))
+    entry = result.entries[0]
+    assert entry.basic.fontSize % 6 == 0
+    assert entry.analyzed is not None and entry.analyzed.fontSize % 6 == 0
+    # Snapping down never grows fitted text, so the box fit stays valid.
+    assert smart.snap_font_size(40) == 36
+    assert smart.snap_font_size(42) == 42
+    assert smart.snap_font_size(5) == 5
+    assert smart.snap_font_size(4) == 4

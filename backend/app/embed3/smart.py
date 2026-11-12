@@ -6,6 +6,7 @@ import math
 import threading
 import unicodedata
 from dataclasses import dataclass
+from typing import Callable
 
 import cv2
 import jieba
@@ -26,6 +27,22 @@ DEFAULT_LINE_HEIGHT = 1.2
 # faces the median column/row band is 0.88 em (10th percentile 0.81), so dividing
 # by this ratio turns the measured band back into a font size.
 INK_TO_EM = 0.88
+# Imported sizes follow the editor's 6 px font-size steps, so analyzed and
+# box-fitted text always lands on the same grid the +/- hotkeys use.
+SIZE_STEP = 6
+
+
+def snap_font_size(size: float) -> float:
+    """Largest multiple of 6 that does not exceed ``size``.
+
+    Fitted sizes are upper bounds (they are the largest value whose ink fits), so
+    rounding down keeps the result inside the balloon; sizes below one step stay
+    as they are.
+    """
+    size = max(text_engine.MIN_FONT_SIZE, float(size))
+    if size < SIZE_STEP:
+        return size
+    return float(int(size // SIZE_STEP) * SIZE_STEP)
 
 
 @dataclass
@@ -249,6 +266,8 @@ def basic_text(
         if block.width <= bubble.box.w and block.height <= bubble.box.h or size <= text_engine.MIN_FONT_SIZE:
             break
         size = max(text_engine.MIN_FONT_SIZE, size * 0.9)
+    size = snap_font_size(size)
+    block = text_engine.render(face, value, size=size, vertical=vertical, line_height=line_height)
     return Embed3TextLayer(
         id="", bubbleId=bubble.id, fontId=face.info.id, text=value, fontSize=size,
         vertical=vertical, anchorX=bubble.box.x + bubble.box.w / 2,
@@ -424,8 +443,22 @@ def fit_text(face: FontFace, bubble: TranslateBubble, analysis: Analysis) -> Emb
         if score < fitted_score:
             fitted, fitted_score = layer, score
     if fitted is not None:
-        return fitted
+        return _snapped_layer(place, fitted)
     if best is None:
         raise ValueError(f"could not fit region {bubble.id}")
     analysis.warnings.append("Text does not fit the safe area even at minimum size; manual adjustment required.")
-    return best
+    return _snapped_layer(place, best)
+
+
+def _snapped_layer(
+    place: Callable[[float, str], Embed3TextLayer | None], layer: Embed3TextLayer,
+) -> Embed3TextLayer:
+    """Re-place a fitted layer at the nearest lower 6 px size, keeping its centre."""
+    snapped = snap_font_size(layer.fontSize)
+    if snapped >= layer.fontSize:
+        return layer
+    replacement = place(snapped, layer.text)
+    if replacement is not None:
+        return replacement
+    layer.fontSize = snapped
+    return layer

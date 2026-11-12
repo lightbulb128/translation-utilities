@@ -71,7 +71,11 @@ def flatten(
 def export_page(store, page_id: str) -> dict:
     page = store.page(page_id)
     document = store.load_document(page_id)
-    canvas, rendered = flatten(store, page, document, accepted_only=True)
+    # The layer opacity is an editing aid for comparing against the scan; exports
+    # always bake the raster fills at 100 %. `model_copy(update=...)` keeps the
+    # shared text layers, so a render performed here is still persisted below.
+    export_document = document.model_copy(update={"rasterOpacity": 1.0})
+    canvas, rendered = flatten(store, page, export_document, accepted_only=True)
     if rendered:
         store.save_document(page_id, document)
     target = store.export_path(page_id)

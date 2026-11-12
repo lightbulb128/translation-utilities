@@ -25,6 +25,7 @@ def test_launcher_help_from_another_directory(script: str, tmp_path: Path) -> No
     )
     assert result.returncode == 0, result.stderr
     assert "install" in result.stdout
+    assert "build" in result.stdout
     assert "download_models" in result.stdout
     assert "--api-port" in result.stdout
 
@@ -43,6 +44,8 @@ def test_launcher_help_from_another_directory(script: str, tmp_path: Path) -> No
         (["download_models", "--port", "1234"], "does not accept port"),
         (["install", "--port", "1234"], "does not accept port"),
         (["install", "--api-port", "1234"], "does not accept port"),
+        (["build", "--port", "1234"], "does not accept port"),
+        (["build", "--api-port", "1234"], "does not accept port"),
         (["dev", "--port", "1234", "--api-port", "1234"], "must be different"),
     ],
 )
@@ -207,3 +210,77 @@ def test_install_reports_missing_tools(installer: SimpleNamespace, missing: str)
     assert result.returncode != 0
     assert f"{'Python' if missing == 'python' else 'npm'} is missing" in result.stderr
     assert calls == []
+
+
+@pytest.fixture
+def builder(tmp_path: Path) -> SimpleNamespace:
+    root = tmp_path / "repo with spaces"
+    root.mkdir()
+    shutil.copy2(ROOT / "run.ps1", root / "run.ps1")
+    frontend = root / "frontend"
+    frontend.mkdir()
+    log = tmp_path / "commands.jsonl"
+    harness = tmp_path / "build.ps1"
+    harness.write_text(
+        r"""
+$ErrorActionPreference = 'Stop'
+function npm {
+    @{arguments=@($args); cwd="$pwd"} |
+        ConvertTo-Json -Compress | Add-Content -LiteralPath $env:BUILD_TEST_LOG
+    if ($args[0] -eq $env:BUILD_TEST_FAIL) { $global:LASTEXITCODE = 9; return }
+    $global:LASTEXITCODE = 0
+}
+function Get-Command {
+    param([string]$Name, [string]$ErrorAction)
+    if ($Name -eq 'npm') { return [pscustomobject]@{ Name = 'npm' } }
+    Microsoft.PowerShell.Core\Get-Command -Name $Name -ErrorAction SilentlyContinue
+}
+& $env:BUILD_TEST_LAUNCHER build
+""",
+        encoding="utf-8",
+    )
+
+    def run(with_dependencies: bool = False, fail: str = "") -> tuple[subprocess.CompletedProcess[str], list[dict]]:
+        if with_dependencies:
+            (frontend / "node_modules").mkdir()
+        result = subprocess.run(
+            [POWERSHELL, "-NoProfile", "-File", str(harness)],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "BUILD_TEST_LOG": str(log),
+                "BUILD_TEST_LAUNCHER": str(root / "run.ps1"),
+                "BUILD_TEST_FAIL": fail,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return result, calls
+
+    return SimpleNamespace(run=run, root=root, frontend=frontend)
+
+
+def test_build_uses_installed_dependencies(builder: SimpleNamespace) -> None:
+    result, calls = builder.run(with_dependencies=True)
+    assert result.returncode == 0, result.stderr
+    assert [call["arguments"] for call in calls] == [["run", "build"]]
+    assert calls[0]["cwd"] == str(builder.frontend)
+    assert "Frontend build ready" in result.stdout
+
+
+def test_build_installs_missing_dependencies(builder: SimpleNamespace) -> None:
+    result, calls = builder.run()
+    assert result.returncode == 0, result.stderr
+    assert [call["arguments"] for call in calls] == [["ci"], ["run", "build"]]
+    assert {call["cwd"] for call in calls} == {str(builder.frontend)}
+
+
+@pytest.mark.parametrize("fail", ["ci", "run"])
+def test_build_stops_on_failure(builder: SimpleNamespace, fail: str) -> None:
+    result, calls = builder.run(fail=fail)
+    assert result.returncode != 0
+    assert "failed (exit 9)" in result.stderr
+    assert "Frontend build ready" not in result.stdout
+    assert calls[-1]["arguments"][0] == fail

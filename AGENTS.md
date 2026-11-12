@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-12 (Photoshop plugin migrated to shared local inpainting)
+Last updated: 2026-11-12 (Embed v3 export bakes 100% raster opacity; A/D hotkeys, 6 px analysis grid, always-on text borders)
 
 ## What this is
 
@@ -39,12 +39,13 @@ chrome carries no step numbers (the numbering above is documentation only).
 
 ```powershell
 .\run.ps1 install             # backend + frontend + local AI deps; auto CUDA 12.8/CPU
-.\run.ps1 run --port 8030      # build UI if needed, serve 127.0.0.1:8030 (default)
+.\run.ps1 build               # release frontend bundle (tsc -b && vite build) into frontend/dist
+.\run.ps1 run --port 8030      # serve the built UI; rebuilds only when dist is missing
 .\run.ps1 dev --port 5173      # Vite UI; --api-port 8000 controls API + proxy
 .\run.ps1 download_models     # prefetch all vision/OCR and four inpainting models
 .\dev.ps1                     # compatibility wrapper for run.ps1 dev
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (301 collected; known launcher failure below)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (316 collected; known launcher failure below)
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
@@ -93,7 +94,8 @@ backend/app/
   upload_api.py   step 7 /api/upload routes (router mounted by main.py)
   embed3/       step 5b: fonts.py (inventory/faces), text.py (HarfBuzz layout),
                review.py (editable import resolution, mask/model cache and jobs),
-               raster.py (selections/fills), store.py (documents/caches),
+               generate.py (shared accelerator lock + effective inpaint options),
+               raster.py (selections/fills/erase replay), store.py (documents/caches),
                render.py (flatten + PNG export), smart.py (source analysis,
                segmented wrapping and font-metric fitting),
                labelplus.py (unaccepted-text export)
@@ -230,12 +232,31 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   settings. The text settings never disappear: with no text layer selected they
   edit the default style used by `New text`; smart import uses only its font. Bubble and
   rectangle
-  selections union (Alt subtracts) and `Fill` paints the *current* selection; the
-  selection survives a fill until `Deselect`. Fills are stored as a replayable op
+  selections union (Alt subtracts) and `Fill` paints the *current* selection with
+  the sampled/chosen colour or one of the four local models; the
+  selection survives a fill until `Deselect`. A model fill is a job that writes an
+  immutable RGBA patch (see the raster-layer bullet). The fifth tool, `Erase`,
+  brushes the raster layer back to the source: while it is active the canvas tints
+  the replayed coverage mask (`/api/embed3/pages/{id}/raster-overlay`), and each
+  stroke is an `Embed3FillOp` with `erase: true` plus an immutable mask asset.
+  Fills are stored as a replayable op
   log (`embed-v3/<page>.json`), so undo/redo and a reloaded page rebuild the same
   pixels without storing a full-page layer. Never write a selection directly into
-  the source scan. The raster layer carries `rasterOpacity` (default 1), which
-  blends the finished fill layer over the source when previewing and exporting.
+  the source scan. The raster layer carries `rasterOpacity` (default 0.7 for new
+  documents, existing documents keep their value), which
+  blends the finished fill layer over the source when previewing. `render.export_page`
+  forces `rasterOpacity` to 1 on a copy, so PNG export is always fully opaque no
+  matter what the editor shows.
+- **Step 5b hotkeys** (ignored while a text field has focus): `A` selects the
+  select/move tool, `W`/`M`/`T` select the
+  bubble/rectangle/text tools, `E`/`5` the eraser, `1`–`5` stay as tool aliases,
+  `L` cycles raster opacity 100 → 70 → 0 (one history entry per burst), `D`
+  deselects the focused text layer first and otherwise clears the mask selection,
+  and `0`
+  zooms the canvas to 100 % document pixels (`Embed3Canvas` zoomToken/zoomScale).
+  With a text layer selected, `Z` toggles vertical/horizontal and `+`/`-` step the
+  font size by 6 px snapped to multiples of 6 (`stepFontSize`, 800 ms history
+  throttle); arrows nudge and Delete removes the layer.
 - **Step 5b selection latency depends on three caches.** A click re-sends the whole
   accumulated selection, so without help every click re-flood-filled every bubble.
   `Embed3Store.composite_array` memoises the decoded page with its fills replayed
@@ -270,7 +291,10 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   so it is divided by `INK_TO_EM` (0.88, the median across the installed CJK
   faces) to get the em; it is an upper bound the fit may only shrink, and after the
   first fit the size is bisected back up to the largest value whose ink stays
-  inside the balloon. Text uses a thinner inset (0.1 em) than the cleanup fill
+  inside the balloon. The reported size — analyzed or box-fitted — is finally
+  snapped down to a multiple of 6 px (`smart.snap_font_size`, `SIZE_STEP = 6`),
+  matching the editor's `+`/`-` grid and never growing text past the fit. Text
+  uses a thinner inset (0.1 em) than the cleanup fill
   (0.25 em). Placement
   favours the original text centre while checking ink against the safe balloon
   interior (box fallback). Never inherit operator size, colour, orientation,
@@ -300,15 +324,22 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   text mask cannot skew it. Suggested cleanup is proposed even when the page
   already has raster fills: the dialog's **Remove old rasterized edits** switch
   (`removeRaster`) clears the page's fill history before applying, and without it
-  the new fills are appended so they paint over the old ones. The tinted/cleaned
-  preview always shows the result of the current switch.
-  Checked cleanup masks are union-tinted blue in the preview; `showCleaned`
-  switches to actual fills. Tint never changes persisted fills or exports. The
+  the new fills are appended so they paint over the old ones. The preview always
+  shows the result of the current switch.
+  The dialog's Preview menu has exactly three modes: **Original scan**, **Cleaned
+  result 70 % opaque + proposed text** (default) and **Cleaned result 100 % opaque +
+  proposed text**; the client sends `showCleaned` plus `cleanupOpacity`
+  (0.7/1.0), and `ImportReview.preview` applies it to the previewed document only.
+  The in-flight indicator is a spinner beside the dialog title, never text inside
+  the header paragraph, so the header height cannot change. The API still supports
+  the union-tinted mask view (`showCleaned: false`); tint never changes persisted
+  fills or exports. The
   preview dialog fills the viewport and its image pans and zooms independently of
   the editor (wheel, drag, double-click, `+`/`-`/`0`), so small lettering can be
   inspected before applying.
-  `embed3/review.py` resolves immutable proposals plus editable choices. Clearing
-  defaults to None; modes are color/lama/aot/rorem/flux2 for inside and outside
+  `embed3/review.py` resolves immutable proposals plus editable choices. Inside-
+  balloon entries default to the proposed colour cleanup, outside entries to None;
+  modes are color/lama/aot/rorem/flux2 for inside and outside
   entries. Only the explicit `/import-texts/generate` job runs `inpaint.remove_mask`.
   Results are keyed by exact input pixels, snapshot mask/placement, model/runtime
   stamps and effective options, including resolved seed. All jobs use the same
@@ -321,10 +352,16 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   SHA-256 assets under `embed-v3/masks/`, not disposable caches or live translation
   masks. Fill replay, preview, export and prefix-cached selections all use the same
   asset loader. Each fill can be hidden or deleted from the history list.
-  Model fills also carry an immutable RGBA patch under `embed-v3/patches/` and
+  `raster.replay` returns the composited pixels plus the coverage mask; erase fills
+  restore source pixels under their selection and clear that coverage, in order.
+  Model fills (editor `fill-model` jobs and import cleanup) carry an immutable RGBA
+  patch under `embed-v3/patches/` and
   its placement/model/seed. Replay validates assets, writes only alpha-selected
   pixels, and applies raster opacity once after all edits. Never store accepted
   pixels only in `.cache/` or run inference during replay, undo/redo or export.
+  `embed3/generate.py` owns the single accelerator lock and the effective model
+  options; editor fills and import cleanup must not run inference concurrently.
+  The erase-tool coverage overlay is cached in `.cache/embed-v3/raster/` and
   `Embed3PageDoc.rasterVersion` is derived from source and fills/opacity, never
   trusted from the client or persisted. Raster-preview URLs include it so a reload
   cannot reuse pre-cleanup pixels when the local preview counter resets.
@@ -349,8 +386,9 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   desaturated. `.cache/embed-v3/` is disposable (previews, selection overlays,
   text renders, font copies).
 - **Step 5b text must be accepted to be exported.** `Embed3TextLayer.accepted`
-  defaults to `false` (migrated documents included): the canvas still draws
-  unaccepted layers with a dashed outline and the layer list shows ✕, while the
+  defaults to `false` (migrated documents included): the canvas draws every layer's
+  box — orange dashed while unaccepted, blue solid once accepted (2 px, 4 px for
+  the selected layer) — and the layer list shows ✕, while the
   selected layer carries a round 40 px toggle at its top-right corner that shows
   ✕ unaccepted and ✓ accepted. PNG export
   (`render.flatten(..., accepted_only=True)`) bakes background + raster fills +
@@ -515,6 +553,56 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
+- Embed v3 keyboard shortcuts and preview ergonomics: `A` selects the select/move
+  tool and `W`/`M`/`T` the
+  bubble/rectangle/text tools, `D` deselects the focused text layer first and then
+  the mask selection, `L` cycles raster opacity, `0` zooms to 100 %
+  document size, and a selected text layer takes `Z` (vertical/horizontal) and
+  `+`/`-` (6 px steps snapped to multiples of 6, throttled history). Smart-import
+  analyzed and box-fitted font sizes are snapped down to the same 6 px grid
+  (`smart.snap_font_size`, re-placed so the fitted ink stays centred). New documents
+  default to a 70 % opaque raster layer. The smart-import dialog reports preview
+  updates with a spinner beside its title (the header height no longer changes) and
+  its Preview menu offers Original scan, Cleaned 70 % + proposed text (default) and
+  Cleaned 100 % + proposed text via the preview-only `cleanupOpacity` request field.
+  Every text layer now always draws its box: orange dashed while unaccepted, blue
+  solid once accepted, 2 px wide and 4 px for the selected layer.
+  Verified in the browser with synthetic workspaces (keys A/D/W/M/T/0/L, size stepping
+  64→66→72→66, opacity cycle 70→0→100→70, three distinct content-keyed preview
+  images, constant header height while busy, import sizes 30 px / 42 px). PNG
+  export now always bakes the raster layer at 100 % opacity while the editor keeps
+  the operator's layer opacity (backend test covers 50 % → fully black export).
+  Validation: 315 backend tests pass
+  (316 collected, known `dev.ps1` launcher failure only); frontend build and oxlint
+  pass.
+
+- Embed v3 fills can now use the four local inpainting models from the editor.
+  *Fill with* offers Colour, LaMa, AOT, RORem and FLUX.2 (availability from
+  `/api/inpaint/status`), runs the model as an `embed3-fill` job through the shared
+  accelerator lock, and stores an immutable RGBA patch plus the exact selection;
+  replay, undo/redo and export never infer again. Generative models take a seed.
+  The new **Erase** brush tints the replayed coverage mask while active and writes
+  ordered `erase: true` fill ops with immutable masks, so brushed pixels return to
+  the source scan and the tint disappears there; hide/delete/undo/redo work like any
+  other raster entry. Smart-import cleanup now defaults to the proposed colour for
+  inside-balloon entries and None for outside text, in both the dialog and the
+  backend default. Verified live on a synthetic 900×1200 page: bubble fill, erase
+  drag (tint removed, `raster_edits` shrank), LaMa patch fill from a rectangle
+  selection, reload persistence, undo/redo, and the raster overlay endpoint; the
+  remembered workspace was restored afterwards. Validation: 312 backend tests pass
+  (313 collected, known `dev.ps1` launcher failure only) and the frontend build
+  and oxlint pass.
+
+- `run.ps1 build` produces the release frontend bundle (`tsc -b && vite build`) in
+  `frontend/dist`, installing frontend dependencies with `npm ci` only when
+  `node_modules` is missing, and needs no `.venv`. `run` no longer rebuilds an
+  existing bundle: it serves `frontend/dist` as-is and builds only when no build
+  exists yet, so UI changes need an explicit `.\run.ps1 build`. Port options are
+  rejected for `build`. Launcher tests cover help text, argument rejection,
+  dependency reuse/install and build failures.
+  Validation: `.\run.ps1 build` produced `dist/index.html` + assets locally; the
+  launcher tests pass apart from the pre-existing missing `dev.ps1` case.
+
 - Photoshop plugin and sidecar now use shared local inpainting: LaMa by default,
   AOT/RORem/FLUX.2 selectable with availability reasons, generative prompt/seed
   and optional flat prefill, source-resolution context planning, selection-only
@@ -583,9 +671,10 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   block dropped. The Photoshop sidecar no longer imports either module.
 - Step 5b text layers carry an **accepted** flag (default false, migrated
   documents included). The selected layer shows a round toggle at its
-  bounding-box top-right (✕ while unaccepted, ✓ once accepted); unaccepted layers
-  get a dashed canvas outline and a ✕ badge in the
-  layer list. PNG export bakes only accepted visible text (background and raster
+  bounding-box top-right (✕ while unaccepted, ✓ once accepted); every layer keeps a
+  visible box (orange dashed unaccepted, blue solid accepted, 2 px; 4 px when
+  selected) and the layer list shows a ✕/✓
+  badge. PNG export bakes only accepted visible text (background and raster
   fills always), the export panel warns about skipped layers, and
   `embed-v3/labelplus.txt` exports every unaccepted layer of all pages in reading
   order with the top-centre anchor and bubble-derived group. Verified live on a
@@ -843,8 +932,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 301 collected backend tests (300 pass; the known missing `dev.ps1` launcher
-  test fails): launcher arguments/help, model prefetch/cache/environment/
+- 316 collected backend tests (315 pass; the known missing `dev.ps1` launcher
+  test fails): launcher arguments/help, frontend build reuse/install/failure, model prefetch/cache/environment/
   failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
@@ -874,7 +963,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   Frontend TypeScript build passes. 19 `node --test` cases cover pixel helpers and
   mocked panel model selection, availability, settings migration, seed validation,
   metadata validation and placement. These are not live UXP tests.
-  Latest full backend run: 300 passed, one pre-existing failure in
+  Latest full backend run: 315 passed, one pre-existing failure in
   `test_launcher_help_from_another_directory[dev.ps1]` because `dev.ps1` is absent
   from HEAD. The 87 embed/smart-import/inpainting tests pass; frontend build passes with the
   existing bundle-size warning.
@@ -908,7 +997,11 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   refinement, furigana filtering, shared-balloon joint fitting,
   a real-page pass to tune source analysis and wrapping on colour covers and dense
   dialogue, cache/obsolete-instance/proposal garbage collection, and an optional
-  "keep stale bitmap visible" editing mode. The "complete rasters are flattened" limitation is
+  "keep stale bitmap visible" editing mode. Editor model fills currently use the
+  model's default prompt (no prompt field) and re-run inference for the same
+  selection; result caching and an editable prompt are deferred. The erase brush
+  only restores the source scan (it cannot partially restore a single fill) and has
+  no freeform fill-brush counterpart. The "complete rasters are flattened" limitation is
   deliberate: exporting editable PSD text would be a new tool, not a tweak.
 - **Step 6 follow-ups**: per-platform presets (quality / max KB / target), output
   thumbnails for each generated folder, and a dry-run report that lists the merge

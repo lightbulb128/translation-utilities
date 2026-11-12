@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import re
 import time
@@ -17,6 +18,7 @@ from app.embed3 import raster, render
 from app.embed3 import text as text_engine
 from app.embed3.fonts import registry
 from app.embed3.store import Embed3Store, EmptyRawDirectoryError, new_text_id
+from app.inpaint import registry as inpaint_registry
 from app.models import (
     Embed3FillOp,
     Embed3ImportRequest,
@@ -39,6 +41,15 @@ def bubble_page(path: Path, size: tuple[int, int] = (240, 240)) -> None:
 def make_store(tmp_path: Path) -> Embed3Store:
     bubble_page(tmp_path / "raw" / "01.png")
     return Embed3Store(tmp_path)
+
+
+def opaque_store(tmp_path: Path) -> Embed3Store:
+    """A page whose raster layer is fully opaque; new documents default to 70%."""
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    document.rasterOpacity = 1.0
+    store.save_document("01", document)
+    return store
 
 
 def font_id_or_skip() -> str:
@@ -74,7 +85,7 @@ def test_missing_raw_is_reported(tmp_path: Path) -> None:
 
 
 def test_bubble_selection_fills_holes_but_keeps_the_outline(tmp_path: Path) -> None:
-    store = make_store(tmp_path)
+    store = opaque_store(tmp_path)
     pixels = raster.source_rgb(store.base_image("01"))
     selection = [Embed3SelectionOp(kind="bubble", x=120, y=70, tolerance=40)]
     mask = raster.selection_mask(pixels, selection)
@@ -247,6 +258,7 @@ def test_export_writes_a_grayscale_png_with_text(tmp_path: Path) -> None:
     request = Embed3ImportRequest(fontId=font_id_or_skip())
     _created, _updated, document = store.import_texts("01", request)
     document.texts[0].accepted = True
+    document.rasterOpacity = 1.0
     document.fills = [
         Embed3FillOp(
             id="fill-1",
@@ -277,6 +289,7 @@ def test_export_writes_a_grayscale_png_with_text(tmp_path: Path) -> None:
 def test_raster_opacity_blends_fills_back_toward_the_source(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     document = store.load_document("01")
+    document.rasterOpacity = 1.0
     document.fills = [
         Embed3FillOp(
             id="fill-1",
@@ -301,12 +314,13 @@ def test_raster_opacity_blends_fills_back_toward_the_source(tmp_path: Path) -> N
     assert tuple(restored[70, 70]) == tuple(np.asarray(store.base_image("01"))[70, 70])
 
 
-def test_export_honours_raster_and_text_opacity(tmp_path: Path) -> None:
+def test_export_bakes_the_raster_layer_opaque_and_keeps_text_opacity(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     write_translation(tmp_path)
     request = Embed3ImportRequest(fontId=font_id_or_skip())
     _created, _updated, document = store.import_texts("01", request)
     document.texts[0].accepted = True
+    document.rasterOpacity = 1.0
     document.fills = [
         Embed3FillOp(
             id="fill-1",
@@ -322,6 +336,7 @@ def test_export_honours_raster_and_text_opacity(tmp_path: Path) -> None:
     assert int(solid[210, 210]) == 0
     solid_ink = int((solid[50:267, 59:181] < 128).sum())
 
+    # The editor's raster opacity is a working aid only: exports stay opaque.
     document = store.load_document("01")
     document.rasterOpacity = 0.5
     document.texts[0].opacity = 0.5
@@ -329,8 +344,9 @@ def test_export_honours_raster_and_text_opacity(tmp_path: Path) -> None:
     render.export_page(store, "01")
     with Image.open(tmp_path / "embed-v3" / "01.png") as image:
         faded = np.asarray(image)
-    assert 100 <= int(faded[210, 210]) <= 155
+    assert int(faded[210, 210]) == 0
     assert int((faded[50:267, 59:181] < 128).sum()) < solid_ink
+    assert store.load_document("01").rasterOpacity == 0.5
 
 
 def test_export_bakes_only_accepted_text_and_labelplus_carries_the_rest(tmp_path: Path) -> None:
@@ -489,3 +505,178 @@ def test_selection_mask_reuses_the_previous_prefix(tmp_path: Path) -> None:
         np.testing.assert_array_equal(
             raster.selection_mask(pixels, selection), store.selection_mask("01", document, selection)
         )
+
+def _available_models(monkeypatch: pytest.MonkeyPatch, *, available: bool = True) -> None:
+    monkeypatch.setattr(
+        inpaint_registry, "model_options",
+        lambda: [
+            inpaint_registry.ModelOption(
+                id="lama", label="LaMa Manga", available=available,
+                downloaded=available, loaded=False, generative=False,
+                detail=None if available else "missing weights",
+            )
+        ],
+    )
+
+
+def test_erase_stroke_restores_the_source_under_the_brush(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    document.rasterOpacity = 1.0
+    document.fills = [
+        Embed3FillOp(
+            id="fill-1", color="#ffffff",
+            selection=[Embed3SelectionOp(kind="rect", x=80, y=80, w=80, h=80)],
+        )
+    ]
+    store.save_document("01", document)
+    filled = np.asarray(store.apply_fills("01"))
+    assert tuple(filled[120, 90]) == (255, 255, 255)
+    assert tuple(filled[120, 120]) == (255, 255, 255)
+
+    erased = store.erase_stroke("01", [(120, 120)], 20)
+    assert len(erased.fills) == 2
+    assert erased.fills[-1].erase and erased.fills[-1].patch is None
+
+    source = np.asarray(store.base_image("01"))
+    result = np.asarray(store.apply_fills("01"))
+    np.testing.assert_array_equal(result[120, 120], source[120, 120])
+    assert tuple(result[120, 90]) == (255, 255, 255)  # outside the brush stays filled
+
+    painted = store.raster_edits("01")
+    assert not painted[120, 120]
+    assert painted[120, 90]
+
+    # Fills appended after the erase paint over it again.
+    document = store.load_document("01")
+    document.fills.append(Embed3FillOp(
+        id="fill-2", color="#00ff00",
+        selection=[Embed3SelectionOp(kind="rect", x=110, y=110, w=20, h=20)],
+    ))
+    store.save_document("01", document)
+    again = np.asarray(store.apply_fills("01"))
+    assert tuple(again[120, 120]) == (0, 255, 0)
+
+
+def test_erase_stroke_brushes_a_round_capped_path(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    document.fills = [
+        Embed3FillOp(
+            id="fill-1", color="#ffffff",
+            selection=[Embed3SelectionOp(kind="rect", x=40, y=40, w=120, h=120)],
+        )
+    ]
+    store.save_document("01", document)
+    store.erase_stroke("01", [(60, 60), (140, 140)], 10)
+
+    painted = store.raster_edits("01")
+    # The stroke follows the diagonal, and the end caps are round.
+    assert not painted[100, 100]
+    assert not painted[140, 140]
+    assert painted[140, 60]
+    assert painted[45, 45]
+
+
+def test_model_fill_stores_a_patch_and_replay_needs_no_inference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = opaque_store(tmp_path)
+    calls: list[tuple[str, int, int]] = []
+
+    def infer(image: np.ndarray, mask: np.ndarray, model: str, options: dict) -> np.ndarray:
+        calls.append((model, options["seed"], int((mask > 0).sum())))
+        return np.full_like(image, 30)
+
+    monkeypatch.setattr(inpaint_registry, "remove_mask", infer)
+    selection = [Embed3SelectionOp(kind="rect", x=60, y=60, w=40, h=40)]
+    result = store.inpaint_fill("01", selection, "lama", seed=7)
+
+    assert result["patch"]
+    assert (result["w"], result["h"]) == (40, 40)
+    assert calls == [("lama", 7, 40 * 40)]
+
+    document = store.load_document("01")
+    fill = document.fills[-1]
+    assert fill.patch is not None and fill.patch.model == "lama" and fill.patch.seed == 7
+    assert fill.selection == selection
+
+    pixels = np.asarray(store.apply_fills("01"))
+    assert tuple(pixels[80, 80]) == (30, 30, 30)
+    assert tuple(pixels[20, 20]) != (30, 30, 30)
+
+    # Reloading the document and exporting replays the stored patch only.
+    Embed3Store(tmp_path).apply_fills("01")
+    assert len(calls) == 1
+
+
+def test_api_model_fill_erase_and_raster_overlay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = make_store(tmp_path)
+    monkeypatch.setitem(main._state, "workspace", Workspace(tmp_path))
+    _available_models(monkeypatch)
+    monkeypatch.setattr(
+        inpaint_registry, "remove_mask",
+        lambda image, mask, model, options: np.full_like(image, 200),
+    )
+    client = TestClient(main.app)
+
+    selection = [{"kind": "rect", "x": 60, "y": 60, "w": 60, "h": 60}]
+    started = client.post(
+        "/api/embed3/pages/01/fill-model",
+        json={"model": "lama", "selection": selection, "seed": 3},
+    )
+    assert started.status_code == 200, started.text
+    job_id = started.json()["id"]
+    for _ in range(80):
+        job = client.get(f"/api/jobs/{job_id}").json()
+        if job["status"] in {"done", "error"}:
+            break
+        time.sleep(0.05)
+    assert job["status"] == "done", job
+
+    document = client.get("/api/embed3/pages/01").json()
+    assert len(document["fills"]) == 1
+    assert document["fills"][0]["patch"]["model"] == "lama"
+    assert [
+        (op["kind"], op["x"], op["y"], op["w"], op["h"]) for op in document["selection"]
+    ] == [("rect", 60, 60, 60, 60)]
+    assert client.get("/api/embed3/pages/01/preview?size=mid").status_code == 200
+
+    overlay = client.get("/api/embed3/pages/01/raster-overlay?size=hi")
+    assert overlay.status_code == 200
+    tinted = np.asarray(Image.open(io.BytesIO(overlay.content)).convert("RGBA"))
+    assert (tinted[..., 3] > 0).any()
+
+    erased = client.post(
+        "/api/embed3/pages/01/erase",
+        json={"points": [{"x": 60, "y": 60}, {"x": 120, "y": 120}], "radius": 45},
+    )
+    assert erased.status_code == 200, erased.text
+    assert erased.json()["fills"][-1]["erase"] is True
+
+    cleared = client.get("/api/embed3/pages/01/raster-overlay?size=hi")
+    assert cleared.status_code == 200
+    alpha = np.asarray(Image.open(io.BytesIO(cleared.content)).convert("RGBA"))[..., 3]
+    assert not alpha.any()
+
+
+def test_api_model_fill_rejects_unavailable_models(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_store(tmp_path)
+    monkeypatch.setitem(main._state, "workspace", Workspace(tmp_path))
+    _available_models(monkeypatch, available=False)
+    client = TestClient(main.app)
+
+    response = client.post(
+        "/api/embed3/pages/01/fill-model",
+        json={"model": "lama", "selection": [{"kind": "rect", "x": 10, "y": 10, "w": 20, "h": 20}]},
+    )
+    assert response.status_code == 409
+    assert "missing weights" in response.json()["detail"]
+
+def test_new_documents_start_with_a_70_percent_raster_layer(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    assert store.load_document("01").rasterOpacity == pytest.approx(0.7)

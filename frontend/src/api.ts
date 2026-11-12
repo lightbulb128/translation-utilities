@@ -184,6 +184,7 @@ export type Embed3FillOp = {
   selection: Embed3SelectionOp[]
   bubbleId?: string | null
   visible?: boolean
+  erase?: boolean
   patch?: {
     key: string
     x: number
@@ -823,6 +824,36 @@ export const api = {
       body: JSON.stringify({ color, selection: selection ?? null, preserveSelection }),
     }),
 
+  embed3FillModel: (
+    pageId: string,
+    requestBody: {
+      model: InpaintModelId
+      selection?: Embed3SelectionOp[]
+      preserveSelection?: boolean
+      seed?: number
+      prompt?: string
+      flatFill?: boolean
+    },
+  ) =>
+    request<Job>(`/api/embed3/pages/${encodeURIComponent(pageId)}/fill-model`, {
+      method: 'POST',
+      body: JSON.stringify({
+        selection: null, preserveSelection: false, seed: 0, prompt: '', flatFill: true,
+        ...requestBody,
+      }),
+    }),
+
+  embed3Erase: (pageId: string, points: { x: number; y: number }[], radius: number) =>
+    request<Embed3PageDoc>(`/api/embed3/pages/${encodeURIComponent(pageId)}/erase`, {
+      method: 'POST',
+      body: JSON.stringify({ points, radius }),
+    }),
+
+  embed3RasterOverlayUrl: (
+    pageId: string, size: 'thumb' | 'mid' | 'hi', version = 0, stamp = '',
+  ) =>
+    `/api/embed3/pages/${encodeURIComponent(pageId)}/raster-overlay?size=${size}&v=${version}&s=${encodeURIComponent(stamp)}`,
+
   embed3RenderText: (pageId: string, layerId: string) =>
     request<Embed3TextLayer>(
       `/api/embed3/pages/${encodeURIComponent(pageId)}/texts/${encodeURIComponent(layerId)}/render`,
@@ -851,11 +882,11 @@ export const api = {
 
   embed3PreviewImport: (
     pageId: string, token: string, choices: Embed3ImportChoice[], showCleaned: boolean, removeRaster = false,
-    selectedId?: string, original = false,
+    selectedId?: string, original = false, cleanupOpacity = 1,
   ) =>
     request<Embed3ImportPreviewResult>(`/api/embed3/pages/${encodeURIComponent(pageId)}/import-texts/preview`, {
       method: 'POST',
-      body: JSON.stringify({ token, choices, showCleaned, removeRaster, selectedId, original }),
+      body: JSON.stringify({ token, choices, showCleaned, removeRaster, selectedId, original, cleanupOpacity }),
     }),
 
   embed3GenerateCleanup: (

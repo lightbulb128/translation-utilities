@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
 
 import cv2
 import numpy as np
@@ -27,12 +26,11 @@ from ..models import (
     TranslatePageDoc,
 )
 from . import raster, smart
+from . import generate
 from .fonts import registry
 from .store import Embed3Store, _atomic_write, _lock_for
 
 REVIEW_VERSION = 1
-# Models share accelerator memory; queued review jobs must not run inference together.
-_generation_lock = threading.Lock()
 
 
 def _digest(value: object) -> str:
@@ -64,7 +62,12 @@ class ImportReview:
         selected = choices if choices is not None else [
             Embed3ImportChoice(
                 id=entry.id, useAnalysis=entry.analyzed is not None,
-                applyCleanup=include_cleanup and entry.cleanup is not None,
+                # Inside balloons default to the proposed colour cleanup; outside
+                # lettering starts at None because its background is artwork.
+                applyCleanup=(
+                    include_cleanup and entry.cleanup is not None
+                    and entry.kind == "inside_bubble"
+                ),
             ) for entry in result.entries
         ]
         if len({choice.id for choice in selected}) != len(selected) or {choice.id for choice in selected} != {entry.id for entry in result.entries}:
@@ -145,14 +148,9 @@ class ImportReview:
 
     @staticmethod
     def options(choice: Embed3ImportChoice, mode: str) -> dict:
-        return {
-            "seed": choice.seed, "flatFill": choice.flatFill,
-            "tileSize": inpaint_config.DEFAULT_TILE_SIZE, "tileContext": inpaint_config.DEFAULT_TILE_CONTEXT,
-            "prompt": choice.prompt or (
-                inpaint_config.DEFAULT_FLUX_PROMPT if mode == "flux2" else inpaint_config.DEFAULT_ROREM_PROMPT
-            ),
-            "negativePrompt": inpaint_config.DEFAULT_ROREM_NEGATIVE if mode == "rorem" else "",
-        }
+        return generate.inpaint_options(
+            mode, seed=choice.seed, prompt=choice.prompt or "", flat_fill=choice.flatFill,
+        )
 
     def cleanup(
         self, page_id: str, token: str, entry: Embed3ImportEntry, choice: Embed3ImportChoice,
@@ -276,6 +274,7 @@ class ImportReview:
     def preview(
         self, page_id: str, token: str, choices: list[Embed3ImportChoice] | None, show_cleaned: bool,
         remove_raster: bool = False, selected_id: str | None = None, original: bool = False,
+        cleanup_opacity: float = 1.0,
     ) -> Embed3ImportPreviewResult:
         proposal, result, fills, states, masks = self.resolve(page_id, token, choices, remove_raster)
         layers = list(result.document.texts)
@@ -283,6 +282,7 @@ class ImportReview:
             result.document.texts, result.document.fills = [], []
         elif show_cleaned:
             result.document.fills.extend(fills)
+            result.document.rasterOpacity = max(0.0, min(1.0, float(cleanup_opacity)))
         highlight = None
         if selected_id:
             translation = TranslatePageDoc.model_validate(proposal["translation"])
@@ -319,7 +319,7 @@ class ImportReview:
         work = [(entry, choice) for entry, choice in zip(result.entries, selected)
                 if choice.cleanupMode in inpaint.MODEL_IDS]
         job.progress(0, len(work))
-        with _generation_lock:
+        with generate.generation_lock:
             job.check_cancelled()
             self.store.load_import_proposal(page_id, token)
             pixels = self.store.composite_array(page_id, base)

@@ -4,7 +4,10 @@ import type {
   Embed3PageDoc,
   Embed3SelectionPreview,
   Embed3TextLayer,
+  InpaintModelId,
+  InpaintModelOption,
 } from '../api'
+import type { Embed3Tool } from './Embed3Canvas'
 import { Embed3NumberInput } from './Embed3NumberInput'
 import { Embed3StyleDefaults } from './Embed3StyleDefaults'
 import type { TextStyleValues } from './Embed3StyleFields'
@@ -18,17 +21,26 @@ type Props = {
   defaultStyle: TextStyleValues
   selectionPreview: Embed3SelectionPreview | null
   selectionBusy: boolean
+  tool: Embed3Tool
+  brushRadius: number
   tolerance: number
   grow: number
   fillColor: string
   useSample: boolean
+  fillMode: 'color' | InpaintModelId
+  fillSeed: number
+  fillBusy: boolean
+  models: InpaintModelOption[]
   busy: boolean
   textBusy: boolean
   renderingId: string | null
   onTolerance: (value: number) => void
   onGrow: (value: number) => void
+  onBrushRadius: (value: number) => void
   onFillColor: (value: string) => void
   onUseSample: (value: boolean) => void
+  onFillMode: (value: 'color' | InpaintModelId) => void
+  onFillSeed: (value: number) => void
   onFill: () => void
   onDeselect: () => void
   onRasterOpacity: (value: number) => void
@@ -46,9 +58,45 @@ export function Embed3Sidebar(props: Props) {
   const { doc, selectedId, fonts } = props
   const selected = doc.texts.find((layer) => layer.id === selectedId) ?? null
   const rendering = Boolean(selected && props.renderingId === selected.id)
+  const model = props.models.find((item) => item.id === props.fillMode) ?? null
+  const fillIsModel = props.fillMode !== 'color'
 
   return (
     <aside className="scroll-thin flex h-full w-[352px] shrink-0 flex-col overflow-y-auto border-l border-ink-800 bg-ink-900">
+      {props.tool === 'erase' && (
+        <section className="border-b border-ink-800 px-4 py-3">
+          <div className="flex items-center justify-between">
+            <span className={labelClass}>Erase brush</span>
+            <span className="font-mono text-[9px] text-ink-500">{props.brushRadius} px</span>
+          </div>
+          <label className="mt-2 flex items-center gap-2">
+            <span className="w-16 text-[10px] text-ink-400">Radius</span>
+            <input
+              type="range"
+              min={2}
+              max={200}
+              step={1}
+              value={props.brushRadius}
+              onChange={(event) => props.onBrushRadius(Number(event.target.value))}
+              className="min-w-0 flex-1 accent-accent-500"
+            />
+            <Embed3NumberInput
+              value={props.brushRadius}
+              min={1}
+              max={400}
+              integer
+              ariaLabel="erase radius"
+              onChange={props.onBrushRadius}
+              className={`${fieldBase} w-14`}
+            />
+          </label>
+          <p className="mt-1.5 text-[9px] leading-relaxed text-ink-600">
+            Tinted areas are painted raster edits. Drag over them to bring the source scan
+            back; strokes are normal raster history entries, so hide, delete or undo them.
+          </p>
+        </section>
+      )}
+
       <section className="border-b border-ink-800 px-4 py-3">
         <div className="flex items-center justify-between">
           <span className={labelClass}>Selection</span>
@@ -101,31 +149,76 @@ export function Embed3Sidebar(props: Props) {
           <span className="w-14 text-right text-[10px] text-ink-500">{props.grow} px</span>
         </label>
 
-        <div className="mt-2 flex items-center gap-1.5">
-          <label className="flex items-center gap-1 text-[10px] text-ink-400">
+        <label className="mt-2 flex items-center gap-2">
+          <span className="w-16 text-[10px] text-ink-400">Fill with</span>
+          <select
+            value={props.fillMode}
+            onChange={(event) => props.onFillMode(event.target.value as 'color' | InpaintModelId)}
+            className={`${fieldBase} min-w-0 flex-1`}
+          >
+            <option value="color">Colour</option>
+            {props.models.map((option) => (
+              <option key={option.id} value={option.id} disabled={!option.available}>
+                {option.label}{option.available ? '' : ' (unavailable)'}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        {fillIsModel ? (
+          <>
+            {model?.generative && (
+              <label className="mt-1 flex items-center gap-2">
+                <span className="w-16 text-[10px] text-ink-400">Seed</span>
+                <Embed3NumberInput
+                  value={props.fillSeed}
+                  min={0}
+                  max={2147483647}
+                  integer
+                  ariaLabel="model seed"
+                  onChange={props.onFillSeed}
+                  className={`${fieldBase} w-28`}
+                />
+              </label>
+            )}
+            <p className="mt-1.5 text-[9px] leading-relaxed text-ink-600">
+              {model?.detail
+                ? model.detail
+                : 'Runs the local model on the selection and stores the result as a raster patch; replay and export never infer again.'}
+            </p>
+          </>
+        ) : (
+          <div className="mt-1 flex items-center gap-1.5">
+            <label className="flex items-center gap-1 text-[10px] text-ink-400">
+              <input
+                type="checkbox"
+                checked={props.useSample}
+                onChange={(event) => props.onUseSample(event.target.checked)}
+              />
+              sample
+            </label>
             <input
-              type="checkbox"
-              checked={props.useSample}
-              onChange={(event) => props.onUseSample(event.target.checked)}
+              type="color"
+              value={props.fillColor}
+              disabled={props.useSample}
+              onChange={(event) => props.onFillColor(event.target.value)}
+              className="h-6 w-9 cursor-pointer rounded border border-ink-700 bg-transparent p-0 disabled:opacity-40"
             />
-            sample
-          </label>
-          <input
-            type="color"
-            value={props.fillColor}
-            disabled={props.useSample}
-            onChange={(event) => props.onFillColor(event.target.value)}
-            className="h-6 w-9 cursor-pointer rounded border border-ink-700 bg-transparent p-0 disabled:opacity-40"
-          />
+          </div>
+        )}
+
+        <div className="mt-2 flex items-center gap-1.5">
           <button
             type="button"
             onClick={props.onFill}
-            disabled={props.busy || !doc.selection.length}
-            title="Paint the current selection on the raster layer"
+            disabled={props.busy || props.fillBusy || !doc.selection.length}
+            title={fillIsModel
+              ? 'Fill the current selection with the local inpainting model'
+              : 'Paint the current selection on the raster layer'}
             className="ml-auto flex items-center gap-1 rounded-md bg-accent-500 px-3 py-1.5 text-[11px] font-semibold text-on-accent transition hover:bg-accent-400 disabled:opacity-40"
           >
-            {props.selectionBusy ? <Loader2 size={11} className="animate-spin" /> : null}
-            Fill
+            {props.selectionBusy || props.fillBusy ? <Loader2 size={11} className="animate-spin" /> : null}
+            {fillIsModel ? 'Inpaint' : 'Fill'}
           </button>
           <button
             type="button"
