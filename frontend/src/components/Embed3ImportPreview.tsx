@@ -20,7 +20,7 @@ const ZOOM_STEP = 1.25
 type View = { zoom: number; x: number; y: number }
 
 const FIT_VIEW: View = { zoom: 1, x: 0, y: 0 }
-const MODEL_NAMES = { lama: 'LaMa Manga', aot: 'AOT Inpainting', rorem: 'RORem (generative)', flux2: 'FLUX.2 (generative)' } as const
+const MODEL_NAMES = { lama: 'LaMa Manga', aot: 'AOT Inpainting', rorem: 'RORem (generative)', flux2: 'FLUX.2 (generative)', flux3: 'FLUX.3 Image Klein (generative)' } as const
 const controlClass = 'w-full rounded border border-ink-700 bg-ink-950 px-2 py-1.5 text-[12px] text-ink-200 disabled:opacity-40'
 const buttonClass = 'rounded border border-ink-700 px-2 py-1 text-[11px] text-ink-300 hover:bg-ink-800 disabled:opacity-40'
 
@@ -520,7 +520,7 @@ export function Embed3ImportPreview({ result, busy, onCancel, onApply }: Props) 
                         ariaLabel="Cleanup seed" className={`${controlClass} mt-1`}
                         onChange={(seed) => change(entry.id, { seed })} />
                     </label>
-                    {(choice.cleanupMode === 'rorem' || choice.cleanupMode === 'flux2') && (
+                    {(choice.cleanupMode === 'rorem' || choice.cleanupMode === 'flux2' || choice.cleanupMode === 'flux3') && (
                       <label className="block text-[11px] text-ink-300">
                         Prompt (empty uses model default)
                         <textarea aria-label="Cleanup prompt" className={`${controlClass} mt-1`} rows={3}
@@ -536,7 +536,7 @@ export function Embed3ImportPreview({ result, busy, onCancel, onApply }: Props) 
                     <div className="flex flex-wrap gap-2">
                       <button className={buttonClass} disabled={busy || jobActive || previewBusy}
                         onClick={() => void generate(true)}>Generate cleanup</button>
-                      {(choice.cleanupMode === 'rorem' || choice.cleanupMode === 'flux2') && (
+                      {(choice.cleanupMode === 'rorem' || choice.cleanupMode === 'flux2' || choice.cleanupMode === 'flux3') && (
                         <button className={buttonClass} disabled={busy || jobActive || previewBusy}
                           onClick={() => void generate(true, true)}>Regenerate (new seed)</button>
                       )}

@@ -244,7 +244,7 @@ export type Embed3ImportChoice = {
   flatFill?: boolean
 }
 
-export type InpaintModelId = 'lama' | 'aot' | 'rorem' | 'flux2'
+export type InpaintModelId = 'lama' | 'aot' | 'rorem' | 'flux2' | 'flux3'
 export type InpaintModelOption = {
   id: InpaintModelId
   label: string

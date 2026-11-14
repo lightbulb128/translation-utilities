@@ -280,7 +280,7 @@ class Embed3PatchAsset(BaseModel):
     y: int = Field(ge=0)
     w: int = Field(gt=0)
     h: int = Field(gt=0)
-    model: Literal["lama", "aot", "rorem", "flux2"]
+    model: Literal["lama", "aot", "rorem", "flux2", "flux3"]
     seed: int = Field(ge=0, le=2147483647)
 
 
@@ -378,7 +378,7 @@ class Embed3FillRequest(BaseModel):
 class Embed3ModelFillRequest(BaseModel):
     """Inpaint the current selection with one of the local text-removal models."""
 
-    model: Literal["lama", "aot", "rorem", "flux2"] = "lama"
+    model: Literal["lama", "aot", "rorem", "flux2", "flux3"] = "lama"
     selection: Optional[list[Embed3SelectionOp]] = None
     preserveSelection: bool = False
     seed: int = Field(default=0, ge=0, le=2147483647)
@@ -467,7 +467,7 @@ class Embed3ImportChoice(BaseModel):
     importText: bool = True
     useAnalysis: bool = True
     applyCleanup: bool = False
-    cleanupMode: Optional[Literal["none", "color", "lama", "aot", "rorem", "flux2"]] = None
+    cleanupMode: Optional[Literal["none", "color", "lama", "aot", "rorem", "flux2", "flux3"]] = None
     maskId: Optional[str] = None
     maskGrow: int = Field(default=0, ge=0, le=64)
     seed: int = Field(default=0, ge=0, le=2147483647)

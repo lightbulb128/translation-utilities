@@ -43,7 +43,7 @@ restores that selection.
 .\run.ps1 build                  # release frontend bundle in frontend\dist
 .\run.ps1 run                    # serves the built UI on 127.0.0.1:8030
 .\run.ps1 run --port 1234         # serves the built app on port 1234
-.\run.ps1 download_models        # prefetches all vision/OCR and four inpainting models
+.\run.ps1 download_models        # prefetches all vision/OCR and five inpainting models
 ```
 
 `install` creates or reuses the repository's `.venv`, installs PyTorch, the core
@@ -137,8 +137,10 @@ The local models are optional: install them once with
 ```
 
 The download command fetches all three vision/OCR models plus LaMa Manga, AOT
-Inpainting, RORem and FLUX.2 Klein, including the generative models' VAE/text
-encoders and the shared Windows CUDA stable-diffusion.cpp runtime. This is a
+Inpainting, RORem, FLUX.2 Klein and FLUX.3 Image Klein, including their VAE/text
+encoders and the shared Windows CUDA stable-diffusion.cpp runtime. FLUX.3's
+autoencoder is gated by Black Forest Labs on Hugging Face; accept its model
+license before downloading. This is a
 multi-GB download; it does not load models into RAM/VRAM or install packages.
 Re-running reuses downloaded files.
 It uses the same `.models/` paths and Hugging Face cache as inference; the optional
@@ -288,8 +290,7 @@ Annotations remain editable JSON sidecars; Step 5b typesets them.
 
 ## Local text-removal models (mask filling)
 
-The backend can reconstruct artwork under a mask with four local models ported
-from [koharu-rs](https://github.com/koharu-rs/koharu):
+The backend can reconstruct artwork under a mask with five local models:
 
 | Model id | Kind | Weights | Notes |
 | -------- | ---- | ------- | ----- |
@@ -297,8 +298,9 @@ from [koharu-rs](https://github.com/koharu-rs/koharu):
 | `aot` | direct | `mayocream/aot-inpainting` (23 MB) | fast, no prompt |
 | `rorem` | generative | RORem mixed SDXL Q4 (2 GB) + SDXL VAE/CLIP | manga-focused positive/negative prompts |
 | `flux2` | generative | FLUX.2 Klein 4B Q4 (2.6 GB) + Qwen3-4B + VAE | prompt-driven reconstruction |
+| `flux3` | generative | FLUX.3 Image Klein Q4_K (3.5 GB) + Qwen3-VL Q4 + VAE | 16-step image editing; Hugging Face model access/license applies |
 
-Direct models run in Torch; the two generative models run through a pinned
+Direct models run in Torch; the three generative models run through a pinned
 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) CLI. Both
 paths use the same tiling contract: connected mask regions are packed into 512 px
 cores with a 128 px context ring, and only masked pixels are written back.
@@ -313,13 +315,16 @@ cores with a 128 px context ring, and only masked pixels are written back.
 cd backend
 ..\.venv\Scripts\python.exe -m app.inpaint --status
 ..\.venv\Scripts\python.exe -m app.inpaint --model lama --download
-..\.venv\Scripts\python.exe -m app.inpaint --all --download   # includes both generative models
+..\.venv\Scripts\python.exe -m app.inpaint --all --download   # includes all three generative models
 ```
 
 Model files live under `.models/inpaint/` (`VISION_MODEL_DIR` retargets the
-tree). The managed stable-diffusion.cpp runtime is a Windows CUDA 12 build in
-`.models/inpaint/sd-cpp/`; set `INPAINT_SD_CLI` to a local `sd-cli` binary on
-other platforms. `VISION_DEVICE=cpu` forces CPU for the Torch models.
+tree). FLUX.3 weights use the public `leejet` GGUF and Qwen3-VL repositories;
+its VAE comes from the gated Black Forest Labs model, so accept its Hugging Face
+license before downloading. The managed stable-diffusion.cpp runtime is a
+Windows CUDA 12 build in a versioned subdirectory of `.models/inpaint/sd-cpp/`;
+set `INPAINT_SD_CLI` to a local `sd-cli` binary on other platforms.
+`VISION_DEVICE=cpu` forces CPU for the Torch models.
 
 ### API
 
@@ -348,12 +353,14 @@ match the checkpoints, so no conversion step is needed. On CUDA they use bf16
 (FFT boundaries stay fp32 for LaMa), and fall back to fp32 on CPU. The generative
 models load from GGUF with the same split component layout koharu uses: RORem
 needs the SDXL version marker, VAE, CLIP-L and CLIP-G; FLUX.2 Klein needs the
-`flux2` VAE format, Qwen3 text encoder and `--offload-to-cpu`.
+`flux2` VAE format, Qwen3 text encoder and `--offload-to-cpu`. FLUX.3 Image
+Klein uses the FLUX.3 transformer, `ae.safetensors`, Qwen3-VL 4B, the `flux2`
+reference-image preset, discrete scheduler, 16 steps and CFG 1.
 
 ## Local text removal (Photoshop plugin)
 
 `ps-plugin/` is a small UXP panel (Photoshop 25+): select a region on any layer,
-choose **LaMa (default)**, AOT, RORem or FLUX.2, and generate a new pixel layer
+choose **LaMa (default)**, AOT, RORem, FLUX.2 or FLUX.3 Image Klein, and generate a new pixel layer
 covering the selection. The model still works on the selection's bounding box (a
 128 px context crop either way), but only pixels inside the selected shape are
 written, so a circular or lasso selection leaves a matching patch instead of a
@@ -395,7 +402,7 @@ only the selected font, never the other current style settings.
   Repeated selections union;
   hold Alt to subtract. **Fill** paints the current selection on the raster layer
   with either the sampled paper colour (default) or a chosen colour, or fills it
-  with one of the four local text-removal models. The selection
+  with one of the five local text-removal models. The selection
   stays active after a fill until **Deselect**, exactly like a paint program.
   All fills are stored as a replayable op log in `embed-v3/<page>.json`, and the
   raster layer has its own opacity (select *Raster edits*, or click the percentage
@@ -415,8 +422,8 @@ only the selected font, never the other current style settings.
   selected: `Z` switches vertical/horizontal, `+`/`-` step the font size by 6 px and
   clamp it to multiples of 6 (blocks of held presses create one undo entry), the
   arrow keys nudge (Shift = 10 px), and `Delete` removes the layer.
-- **Fill with a model.** *Fill with* selects either `Colour` or LaMa, AOT, RORem or
-  FLUX.2. A model fill runs as a background job: the selection becomes the mask
+- **Fill with a model.** *Fill with* selects either `Colour` or LaMa, AOT, RORem,
+  FLUX.2 or FLUX.3 Image Klein. A model fill runs as a background job: the selection becomes the mask
   (inference adds 128 px of context around its bounding box but only the selected
   pixels are written), and the result is stored as an immutable RGBA patch in
   `embed-v3/patches/` together with the exact selection that produced it. Replay,
@@ -511,7 +518,7 @@ only the selected font, never the other current style settings.
   cannot change an existing fill. Raster previews carry a persistent content stamp
   so reloading cannot show an older, pre-cleanup browser-cached image.
   Source scans are never modified.
-- **Model-based import cleanup** offers LaMa, AOT, RORem and FLUX.2 alongside
+- **Model-based import cleanup** offers LaMa, AOT, RORem, FLUX.2 and FLUX.3 Image Klein alongside
   detected-color fill and None. Inside-balloon entries start with the proposed
   colour cleanup checked; outside-balloon entries start at None. Mask and color
   previews update automatically;
@@ -828,7 +835,7 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/upload/jobs` | queue an upload; poll with `/api/jobs/{id}` |
 | GET / DELETE | `/api/jobs/{id}` | poll or cancel a job |
 | GET | `/api/inpaint/status` | local text-removal model availability and defaults |
-| POST | `/api/inpaint/remove` | fill a mask with `lama`, `aot`, `rorem` or `flux2` |
+| POST | `/api/inpaint/remove` | fill a mask with `lama`, `aot`, `rorem`, `flux2` or `flux3` |
 | POST | `/api/inpaint/unload` | release one or every inpainting model |
 
 ## Tests
@@ -843,14 +850,14 @@ the tilt), crop clamping, generate/export and overwrite behavior, plus Step 4
 source discovery, sidecar round-trips, preview caching, annotation validation,
 model-output validation, merge/edit preservation, prompt staleness, retries,
 cancellation, token accounting and secret redaction. The Photoshop sidecar adds
-source-resolution context planning, selection-only masks, all four local model
+source-resolution context planning, selection-only masks, all five local model
 contracts, raw RGB/grayscale output, lazy availability, prompt defaults and error
 mapping. Node tests use mocked Photoshop objects to check panel defaults/model
 choices, settings migration, patch metadata/placement, and the pixel helpers;
 they do not replace live UXP testing.
 The local inpainting tests cover mask tiling/merging, core-only compositing,
-the API contract, and the stable-diffusion.cpp command line for RORem and
-FLUX.2 Klein.
+the API contract, and the stable-diffusion.cpp command lines for RORem,
+FLUX.2 Klein and FLUX.3 Image Klein.
 Step 5b covers bubble flood fill with hole filling, selection union/subtraction,
 replayable fills, local-model fills with stored patches, erase strokes that restore
 the source, the erase-tool coverage tint, kind-aware import cleanup defaults,

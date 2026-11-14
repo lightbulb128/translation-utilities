@@ -53,7 +53,7 @@ def test_remove_rejects_a_pixel_payload_of_the_wrong_size(client: TestClient) ->
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("model", ["lama", "aot", "rorem", "flux2"])
+@pytest.mark.parametrize("model", ["lama", "aot", "rorem", "flux2", "flux3"])
 def test_remove_returns_raw_patch_pixels(client: TestClient, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
     seen: dict[str, object] = {}
 
@@ -87,7 +87,7 @@ def test_remove_returns_raw_patch_pixels(client: TestClient, monkeypatch: pytest
     body = response.json()
     assert (body["width"], body["height"], body["channels"]) == (6, 4, 3)
     assert body["model"] == model and body["seed"] == 42
-    assert body["prompt"] == ("erase the speech bubble" if model in ("rorem", "flux2") else "")
+    assert body["prompt"] == ("erase the speech bubble" if model in ("rorem", "flux2", "flux3") else "")
     patch = Image.frombytes("RGB", (6, 4), base64.b64decode(body["patch"]))
     assert patch.getpixel((0, 0)) == (12, 34, 56)
     assert seen["shape"] == (8, 12, 3)
@@ -152,15 +152,16 @@ def test_health_carries_lazy_model_options_and_defaults(client: TestClient, monk
         ModelOption("aot", "AOT", True, True, False, False),
         ModelOption("rorem", "RORem", False, False, False, True, "runtime missing"),
         ModelOption("flux2", "FLUX.2", True, True, False, True),
+        ModelOption("flux3", "FLUX.3", True, True, False, True),
     ])
     monkeypatch.setattr(patch_api.inpaint, "get_model", lambda *args: pytest.fail("health must not load a model"))
     body = client.get("/api/patch/health").json()
     assert body["ok"] is True
     assert body["engine"] == "local-inpaint" and body["protocolVersion"] == 2
     assert body["defaultModel"] == "lama" and body["padding"] == 0
-    assert {model["id"] for model in body["models"]} == {"lama", "aot", "rorem", "flux2"}
+    assert {model["id"] for model in body["models"]} == {"lama", "aot", "rorem", "flux2", "flux3"}
     assert body["models"][2]["detail"] == "runtime missing"
-    assert body["prompts"]["rorem"] and body["prompts"]["flux2"]
+    assert body["prompts"]["rorem"] and body["prompts"]["flux2"] and body["prompts"]["flux3"]
     assert "comfyUrl" not in body and "workflowError" not in body
 
 
@@ -221,7 +222,7 @@ def test_remove_rejects_invalid_requests_before_inference(client: TestClient, mo
     assert client.post("/api/patch/remove", json=remove_payload(**overrides)).status_code == 422
 
 
-@pytest.mark.parametrize("model", ["rorem", "flux2"])
+@pytest.mark.parametrize("model", ["rorem", "flux2", "flux3"])
 def test_remove_uses_shared_generative_prompt_defaults(client: TestClient, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
     options = {}
 
@@ -232,7 +233,11 @@ def test_remove_uses_shared_generative_prompt_defaults(client: TestClient, monke
     monkeypatch.setattr(patch_api.inpaint, "remove_mask", infer)
     response = client.post("/api/patch/remove", json=remove_payload(model=model, prompt="  "))
     assert response.status_code == 200
-    expected = patch_api.config.DEFAULT_ROREM_PROMPT if model == "rorem" else patch_api.config.DEFAULT_FLUX_PROMPT
+    expected = {
+        "rorem": patch_api.config.DEFAULT_ROREM_PROMPT,
+        "flux2": patch_api.config.DEFAULT_FLUX_PROMPT,
+        "flux3": patch_api.config.DEFAULT_FLUX3_PROMPT,
+    }[model]
     assert response.json()["prompt"] == options["prompt"] == expected
 
 

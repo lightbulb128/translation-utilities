@@ -36,7 +36,7 @@ function harness(options = {}) {
   let reads = 0;
   let maskReads = 0;
   let panel;
-  const models = ["lama", "aot", "rorem", "flux2"].map((id) => ({
+  const models = ["lama", "aot", "rorem", "flux2", "flux3"].map((id) => ({
     id, label: id, available: id !== options.unavailable, downloaded: true,
     detail: id === options.unavailable ? "missing model dependencies" : null,
   }));
@@ -143,7 +143,7 @@ function harness(options = {}) {
       if (url.endsWith("/health")) {
         result = options.oldSidecar ? { ok: true, prompt: "old workflow" } : {
           engine: "local-inpaint", protocolVersion: 2, ok: true, models,
-          prompts: { rorem: "default rorem", flux2: "default flux2" },
+          prompts: { rorem: "default rorem", flux2: "default flux2", flux3: "default flux3" },
         };
       } else if (url.endsWith("/plan")) {
         result = { crop: { x: 6, y: 6, w: 12, h: 12 }, inner: { x: 10, y: 10, w: 4, h: 4 } };
@@ -185,7 +185,7 @@ test("panel defaults to LaMa and sends the shared raw-pixel contract", async () 
   assert.equal(h.placed.length, 0);
 });
 
-for (const model of ["aot", "rorem", "flux2"]) {
+for (const model of ["aot", "rorem", "flux2", "flux3"]) {
   test("panel chooses " + model + " and only enables generative controls when needed", async () => {
     const h = harness();
     await h.panel.show();

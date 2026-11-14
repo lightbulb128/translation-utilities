@@ -61,7 +61,7 @@ class PatchRemoveRequest(BaseModel):
     inner: PatchBox
     channels: Literal[1, 3] = 3
     image: str
-    model: Literal["lama", "aot", "rorem", "flux2"] = "lama"
+    model: Literal["lama", "aot", "rorem", "flux2", "flux3"] = "lama"
     prompt: str | None = Field(default=None, max_length=4000)
     seed: int = Field(default=0, ge=0, le=2147483647)
     flatFill: bool = True
@@ -111,7 +111,11 @@ def patch_health() -> dict:
         "message": "Local inpainting ready" if ready else "No inpainting model is available; install/download the local model dependencies.",
         "padding": 0,
         "context": config.DEFAULT_TILE_CONTEXT,
-        "prompts": {"rorem": config.DEFAULT_ROREM_PROMPT, "flux2": config.DEFAULT_FLUX_PROMPT},
+        "prompts": {
+            "rorem": config.DEFAULT_ROREM_PROMPT,
+            "flux2": config.DEFAULT_FLUX_PROMPT,
+            "flux3": config.DEFAULT_FLUX3_PROMPT,
+        },
         "timeout": MODEL_TIMEOUT,
         "maxSide": MAX_CROP_SIDE,
     }
@@ -171,8 +175,12 @@ def patch_remove(request: PatchRemoveRequest) -> PatchResult:
     mask = np.zeros((request.cropHeight, request.cropWidth), dtype=np.uint8)
     mask[inner.y:inner.y + inner.h, inner.x:inner.x + inner.w] = 255
     prompt = ""
-    if request.model in (inpaint.ROREM_ID, inpaint.FLUX2_ID):
-        default = config.DEFAULT_ROREM_PROMPT if request.model == inpaint.ROREM_ID else config.DEFAULT_FLUX_PROMPT
+    if request.model in (inpaint.ROREM_ID, inpaint.FLUX2_ID, inpaint.FLUX3_ID):
+        default = {
+            inpaint.ROREM_ID: config.DEFAULT_ROREM_PROMPT,
+            inpaint.FLUX2_ID: config.DEFAULT_FLUX_PROMPT,
+            inpaint.FLUX3_ID: config.DEFAULT_FLUX3_PROMPT,
+        }[request.model]
         prompt = (request.prompt or "").strip() or default
     options: dict[str, object] = {"seed": request.seed, "flatFill": request.flatFill, "timeout": MODEL_TIMEOUT}
     if prompt:

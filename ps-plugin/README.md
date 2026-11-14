@@ -5,15 +5,15 @@ local inpainting model returns **a new pixel layer covering the selection**. The
 model regenerates the selection's bounding box, but for non-rectangular
 selections only the pixels inside the selected shape are pasted: a circular
 lasso leaves a circular patch, and the pixels around it stay untouched. LaMa is
-selected by default; AOT, RORem and FLUX.2 are also available. ComfyUI is no
-longer used.
+selected by default; AOT, RORem, FLUX.2 and FLUX.3 Image Klein are also
+available. ComfyUI is no longer used.
 
 ```
 Photoshop (UXP panel)                Python sidecar                 Shared inpainting
 ─────────────────────                ──────────────                 ─────────────────
 selection bounds  ──── POST /api/patch/plan ───►  context crop (no resizing/buckets)
 crop pixels       ──── POST /api/patch/remove ─►  selection mask ───► remove_mask()
-selection mask    ──────────────────────────────  crop back to box ◄── LaMa/AOT/RORem/FLUX.2
+selection mask    ──────────────────────────────  crop back to box ◄── LaMa/AOT/RORem/FLUX.2/FLUX.3
 new pixel layer   ◄─── raw patch bytes ────────
      ▲ shape alpha from imaging.getSelection
 ```
@@ -27,14 +27,15 @@ Embed v3.
 | | |
 | --- | --- |
 | Photoshop | 25.0 or newer (developed against Photoshop 2025 / 26.8). **Not** PS CC 2019 — that host predates UXP. |
-| Local models | the repo's Python environment with `backend/requirements-vision.txt`; LaMa/AOT support CPU or CUDA, RORem/FLUX.2 need the stable-diffusion.cpp CUDA runtime |
+| Local models | the repo's Python environment with `backend/requirements-vision.txt`; LaMa/AOT support CPU or CUDA, RORem/FLUX models need the stable-diffusion.cpp CUDA runtime |
 | UXP Developer Tool | optional alternative to `install.ps1`; enable **Developer Mode** before loading the unpacked panel |
 | Python sidecar | `ps-plugin/start-server.ps1` (serves `backend/app/patch_api.py` on `127.0.0.1:8010`) |
 
 ## Setup
 
 1. Install the local-model dependencies if needed; `.\run.ps1 download_models`
-   prefetches all four model bundles and the generative runtime. See the root
+   prefetches all five model bundles and the generative runtime. FLUX.3's VAE
+   requires accepting the gated Hugging Face model license. See the root
    [README](../README.md#local-text-removal-models-mask-filling) for model details.
 2. Start the sidecar — keep the window open while you work:
    ```powershell
@@ -72,11 +73,11 @@ and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
 
    | Option | Meaning |
    | --- | --- |
-   | Inpainting model | LaMa Manga (default), AOT, RORem mixed or FLUX.2 Klein 4B; unavailable choices are disabled with a reason |
+   | Inpainting model | LaMa Manga (default), AOT, RORem mixed, FLUX.2 Klein 4B or FLUX.3 Image Klein; unavailable choices are disabled with a reason |
    | Source pixels | `Document composite` (what you see, the usual choice) or `Active layer only` |
    | Context padding % | margin is the larger of 128 px and this percentage of the selection's longest edge; defaults to `0`; clipped at page edges |
    | Feather px | fades the pasted edge inward by this many pixels (along the selection outline, or the patch border for a full rectangle); 0 = hard edge |
-   | Prompt / seed | RORem and FLUX.2 only; empty prompt uses that model's default, seed 0 by default; change the seed for another variation |
+   | Prompt / seed | RORem and both FLUX models; empty prompt uses that model's default, seed 0 by default; change the seed for another variation |
    | Fast solid fill for uniform areas | shared flat-color prefill, enabled by default; disable to force model processing of flat areas |
 
 4. **Generate patch**. The dialog shows each step (availability → plan → read pixels
@@ -243,7 +244,7 @@ editing `main.js`:
 
 `GET /api/patch/health`
 → `{ engine:"local-inpaint", protocolVersion:2, ok, models, defaultModel:"lama",
-message, padding:0, context:128, prompts:{rorem,flux2}, timeout, maxSide }`
+message, padding:0, context:128, prompts:{rorem,flux2,flux3}, timeout, maxSide }`
 
 `models` carries the shared registry's availability/download state and reason.
 Checking health never loads a model or downloads weights.
@@ -255,7 +256,7 @@ Checking health never loads a model or downloads weights.
 → `{ crop:{x,y,w,h}, inner:{x,y,w,h}, padding, context }` (both boxes in document pixels)
 
 `POST /api/patch/remove` — `{ cropWidth, cropHeight, inner:{x,y,w,h}, channels:1|3,
-image:"<base64 raw chunky 8-bit pixels>", model?:"lama"|"aot"|"rorem"|"flux2",
+image:"<base64 raw chunky 8-bit pixels>", model?:"lama"|"aot"|"rorem"|"flux2"|"flux3",
 prompt?, seed?:0, flatFill?:true }`
 → `{ patch:"<base64 raw pixels>", width, height, channels, seconds, prompt, model, seed }`
 

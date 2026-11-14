@@ -3,6 +3,7 @@
 from .registry import (
     AOT_ID,
     FLUX2_ID,
+    FLUX3_ID,
     LAMA_ID,
     MODEL_IDS,
     ROREM_ID,
@@ -17,6 +18,7 @@ from .registry import (
 __all__ = [
     "AOT_ID",
     "FLUX2_ID",
+    "FLUX3_ID",
     "LAMA_ID",
     "MODEL_IDS",
     "ROREM_ID",

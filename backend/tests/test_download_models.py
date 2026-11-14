@@ -14,6 +14,7 @@ INPAINT_FILES = (
     inpaint_download.AOT,
     *inpaint_download.ROREM_FILES,
     *inpaint_download.FLUX2_FILES,
+    *inpaint_download.FLUX3_FILES,
 )
 
 
@@ -46,7 +47,10 @@ def hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     )
 
     def ensure_sd_cli() -> Path:
-        path = tmp_path / "models" / "inpaint" / "sd-cpp" / "sd-cli.exe"
+        path = (
+            tmp_path / "models" / "inpaint" / "sd-cpp"
+            / inpaint_download.SD_CLI_VERSION / "sd-cli.exe"
+        )
         fake.runtime_calls.append(path)
         return path
 
@@ -97,7 +101,8 @@ def test_prefetch_includes_all_inpainting_assets(
 
     assert all(file.local_path().is_file() for file in INPAINT_FILES)
     assert hub.runtime_calls == [
-        tmp_path / "models" / "inpaint" / "sd-cpp" / "sd-cli.exe"
+        tmp_path / "models" / "inpaint" / "sd-cpp"
+        / inpaint_download.SD_CLI_VERSION / "sd-cli.exe"
     ]
 
 

@@ -23,7 +23,7 @@
 
   const SETTINGS_KEY = "localPatch.settings.v1";
   const LEGACY_SETTINGS_KEY = "comfyPatch.settings.v3";
-  const MODEL_IDS = ["lama", "aot", "rorem", "flux2"];
+  const MODEL_IDS = ["lama", "aot", "rorem", "flux2", "flux3"];
   const DEFAULT_SERVER = "http://127.0.0.1:8010";
   const HEALTH_TIMEOUT = 6000;
   const PLAN_TIMEOUT = 20000;
@@ -388,7 +388,7 @@
   }
 
   function generativeModel(model) {
-    return model === "rorem" || model === "flux2";
+    return model === "rorem" || model === "flux2" || model === "flux3";
   }
 
   function updateModelControls() {

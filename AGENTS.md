@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-14 (LabelPlus skips empty pages)
+Last updated: 2026-11-15 (FLUX.3 Image Klein support)
 
 ## What this is
 
@@ -42,7 +42,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1 build               # release frontend bundle (tsc -b && vite build) into frontend/dist
 .\run.ps1 run --port 8030      # serve the built UI; rebuilds only when dist is missing
 .\run.ps1 dev --port 5173      # Vite UI; --api-port 8000 controls API + proxy
-.\run.ps1 download_models     # prefetch all vision/OCR and four inpainting models
+.\run.ps1 download_models     # prefetch all vision/OCR and five inpainting models
 .\dev.ps1                     # compatibility wrapper for run.ps1 dev
 
 cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (316 collected; known launcher failure below)
@@ -80,10 +80,10 @@ backend/app/
                reading_order.py (panels + columns, dedupe), config.py (.models dir,
                device, detection long edge)
   inpaint/     local text removal shared by the API and the Photoshop handoff:
-               registry.py (lama/aot/rorem/flux2 options and lazy loading),
+               registry.py (lama/aot/rorem/flux2/flux3 options and lazy loading),
                pipeline.py (512 px mask tiling + 128 px context, core-only
                compositing), torch_models.py (LaMa FFC and AOT ports),
-               sd_cpp.py (RORem/FLUX.2 through stable-diffusion.cpp),
+               sd_cpp.py (RORem/FLUX.2/FLUX.3 through stable-diffusion.cpp),
                download.py (weights and the pinned sd-cli runtime)
   inpaint_api.py  /api/inpaint status, remove and unload routes
   workspace.py pages, project.json state, preview cache
@@ -120,7 +120,7 @@ frontend/src/
 ```
 
 ```
-ps-plugin/     Photoshop UXP panel for shared LaMa/AOT/RORem/FLUX.2 removal (README there)
+ps-plugin/     Photoshop UXP panel for shared LaMa/AOT/RORem/FLUX.2/FLUX.3 removal (README there)
   manifest.json   UXP manifest v5: panel entrypoint + loopback network permission
   index.html      panel shell + the confirmation dialog
   main.js         selection -> /api/patch/plan -> /api/patch/remove -> new layer
@@ -235,7 +235,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   edit the default style used by `New text`; smart import uses only its font. Bubble and
   rectangle
   selections union (Alt subtracts) and `Fill` paints the *current* selection with
-  the sampled/chosen colour or one of the four local models; the
+  the sampled/chosen colour or one of the five local models; the
   selection survives a fill until `Deselect`. A model fill is a job that writes an
   immutable RGBA patch (see the raster-layer bullet). The fifth tool, `Erase`,
   brushes the raster layer back to the source: while it is active the canvas tints
@@ -341,7 +341,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   inspected before applying.
   `embed3/review.py` resolves immutable proposals plus editable choices. Inside-
   balloon entries default to the proposed colour cleanup, outside entries to None;
-  modes are color/lama/aot/rorem/flux2 for inside and outside
+  modes are color/lama/aot/rorem/flux2/flux3 for inside and outside
   entries. Only the explicit `/import-texts/generate` job runs `inpaint.remove_mask`.
   Results are keyed by exact input pixels, snapshot mask/placement, model/runtime
   stamps and effective options, including resolved seed. All jobs use the same
@@ -458,7 +458,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   into the handoff context for `.e-hentai.org` before navigation (Set-Cookie
   attributes are filtered out).
 - **Local inpainting is mask-first and shared.** `backend/app/inpaint/` owns all
-  four models (`lama`, `aot`, `rorem`, `flux2`); `/api/inpaint`, smart-import
+  five models (`lama`, `aot`, `rorem`, `flux2`, `flux3`); `/api/inpaint`, smart-import
   jobs and the Photoshop sidecar call its shared `remove_mask`. Do not duplicate its mask-filling
   implementation in the Photoshop sidecar or Embed v3.
   `pipeline.inpaint_tiled` packs connected mask components into ≤512 px cores
@@ -467,7 +467,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   colour first (`flatFill`, default on), which keeps white balloons clean and
   avoids model seams.
   LaMa/AOT are direct Torch ports whose state-dict names match
-  `mayocream/lama-manga` and `mayocream/aot-inpainting`; RORem/FLUX.2 run the
+  `mayocream/lama-manga` and `mayocream/aot-inpainting`; RORem/FLUX.2/FLUX.3 run the
   pinned stable-diffusion.cpp CLI (`INPAINT_SD_CLI` overrides the managed copy).
   Keep heavy imports lazy (`registry.py` reports availability with
   `importlib.util.find_spec`), and never load a model just to build
@@ -497,7 +497,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   model execution or crop planning: it asks `backend/app/patch_api.py` for the
   padded crop rect, sends raw pixels (base64, no PNG codec in the UXP sandbox) and
   gets raw patch pixels back. The sidecar calls the shared `inpaint.remove_mask`,
-  defaults to LaMa, and supports all four models; there is no ComfyUI fallback or
+  defaults to LaMa, and supports all five models; there is no ComfyUI fallback or
   `embed.json` dependency. `/health` is lazy and carries `engine: local-inpaint`,
   protocol 2 and model availability; incompatible servers require a restart.
   Planning uses the shared 128 px context margin (or larger requested padding)
@@ -567,6 +567,16 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- FLUX.3 Image Klein is available as `flux3` in local mask cleanup, Embed v3
+  editor/import cleanup, and the Photoshop panel. It uses the supported
+  stable-diffusion.cpp FLUX.3 edit path, Q4_K transformer, Qwen3-VL encoder and
+  FLUX.3 autoencoder. The managed runtime is pinned to a FLUX.3-capable release
+  and records its version so an older installation is upgraded before use.
+  Validation: focused backend tests (116 passed), frontend build, lint and
+  Photoshop panel tests (33 passed) pass. Full backend run: 322 passed, with
+  the known missing-`dev.ps1` launcher-test failure. Real-model inference remains
+  unverified.
 
 - LabelPlus exports in Step 4 and Step 5b now omit pages that have nothing to
   typeset: Step 4 skips regions whose translation is blank (a region with source

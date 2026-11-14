@@ -23,9 +23,9 @@ def inpaint_options(
         "flatFill": flat_fill,
         "tileSize": inpaint_config.DEFAULT_TILE_SIZE,
         "tileContext": inpaint_config.DEFAULT_TILE_CONTEXT,
-        "prompt": prompt or (
-            inpaint_config.DEFAULT_FLUX_PROMPT
-            if model == "flux2" else inpaint_config.DEFAULT_ROREM_PROMPT
-        ),
+        "prompt": prompt or {
+            "flux2": inpaint_config.DEFAULT_FLUX_PROMPT,
+            "flux3": inpaint_config.DEFAULT_FLUX3_PROMPT,
+        }.get(model, inpaint_config.DEFAULT_ROREM_PROMPT),
         "negativePrompt": inpaint_config.DEFAULT_ROREM_NEGATIVE if model == "rorem" else "",
     }

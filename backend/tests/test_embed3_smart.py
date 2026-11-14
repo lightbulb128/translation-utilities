@@ -766,7 +766,7 @@ def test_review_outside_analysis_is_opt_in_cached_and_independent(tmp_path: Path
     assert not store.document_path("01").exists()
 
 
-@pytest.mark.parametrize("model", ["lama", "aot", "rorem", "flux2"])
+@pytest.mark.parametrize("model", ["lama", "aot", "rorem", "flux2", "flux3"])
 def test_review_model_generation_is_explicit_cached_and_persistent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
     import shutil
     from app.embed3 import store as store_module

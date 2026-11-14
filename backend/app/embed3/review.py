@@ -10,7 +10,7 @@ import numpy as np
 
 from ..inpaint import config as inpaint_config
 from ..inpaint import registry as inpaint
-from ..inpaint.download import AOT, FLUX2_FILES, LAMA, ROREM_FILES, SD_CLI_VERSION
+from ..inpaint.download import AOT, FLUX2_FILES, FLUX3_FILES, LAMA, ROREM_FILES, SD_CLI_VERSION
 from ..jobs import Job
 from ..models import (
     Embed3CleanupState,
@@ -38,13 +38,16 @@ def _digest(value: object) -> str:
 
 
 def _model_stamp(model: str) -> list:
-    files = {"lama": (LAMA,), "aot": (AOT,), "rorem": ROREM_FILES, "flux2": FLUX2_FILES}[model]
+    files = {
+        "lama": (LAMA,), "aot": (AOT,), "rorem": ROREM_FILES,
+        "flux2": FLUX2_FILES, "flux3": FLUX3_FILES,
+    }[model]
     stamps = []
     for file in files:
         path = file.local_path()
         stat = path.stat() if path.is_file() else None
         stamps.append([file.repo, file.filename, [stat.st_mtime_ns, stat.st_size] if stat else None])
-    runtime = inpaint_config.sd_cli_path() if model in ("rorem", "flux2") else None
+    runtime = inpaint_config.sd_cli_path() if model in ("rorem", "flux2", "flux3") else None
     if runtime:
         stat = runtime.stat()
         stamps.append([SD_CLI_VERSION, str(runtime), stat.st_mtime_ns, stat.st_size])

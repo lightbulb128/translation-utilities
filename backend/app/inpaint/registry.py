@@ -10,14 +10,15 @@ from typing import Any
 import numpy as np
 
 from . import config
-from .download import AOT, FLUX2_FILES, LAMA, ROREM_FILES
+from .download import AOT, FLUX2_FILES, FLUX3_FILES, LAMA, ROREM_FILES
 from .pipeline import inpaint_tiled
 
 LAMA_ID = "lama"
 AOT_ID = "aot"
 ROREM_ID = "rorem"
 FLUX2_ID = "flux2"
-MODEL_IDS = (LAMA_ID, AOT_ID, ROREM_ID, FLUX2_ID)
+FLUX3_ID = "flux3"
+MODEL_IDS = (LAMA_ID, AOT_ID, ROREM_ID, FLUX2_ID, FLUX3_ID)
 
 _lock = threading.Lock()
 _models: dict[str, Any] = {}
@@ -83,6 +84,19 @@ def model_options() -> list[ModelOption]:
             or (
                 None
                 if all(item.local_path().is_file() for item in FLUX2_FILES)
+                else "weights download on first run"
+            ),
+        ),
+        _option(
+            FLUX3_ID,
+            "FLUX.3 Image Klein (generative)",
+            runtime_ready and _has_modules("huggingface_hub"),
+            runtime_ready and all(item.local_path().is_file() for item in FLUX3_FILES),
+            False,
+            _runtime_detail()
+            or (
+                None
+                if all(item.local_path().is_file() for item in FLUX3_FILES)
                 else "weights download on first run"
             ),
         ),
@@ -174,7 +188,7 @@ def _option(model_id, label, available, downloaded, loaded, detail) -> ModelOpti
         available=available,
         downloaded=downloaded,
         loaded=loaded,
-        generative=model_id in (ROREM_ID, FLUX2_ID),
+        generative=model_id in (ROREM_ID, FLUX2_ID, FLUX3_ID),
         detail=detail,
     )
 

@@ -151,9 +151,9 @@ def test_remove_endpoint_reports_an_unavailable_model(
     assert "torch is missing" in response.json()["detail"]
 
 
-def test_status_lists_all_four_models(client: TestClient) -> None:
+def test_status_lists_all_five_models(client: TestClient) -> None:
     body = client.get("/api/inpaint/status").json()
-    assert [item["id"] for item in body["models"]] == ["lama", "aot", "rorem", "flux2"]
+    assert [item["id"] for item in body["models"]] == ["lama", "aot", "rorem", "flux2", "flux3"]
     assert body["defaults"]["tileSize"] == 512
 
 
@@ -195,6 +195,72 @@ def test_flux_command_carries_the_mask_and_reference(
     assert command[command.index("--prompt") + 1] == "erase the letters"
     assert np.all(result[mask >= 127] == 255)
     assert np.all(result[mask < 127] == source[mask < 127])
+
+
+def test_flux3_command_uses_flux3_assets_and_edit_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from app.inpaint import sd_cpp
+
+    seen: dict[str, list[str]] = {}
+
+    def fake_run(command, **kwargs):
+        seen["command"] = command
+        output = Path(command[command.index("--output") + 1])
+        import cv2
+
+        cv2.imwrite(str(output), np.full((48, 64, 3), 255, dtype=np.uint8))
+
+        class Completed:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        return Completed()
+
+    monkeypatch.setattr(sd_cpp, "ensure_sd_cli", lambda: tmp_path / "sd-cli.exe")
+    monkeypatch.setattr(
+        sd_cpp,
+        "ensure_files",
+        lambda files: [file.local_path() for file in files],
+    )
+    monkeypatch.setattr(sd_cpp.subprocess, "run", fake_run)
+    source = _image()
+    mask = _mask([(8, 8, 24, 24)])
+    result = sd_cpp.SdCppModel("flux3").run(source, mask, {"prompt": "remove lettering"})
+
+    command = seen["command"]
+    assert command[command.index("--diffusion-model") + 1] == str(sd_cpp.FLUX3_FILES[0].local_path())
+    assert command[command.index("--vae") + 1] == str(sd_cpp.FLUX3_FILES[1].local_path())
+    assert command[command.index("--llm") + 1] == str(sd_cpp.FLUX3_FILES[2].local_path())
+    assert "--init-img" in command and "--mask" in command and "--ref-image" in command
+    assert command[command.index("--scheduler") + 1] == "discrete"
+    assert command[command.index("--steps") + 1] == "16"
+    assert command[command.index("--cfg-scale") + 1] == "1.0"
+    assert command[command.index("--prompt") + 1] == "remove lettering"
+    assert "--offload-to-cpu" in command
+    assert np.all(result[mask >= 127] == 255)
+    assert np.all(result[mask < 127] == source[mask < 127])
+
+
+def test_managed_sd_cli_requires_the_pinned_runtime_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import shutil
+
+    from app.inpaint import config
+
+    root = tmp_path / "models"
+    managed = root / "inpaint" / "sd-cpp" / config.SD_CLI_VERSION / "sd-cli.exe"
+    managed.parent.mkdir(parents=True)
+    managed.touch()
+    monkeypatch.setenv("VISION_MODEL_DIR", str(root))
+    monkeypatch.delenv("INPAINT_SD_CLI", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+
+    assert config.sd_cli_path() is None
+    (managed.parent / "runtime-version.txt").write_text(config.SD_CLI_VERSION, encoding="utf-8")
+    assert config.sd_cli_path() == managed
 
 
 def test_rorem_uses_square_resolution_and_default_prompts(

@@ -28,7 +28,7 @@ router = APIRouter(prefix="/api/inpaint", tags=["inpaint"])
 
 
 class InpaintRemoveRequest(BaseModel):
-    model: Literal["lama", "aot", "rorem", "flux2"] = "lama"
+    model: Literal["lama", "aot", "rorem", "flux2", "flux3"] = "lama"
     image: str
     mask: str
     prompt: str | None = None

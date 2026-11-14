@@ -7,16 +7,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 
-# ``.models/inpaint`` holds the four model bundles. VISION_MODEL_DIR retargets
+# ``.models/inpaint`` holds the five model bundles. VISION_MODEL_DIR retargets
 # the whole local-model tree, so the two features share one disk location.
 DEFAULT_MODEL_DIR = ROOT / ".models"
 MODEL_DIR_ENV = "VISION_MODEL_DIR"
 SD_CLI_ENV = "INPAINT_SD_CLI"
 DEVICE_ENV = "VISION_DEVICE"
+SD_CLI_VERSION = "master-1104-5dcfa79"
 
 DEFAULT_TILE_SIZE = 512
 DEFAULT_TILE_CONTEXT = 128
 DEFAULT_FLUX_PROMPT = "Remove the text and reconstruct the artwork and background."
+DEFAULT_FLUX3_PROMPT = (
+    "Remove all text and lettering. Preserve the surrounding artwork, composition, colors, "
+    "line work, speech-bubble shape and background as faithfully as possible."
+)
 DEFAULT_ROREM_PROMPT = (
     "clean manga illustration, crisp black line art, flat colors, seamless original background, "
     "clean white speech bubble, no text"
@@ -68,8 +73,13 @@ def sd_cli_path() -> Path | None:
     if raw:
         candidate = Path(raw).expanduser()
         return candidate if candidate.is_file() else None
-    managed = inpaint_dir() / "sd-cpp" / "sd-cli.exe"
-    if managed.is_file():
+    managed_dir = inpaint_dir() / "sd-cpp" / SD_CLI_VERSION
+    managed = managed_dir / "sd-cli.exe"
+    try:
+        version = (managed_dir / "runtime-version.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        version = ""
+    if managed.is_file() and version == SD_CLI_VERSION:
         return managed
     import shutil
 

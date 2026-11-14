@@ -1,9 +1,9 @@
 """Weight and runtime downloads for the inpainting models.
 
-The direct models are small Torch checkpoints. RORem and FLUX.2 Klein are GGUF
-diffusion models and run through ``stable-diffusion.cpp``; its CLI is downloaded
-as a release archive instead of rebuilding it here. Nothing is imported or
-loaded until a caller explicitly downloads or runs a model.
+The direct models are small Torch checkpoints. RORem and both FLUX Klein models
+are GGUF diffusion models and run through ``stable-diffusion.cpp``; its CLI is
+downloaded as a release archive instead of rebuilding it here. Nothing is
+imported or loaded until a caller explicitly downloads or runs a model.
 """
 
 from __future__ import annotations
@@ -18,12 +18,12 @@ from pathlib import Path
 
 from . import config
 
-SD_CLI_VERSION = "master-1086-465adf3"
+SD_CLI_VERSION = config.SD_CLI_VERSION
 SD_CLI_ARCHIVES = (
     (
         "https://github.com/leejet/stable-diffusion.cpp/releases/download/"
-        f"{SD_CLI_VERSION}/sd-master-465adf3-bin-win-cuda12-x64.zip",
-        "d775bff22f7677af664c198d0d978098990bf45525aa538bb7f630f8329ea5ad",
+        f"{SD_CLI_VERSION}/sd-master-5dcfa79-bin-win-cuda12-x64.zip",
+        "c7132d6f7e36dee6c39d3d51e8970470c615e5c9c8db498d6f73d5c14b4b1f5d",
     ),
     (
         "https://github.com/leejet/stable-diffusion.cpp/releases/download/"
@@ -92,6 +92,24 @@ FLUX2_FILES = (
     ),
 )
 
+FLUX3_FILES = (
+    ModelFile(
+        "leejet/flux-3-image-klein-GGUF",
+        "flux3-image-klein-Q4_K.gguf",
+        "FLUX.3 Image Klein transformer",
+    ),
+    ModelFile(
+        "black-forest-labs/flux-3-image-klein",
+        "ae.safetensors",
+        "FLUX.3 Image Klein VAE",
+    ),
+    ModelFile(
+        "Qwen/Qwen3-VL-4B-Instruct-GGUF",
+        "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+        "FLUX.3 Image Klein text encoder",
+    ),
+)
+
 
 def _huggingface_download(file: ModelFile) -> Path:
     try:
@@ -124,8 +142,15 @@ def ensure_files(files: tuple[ModelFile, ...]) -> list[Path]:
 
 def ensure_sd_cli() -> Path:
     """Download and extract the pinned stable-diffusion.cpp Windows build."""
-    installed = config.inpaint_dir() / "sd-cpp" / "sd-cli.exe"
-    if installed.is_file():
+    runtime_root = config.inpaint_dir() / "sd-cpp"
+    version_dir = runtime_root / SD_CLI_VERSION
+    installed = version_dir / "sd-cli.exe"
+    version_file = installed.parent / "runtime-version.txt"
+    try:
+        installed_version = version_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        installed_version = ""
+    if installed.is_file() and installed_version == SD_CLI_VERSION:
         return installed
     if os.name != "nt":
         raise RuntimeError(
@@ -133,9 +158,8 @@ def ensure_sd_cli() -> Path:
             "set INPAINT_SD_CLI to a local sd-cli binary"
         )
 
-    root = config.inpaint_dir() / "sd-cpp"
-    root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=root) as temp:
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=runtime_root) as temp:
         extracted = Path(temp) / "extracted"
         extracted.mkdir()
         for url, expected in SD_CLI_ARCHIVES:
@@ -162,6 +186,7 @@ def ensure_sd_cli() -> Path:
                     continue
                 destination = installed.parent / item.name
                 shutil.copy2(item, destination)
+    version_file.write_text(SD_CLI_VERSION + "\n", encoding="utf-8")
     return installed
 
 
@@ -187,12 +212,12 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download(models: tuple[str, ...] = ("lama", "aot", "rorem", "flux2")) -> None:
+def download(models: tuple[str, ...] = ("lama", "aot", "rorem", "flux2", "flux3")) -> None:
     if "lama" in models:
         print("LaMa Manga:", ensure_file(LAMA), flush=True)
     if "aot" in models:
         print("AOT Inpainting:", ensure_file(AOT), flush=True)
-    if "rorem" in models or "flux2" in models:
+    if any(model in models for model in ("rorem", "flux2", "flux3")):
         print("stable-diffusion.cpp runtime:", ensure_sd_cli(), flush=True)
     if "rorem" in models:
         for path in ensure_files(ROREM_FILES):
@@ -200,3 +225,6 @@ def download(models: tuple[str, ...] = ("lama", "aot", "rorem", "flux2")) -> Non
     if "flux2" in models:
         for path in ensure_files(FLUX2_FILES):
             print("FLUX.2 Klein:", path, flush=True)
+    if "flux3" in models:
+        for path in ensure_files(FLUX3_FILES):
+            print("FLUX.3 Image Klein:", path, flush=True)
