@@ -152,3 +152,15 @@ def test_page_source_version_versions_preview_urls(tmp_path: Path) -> None:
     write_page(scan / "01.png", (300, 400), (2, 2), 0.3)
     again = Workspace(tmp_path).info().pages[0]
     assert again.sourceVersion != first.sourceVersion
+
+
+def test_gray_preview_supports_non_ascii_workspace_path(tmp_path: Path) -> None:
+    root = tmp_path / "日本語"
+    scan = root / "scan"
+    scan.mkdir(parents=True)
+    write_page(scan / "01.png", (420, 620), (0, 0), 0.0)
+
+    preview, _ = Workspace(root).gray_preview("01")
+
+    assert preview.shape == (860, 660)
+    assert preview.dtype == np.uint8

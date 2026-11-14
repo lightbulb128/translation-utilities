@@ -213,7 +213,7 @@ class Workspace:
         import cv2
 
         path = self.ensure_preview(page_id, "mid" if long_edge <= 1600 else "hi")
-        image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
-        if image is None:
-            raise ValueError(f"cannot read preview for {page_id}")
-        return image, path
+        try:
+            return imaging.load(path, cv2.IMREAD_GRAYSCALE), path
+        except ValueError as exc:
+            raise ValueError(f"cannot read preview for {page_id}") from exc

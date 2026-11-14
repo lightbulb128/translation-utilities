@@ -14,7 +14,7 @@ export function LabelPlusExport() {
       setBusy(true)
       try {
         const result = await api.exportLabelPlus(overwrite)
-        const missing = result.untranslated ? ` · ${result.untranslated} without translation` : ''
+        const missing = result.untranslated ? ` · ${result.untranslated} skipped (no translation)` : ''
         notify('info', `Exported ${result.labels} label(s) from ${result.pages} page(s)${missing}`)
       } catch (cause) {
         notify('error', cause instanceof Error ? cause.message : String(cause))

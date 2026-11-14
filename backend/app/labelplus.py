@@ -4,7 +4,8 @@ The .txt layout mirrors a LabelPlus project file: a fixed header, then one
 ``>>>>>>>>[page]<<<<<<<<`` heading per page followed by one label block per text
 region. Each label block records the per-page index, the region's top-center
 point as fractions of the page, the group index (1 = inside bubble, 2 = outside
-bubble) and the translated text.
+bubble) and the translated text. Regions without a translation are skipped, and
+a page with no translated region gets no heading at all.
 """
 
 from __future__ import annotations
@@ -23,27 +24,31 @@ HEADER = "1,0\n-\n框内\n框外\n-\nDefault Comment\nYou can edit me\n\n"
 def render(store: TranslateStore) -> tuple[str, dict[str, int]]:
     """Return the file content plus page/label statistics."""
     blocks: list[str] = []
+    pages = 0
     labels = 0
     untranslated = 0
     for page in store.pages:
         document = store.load_document(page.id)
         items: list[str] = []
-        bubbles = sorted(document.bubbles, key=lambda bubble: bubble.order)
-        for index, bubble in enumerate(bubbles, start=1):
-            labels += 1
+        for bubble in sorted(document.bubbles, key=lambda bubble: bubble.order):
             translation = label_text(bubble.translation)
             if not translation.strip():
                 untranslated += 1
+                continue
+            labels += 1
             x = relative(bubble.box.x + bubble.box.w / 2, page.width)
             y = relative(bubble.box.y, page.height)
             group = KIND_GROUPS[bubble.kind]
             items.append(
-                f"----------------[{index}]----------------[{x:.3f},{y:.3f},{group}]\n"
+                f"----------------[{len(items) + 1}]----------------[{x:.3f},{y:.3f},{group}]\n"
                 f"{translation}\n\n"
             )
+        if not items:
+            continue
+        pages += 1
         blocks.append(f">>>>>>>>[{page.name}]<<<<<<<<\n" + "".join(items))
     return "\n".join([HEADER, *blocks]), {
-        "pages": len(store.pages),
+        "pages": pages,
         "labels": labels,
         "untranslated": untranslated,
     }

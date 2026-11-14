@@ -1,5 +1,6 @@
 import type { Job, LLMStatus, TranslatePageDoc, TranslatePageInfo, VisionStatus } from '../api'
 import { TranslateControls } from './TranslateControls'
+import type { PhaseMode, PhaseScope } from './TranslateControls'
 
 type Props = {
   page: TranslatePageInfo
@@ -26,10 +27,8 @@ type Props = {
   onOcrModelChange: (modelId: string) => void
   onDetectCurrent: () => void
   onDetectAll: () => void
-  onOcrCurrent: () => void
-  onOcrAll: () => void
-  onTranslateCurrent: () => void
-  onTranslateAll: () => void
+  onOcrRun: (scope: PhaseScope, mode: PhaseMode) => void
+  onTranslateRun: (scope: PhaseScope, mode: PhaseMode) => void
   canClearDetection: boolean
   canClearTranslation: boolean
   canClearOcr: boolean
@@ -67,10 +66,8 @@ export function TranslateLeftPanel({
   onOcrModelChange,
   onDetectCurrent,
   onDetectAll,
-  onOcrCurrent,
-  onOcrAll,
-  onTranslateCurrent,
-  onTranslateAll,
+  onOcrRun,
+  onTranslateRun,
   canClearDetection,
   canClearTranslation,
   canClearOcr,
@@ -146,12 +143,10 @@ export function TranslateLeftPanel({
           onContextPagesChange={onContextPagesChange}
           onDetectCurrent={onDetectCurrent}
           onDetectAll={onDetectAll}
-          onOcrCurrent={onOcrCurrent}
+          onOcrRun={onOcrRun}
           canClearOcr={canClearOcr}
           onClearOcr={onClearOcr}
-          onOcrAll={onOcrAll}
-          onTranslateCurrent={onTranslateCurrent}
-          onTranslateAll={onTranslateAll}
+          onTranslateRun={onTranslateRun}
           canClearDetection={canClearDetection}
           canClearTranslation={canClearTranslation}
           onClearDetection={onClearDetection}

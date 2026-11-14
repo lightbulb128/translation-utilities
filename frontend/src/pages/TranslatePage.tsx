@@ -42,7 +42,7 @@ export function TranslatePage() {
   const [testMessage, setTestMessage] = useState<string | null>(null)
   const [job, setJob] = useState<Job | null>(null)
   const [lastJobAction, setLastJobAction] = useState<'detect' | 'ocr' | 'translate' | null>(null)
-  const [lastMissingOnly, setLastMissingOnly] = useState(false)
+  const [lastFillEmpty, setLastFillEmpty] = useState(false)
   const [ocrTargetId, setOcrTargetId] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [opening, setOpening] = useState(false)
@@ -409,7 +409,7 @@ export function TranslatePage() {
       operation: 'detect' | 'translate' | 'ocr',
       pageIds: string[],
       bubbleId?: string,
-      options?: { skipExisting?: boolean; missingOnly?: boolean },
+      fillEmpty = false,
     ) => {
       if (!pageIds.length || (job && (job.status === 'queued' || job.status === 'running'))) return
       if ((operation === 'detect' && detectorId === 'llm') || (operation === 'ocr' && ocrModelId === 'llm')) {
@@ -427,17 +427,17 @@ export function TranslatePage() {
       try {
         await flushDirty()
         setLastJobAction(operation)
-        setLastMissingOnly(options?.missingOnly ?? false)
+        setLastFillEmpty(fillEmpty)
         if (operation === 'ocr' && bubbleId) setOcrTargetId(bubbleId)
         else if (operation === 'ocr') setOcrTargetId(null)
         const started =
           operation === 'detect'
-            ? await api.detectPages(pageIds, detectorId, selectedModelId, options?.skipExisting ?? false)
+            ? await api.detectPages(pageIds, detectorId, selectedModelId, false)
             : operation === 'translate'
-              ? await api.runTranslation(pageIds, contextPages, selectedModelId, options?.skipExisting ?? false, options?.missingOnly ?? false)
+              ? await api.runTranslation(pageIds, contextPages, selectedModelId, false, fillEmpty)
               : bubbleId
                 ? await api.reocrBubble(pageIds[0], bubbleId, ocrModelId, selectedModelId)
-                : await api.ocrPages(pageIds, ocrModelId, selectedModelId, options?.skipExisting ?? false)
+                : await api.ocrPages(pageIds, ocrModelId, selectedModelId, fillEmpty)
         setJob(started)
       } catch (error) {
         setPageError(error instanceof Error ? error.message : String(error))
@@ -451,11 +451,10 @@ export function TranslatePage() {
       operation: 'detect' | 'translate' | 'ocr',
       pageIds: string[],
       bubbleId?: string,
-      options?: { skipExisting?: boolean; missingOnly?: boolean },
+      fillEmpty = false,
     ) => {
       if (!pageIds.length || (job && (job.status === 'queued' || job.status === 'running'))) return
-      const skipExisting = options?.skipExisting ?? false
-      if (!skipExisting) {
+      if (!fillEmpty) {
         const single = pageIds.length === 1
         const targetId = pageIds[0]
         const targetDocument = single ? documents[targetId] ?? null : null
@@ -495,7 +494,22 @@ export function TranslatePage() {
             }
           }
         }
-        if (operation === 'ocr') {
+        if (operation === 'ocr' && bubbleId) {
+          const targetBubble = targetDocument?.bubbles.find((bubble) => bubble.id === bubbleId) ?? null
+          if (targetBubble && targetBubble.text.trim() !== '') {
+            setConfirmAction({
+              title: 'Read this region again?',
+              message: `This region already has original text. OCR replaces it with ${ocrModelId} output; no other region is touched.`,
+              confirmLabel: 'Read again',
+              confirm: () => {
+                setConfirmAction(null)
+                void startOperation('ocr', pageIds, bubbleId)
+              },
+            })
+            return
+          }
+        }
+        if (operation === 'ocr' && !bubbleId) {
           const read = single
             ? targetDocument
               ? targetDocument.bubbles.filter((bubble) => bubble.text.trim() !== '').length
@@ -516,7 +530,7 @@ export function TranslatePage() {
             return
           }
         }
-        if (operation === 'translate' && !options?.missingOnly) {
+        if (operation === 'translate') {
           const translated = single
             ? targetDocument
               ? targetDocument.bubbles.filter((bubble) => bubble.translation.trim() !== '').length
@@ -538,7 +552,7 @@ export function TranslatePage() {
           }
         }
       }
-      void startOperation(operation, pageIds, bubbleId, options)
+      void startOperation(operation, pageIds, bubbleId, fillEmpty)
     },
     [documents, info, job, ocrModelId, startOperation],
   )
@@ -634,9 +648,9 @@ export function TranslatePage() {
     if (!job?.result || !Array.isArray(job.result.failedPageIds)) return
     const pageIds = job.result.failedPageIds.filter((id): id is string => typeof id === 'string')
     if (lastJobAction === 'detect') void startOperation('detect', pageIds)
-    if (lastJobAction === 'ocr') void startOperation('ocr', pageIds, undefined, { skipExisting: true })
-    if (lastJobAction === 'translate') void startOperation('translate', pageIds, undefined, { missingOnly: lastMissingOnly })
-  }, [job, lastJobAction, lastMissingOnly, startOperation])
+    if (lastJobAction === 'ocr') void startOperation('ocr', pageIds, undefined, true)
+    if (lastJobAction === 'translate') void startOperation('translate', pageIds, undefined, lastFillEmpty)
+  }, [job, lastJobAction, lastFillEmpty, startOperation])
 
   const clearPageArtifacts = useCallback(
     async (kind: 'detection' | 'translation' | 'ocr') => {
@@ -803,10 +817,22 @@ export function TranslatePage() {
           onOcrModelChange={setOcrModelId}
           onDetectCurrent={() => currentId && runOperation('detect', [currentId])}
           onDetectAll={() => runOperation('detect', info.pages.map((item) => item.id))}
-          onOcrCurrent={() => currentId && runOperation('ocr', [currentId], undefined, { skipExisting: true })}
-          onOcrAll={() => runOperation('ocr', info.pages.map((item) => item.id))}
-          onTranslateCurrent={() => currentId && runOperation('translate', [currentId], undefined, { missingOnly: true })}
-          onTranslateAll={() => runOperation('translate', info.pages.map((item) => item.id))}
+          onOcrRun={(scope, mode) =>
+            runOperation(
+              'ocr',
+              scope === 'page' ? [currentId] : info.pages.map((item) => item.id),
+              undefined,
+              mode === 'empty',
+            )
+          }
+          onTranslateRun={(scope, mode) =>
+            runOperation(
+              'translate',
+              scope === 'page' ? [currentId] : info.pages.map((item) => item.id),
+              undefined,
+              mode === 'empty',
+            )
+          }
           canClearDetection={hasAiDetection}
           canClearTranslation={hasTranslations}
           canClearOcr={hasOcrText}

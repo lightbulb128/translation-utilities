@@ -1,5 +1,9 @@
+import type { ReactNode } from 'react'
 import { Eraser, Eye, Languages, Loader2, RefreshCw, RotateCw, ScanText } from 'lucide-react'
 import type { Job, LLMStatus, VisionModelOption, VisionStatus } from '../api'
+
+export type PhaseScope = 'page' | 'all'
+export type PhaseMode = 'rewrite' | 'empty'
 
 type Props = {
   llm: LLMStatus | null
@@ -20,10 +24,8 @@ type Props = {
   onContextPagesChange: (value: number) => void
   onDetectCurrent: () => void
   onDetectAll: () => void
-  onOcrCurrent: () => void
-  onOcrAll: () => void
-  onTranslateCurrent: () => void
-  onTranslateAll: () => void
+  onOcrRun: (scope: PhaseScope, mode: PhaseMode) => void
+  onTranslateRun: (scope: PhaseScope, mode: PhaseMode) => void
   canClearDetection: boolean
   canClearTranslation: boolean
   canClearOcr: boolean
@@ -36,8 +38,8 @@ const selectClass =
   'w-full rounded border border-ink-700 bg-ink-850 px-2 py-1.5 text-[10px] text-ink-0 outline-none focus:border-accent-500 disabled:opacity-40'
 const actionClass =
   'flex items-center justify-center gap-1.5 rounded-md border border-ink-700 px-2 py-2 text-[10px] font-medium text-ink-300 hover:border-accent-500 hover:text-ink-0 disabled:opacity-40'
-const primaryClass =
-  'flex items-center justify-center gap-1.5 rounded-md bg-accent-500 px-2 py-2 text-[10px] font-semibold text-on-accent hover:bg-accent-400 disabled:opacity-40'
+const matrixButtonClass =
+  'flex flex-col items-center justify-center gap-0.5 rounded-md border border-ink-700 px-2 py-1.5 text-[10px] font-medium text-ink-300 hover:border-accent-500 hover:text-ink-0 disabled:opacity-40'
 const clearClass =
   'flex w-full items-center justify-center gap-1.5 rounded-md border border-ink-700 px-2 py-1.5 text-[10px] text-ink-400 hover:border-red-500/60 hover:text-red-300 disabled:opacity-40 light:hover:text-red-700'
 
@@ -60,10 +62,8 @@ export function TranslateControls({
   onContextPagesChange,
   onDetectCurrent,
   onDetectAll,
-  onOcrCurrent,
-  onOcrAll,
-  onTranslateCurrent,
-  onTranslateAll,
+  onOcrRun,
+  onTranslateRun,
   canClearDetection,
   canClearTranslation,
   canClearOcr,
@@ -158,26 +158,16 @@ export function TranslateControls({
         {ocrModelId === 'llm' ? (
           <p className="text-[9px] text-ink-500">Uses the translation model selected below as a vision model.</p>
         ) : null}
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={onOcrCurrent}
-            disabled={!ocrReady || busy || testing}
-            title="Read every region on this page that has no text yet"
-            className={actionClass}
-          >
-            <ScanText size={12} /> This page
-          </button>
-          <button
-            type="button"
-            onClick={onOcrAll}
-            disabled={!ocrReady || busy || testing}
-            title="Read every region on every page that has no text yet"
-            className={actionClass}
-          >
-            <ScanText size={12} /> All pages
-          </button>
-        </div>
+        <PhaseRunMatrix
+          icon={<ScanText size={11} />}
+          disabled={!ocrReady || busy || testing}
+          onRun={onOcrRun}
+          describe={(scope, mode) =>
+            mode === 'rewrite'
+              ? `Read every region on ${scope === 'page' ? 'this page' : 'every page'} again; text you typed or edited is kept`
+              : `Read only regions on ${scope === 'page' ? 'this page' : 'every page'} that have no original text yet`
+          }
+        />
         {canClearOcr ? (
           <button type="button" onClick={onClearOcr} disabled={busy} className={clearClass}>
             <Eraser size={12} /> Clear OCR text
@@ -230,22 +220,16 @@ export function TranslateControls({
           </select>
         </label>
         {testMessage ? <p role="status" className="text-[10px] text-ink-400">{testMessage}</p> : null}
-        <div className="grid grid-cols-2 gap-2">
-          <button type="button" onClick={onTranslateCurrent} disabled={!translateReady}
-            title="Translate regions with original text and no translation; existing translations are kept"
-            className={primaryClass}>
-            <Languages size={12} /> This page
-          </button>
-          <button
-            type="button"
-            onClick={onTranslateAll}
-            disabled={!translateReady}
-            title="Translate every page that has no translation yet"
-            className={primaryClass}
-          >
-            <Languages size={12} /> All pages
-          </button>
-        </div>
+        <PhaseRunMatrix
+          icon={<Languages size={11} />}
+          disabled={!translateReady}
+          onRun={onTranslateRun}
+          describe={(scope, mode) =>
+            mode === 'rewrite'
+              ? `Translate every unlocked region on ${scope === 'page' ? 'this page' : 'every page'} again`
+              : `Translate only regions on ${scope === 'page' ? 'this page' : 'every page'} that have original text and no translation`
+          }
+        />
         {canClearTranslation ? (
           <button type="button" onClick={onClearTranslation} disabled={busy} className={clearClass}>
             <Eraser size={12} /> Clear translations
@@ -266,6 +250,48 @@ export function TranslateControls({
         </label>
       </section>
     </>
+  )
+}
+
+const RUN_MODES: PhaseMode[] = ['rewrite', 'empty']
+const RUN_SCOPES: Array<[PhaseScope, string]> = [
+  ['page', 'This page'],
+  ['all', 'All pages'],
+]
+
+function PhaseRunMatrix({
+  icon,
+  disabled,
+  onRun,
+  describe,
+}: {
+  icon: ReactNode
+  disabled: boolean
+  onRun: (scope: PhaseScope, mode: PhaseMode) => void
+  describe: (scope: PhaseScope, mode: PhaseMode) => string
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {RUN_MODES.map((mode) =>
+        RUN_SCOPES.map(([scope, scopeLabel]) => (
+          <button
+            key={`${mode}-${scope}`}
+            type="button"
+            onClick={() => onRun(scope, mode)}
+            disabled={disabled}
+            title={describe(scope, mode)}
+            className={matrixButtonClass}
+          >
+            <span className="flex items-center gap-1.5">
+              {icon} {scopeLabel}
+            </span>
+            <span className="text-[9px] font-normal text-ink-500">
+              {mode === 'rewrite' ? 'Rewrite all' : 'Fill empty'}
+            </span>
+          </button>
+        )),
+      )}
+    </div>
   )
 }
 

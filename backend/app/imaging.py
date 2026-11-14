@@ -21,9 +21,9 @@ def probe(path: Path) -> tuple[int, int, str, Optional[float]]:
         return im.width, im.height, im.mode, (float(dpi) if dpi else None)
 
 
-def load(path: Path) -> np.ndarray:
+def load(path: Path, flags: int = cv2.IMREAD_UNCHANGED) -> np.ndarray:
     data = np.fromfile(str(path), dtype=np.uint8)
-    image = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+    image = cv2.imdecode(data, flags)
     if image is None:
         raise ValueError(f"cannot decode {path.name}")
     return image

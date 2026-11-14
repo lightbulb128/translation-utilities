@@ -31,7 +31,10 @@ export function JobBar({ job, keepResult = false, onCancel, onRetry, canRetry = 
   const elapsed = Math.max(0, Math.floor((job.finished ?? now / 1000) - job.created))
 
   return (
-    <div className="shrink-0 border-t border-ink-800 bg-ink-900" role="status">
+    <div
+      className="fixed inset-x-0 top-[3.25rem] z-40 border-y border-ink-800 bg-ink-900 shadow-xl"
+      role="status"
+    >
       <div className="flex items-center gap-3 px-3 py-1.5">
         <span
           className={`flex items-center gap-1.5 text-[10px] tracking-wide ${

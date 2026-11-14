@@ -378,10 +378,14 @@ def test_export_bakes_only_accepted_text_and_labelplus_carries_the_rest(tmp_path
     assert "你好\n世界" in content
     assert re.search(r"----------------\[1\]----------------\[\d\.\d{3},\d\.\d{3},1\]", content)
 
-    # Accepting alone is enough to keep it out of the LabelPlus file.
+    # Accepting alone is enough to keep it out of the LabelPlus file and to drop
+    # the page section once it has no pending layer.
     document.texts[0].accepted = True
     store.save_document("01", document)
-    assert embed3_labelplus.export(store, overwrite=True)["labels"] == 0
+    empty = embed3_labelplus.export(store, overwrite=True)
+    assert empty["labels"] == 0 and empty["pages"] == 0
+    text = (tmp_path / "embed-v3" / "labelplus.txt").read_text(encoding="utf-8-sig")
+    assert ">>>>>>>>" not in text
     with pytest.raises(FileExistsError):
         embed3_labelplus.export(store)
 

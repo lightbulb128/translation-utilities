@@ -46,7 +46,7 @@ def test_render_uses_top_center_coordinates_and_reference_layout(tmp_path: Path)
     content, stats = labelplus.render(store)
 
     assert content.startswith(labelplus.HEADER)
-    assert content.startswith(f"{labelplus.HEADER}\n>>>>>>>>[01.png]<<<<<<<<\n\n>>>>>>>>[02.png]<<<<<<<<\n")
+    assert content.startswith(f"{labelplus.HEADER}\n>>>>>>>>[02.png]<<<<<<<<\n")
     assert content.splitlines()[:7] == [
         "1,0",
         "-",
@@ -56,7 +56,7 @@ def test_render_uses_top_center_coordinates_and_reference_layout(tmp_path: Path)
         "Default Comment",
         "You can edit me",
     ]
-    assert ">>>>>>>>[01.png]<<<<<<<<\n\n>>>>>>>>[02.png]<<<<<<<<" in content
+    assert ">>>>>>>>[01.png]<<<<<<<<\n" not in content
     assert (
         ">>>>>>>>[02.png]<<<<<<<<\n"
         "----------------[1]----------------[0.175,0.100,1]\n"
@@ -64,7 +64,7 @@ def test_render_uses_top_center_coordinates_and_reference_layout(tmp_path: Path)
         "----------------[2]----------------[0.350,0.250,2]\n"
         "第二段\n跨行\n\n"
     ) in content
-    assert stats == {"pages": 2, "labels": 2, "untranslated": 0}
+    assert stats == {"pages": 1, "labels": 2, "untranslated": 0}
 
 
 def test_top_center_x_uses_half_the_box_width(tmp_path: Path) -> None:
@@ -86,7 +86,7 @@ def test_top_center_x_uses_half_the_box_width(tmp_path: Path) -> None:
     assert "[0.100,0.375,1]" not in content
 
 
-def test_render_keeps_empty_translations_and_reports_them(tmp_path: Path) -> None:
+def test_render_skips_untranslated_bubbles_and_empty_pages(tmp_path: Path) -> None:
     store = make_store(tmp_path, ("01.png",))
     document = store.load_document("01")
     document.bubbles = [
@@ -102,9 +102,17 @@ def test_render_keeps_empty_translations_and_reports_them(tmp_path: Path) -> Non
 
     content, stats = labelplus.render(store)
 
-    assert "----------------[1]----------------[0.025,0.000,1]\n\n\n" in content
-    assert "----------------[2]----------------[0.125,0.100,1]\n尾行\n\n" in content
-    assert stats["untranslated"] == 1
+    assert "[0.025,0.000,1]" not in content
+    assert "----------------[1]----------------[0.125,0.100,1]\n尾行\n\n" in content
+    assert stats == {"pages": 1, "labels": 1, "untranslated": 1}
+
+    document.bubbles[1].translation = "   "
+    store.save_document("01", document)
+    content, stats = labelplus.render(store)
+
+    assert ">>>>>>>>[01.png]<<<<<<<<" not in content
+    assert content == labelplus.HEADER
+    assert stats == {"pages": 0, "labels": 0, "untranslated": 2}
 
 
 def test_api_refuses_overwrite_until_requested(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -118,7 +126,7 @@ def test_api_refuses_overwrite_until_requested(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setitem(_state, "workspace", Workspace(tmp_path))
     assert translate_export_status()["exists"] is False
 
-    assert translate_export_labelplus(LabelPlusExportRequest())["pages"] == 1
+    assert translate_export_labelplus(LabelPlusExportRequest())["pages"] == 0
     assert translate_export_status()["exists"] is True
 
     with pytest.raises(HTTPException) as error:

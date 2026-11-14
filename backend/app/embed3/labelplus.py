@@ -3,7 +3,8 @@
 Exports the *unaccepted* visible text layers, so the exported PNG (which bakes
 only accepted lettering) plus this file can seed a later PSD pass. Each label
 records the layer's top-centre anchor as a fraction of the page, so LabelPlus
-places text exactly where the block sits.
+places text exactly where the block sits. Pages without such a layer are
+omitted entirely.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ FILENAME = "labelplus.txt"
 def render(store: Embed3Store) -> tuple[str, dict[str, int]]:
     """Return the file content plus page/label statistics."""
     blocks: list[str] = []
+    pages = 0
     labels = 0
     accepted = 0
     for page in store.pages:
@@ -26,6 +28,9 @@ def render(store: Embed3Store) -> tuple[str, dict[str, int]]:
             layer for layer in document.texts
             if layer.visible and not layer.accepted and layer.text.strip()
         ]
+        if not pending:
+            continue
+        pages += 1
         # Reading order: rows top to bottom, then right to left.
         pending.sort(key=lambda layer: (round(layer.y), -layer.anchorX))
         items: list[str] = []
@@ -40,7 +45,7 @@ def render(store: Embed3Store) -> tuple[str, dict[str, int]]:
             )
         blocks.append(f">>>>>>>>[{page.name}]<<<<<<<<\n" + "".join(items))
     return "\n".join([labelplus.HEADER, *blocks]), {
-        "pages": len(store.pages),
+        "pages": pages,
         "labels": labels,
         "accepted": accepted,
     }

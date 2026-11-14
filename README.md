@@ -274,13 +274,15 @@ marks source-image and prompt-version changes so stale AI output can be reviewed
 and regenerated. Raw provider responses are kept in `<workspace>/.cache/llm/`.
 
 The **Export LabelPlus** button in the top bar writes `translate/labelplus.txt`: one
-`>>>>>>>>[page.png]<<<<<<<<` heading per page in natural order, then one block per
-text region with its per-page index, relative top-center coordinates (fractions of
-the page: x is the box's horizontal center, y its top edge), `1` for inside bubble
-or `2` for outside bubble, and the translated text on the following lines. Every annotated region is exported in reading order,
-including ones whose translation is still empty, and the result is written as
-UTF-8 with BOM and CRLF like the reference project file. An existing file is only
-replaced after confirmation.
+`>>>>>>>>[page.png]<<<<<<<<` heading per page that has at least one translated
+region, then one block per translated region with its per-page index, relative
+top-center coordinates (fractions of the page: x is the box's horizontal center, y
+its top edge), `1` for inside bubble or `2` for outside bubble, and the translated
+text on the following lines. Regions still waiting for a translation are skipped
+(their source text alone does not make a text entry), and a page with no translated
+region gets no heading at all; the toast reports how many regions were skipped. The
+result is written as UTF-8 with BOM and CRLF like the reference project file. An
+existing file is only replaced after confirmation.
 
 Annotations remain editable JSON sidecars; Step 5b typesets them.
 
@@ -566,11 +568,13 @@ only the selected font, never the other current style settings.
   Existing files are
   replaced only after confirmation; the export panel reports how many unaccepted
   layers will be left out. There is deliberately no PSD output here.
-- **Export LabelPlus** writes `embed-v3/labelplus.txt` for **all pages** in one
+- **Export LabelPlus** writes `embed-v3/labelplus.txt` for every page that has at
+  least one visible **unaccepted** text layer in one
   file, using the same header, `>>>>>>>>[page]<<<<<<<<` headings and
   `----------------[n]----------------[x,y,group]` blocks as Step 4 (UTF-8 BOM,
-  CRLF, overwrite confirmation). It contains every visible **unaccepted** layer
-  in reading order (rows top to bottom, right to left). The position is the
+  CRLF, overwrite confirmation). It contains those layers in
+  reading order (rows top to bottom, right to left), and pages with nothing left
+  to typeset get no heading. The position is the
   layer's top-centre anchor as page fractions, so pasted text lands where the
   block sits; `group` is 1 when the layer came from a bubble (`bubbleId` set) and
   2 otherwise. Exported PNG + LabelPlus are the handoff for later PSD work.
@@ -804,7 +808,7 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | GET | `/api/embed3/export/status` | which `embed-v3/` PNGs already exist, and how many unaccepted layers will be skipped |
 | POST | `/api/embed3/export` | `{pageIds, overwrite}` → queue PNG export (accepted text only) |
 | GET | `/api/embed3/labelplus/status` | LabelPlus target path and whether it already exists |
-| POST | `/api/embed3/labelplus` | `{overwrite}` → write `embed-v3/labelplus.txt` with the unaccepted layers of every page |
+| POST | `/api/embed3/labelplus` | `{overwrite}` → write `embed-v3/labelplus.txt` with the unaccepted layers of every page that has them |
 | GET | `/api/organize/info` | `final/` folder counts |
 | GET | `/api/organize/grayscale` | scan `final/original/` for effective grayscale |
 | POST | `/api/organize/grayscale/apply` | `{names}` → overwrite as grayscale |

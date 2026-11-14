@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-13 (Step 6 merge batches favour later pages)
+Last updated: 2026-11-14 (LabelPlus skips empty pages)
 
 ## What this is
 
@@ -160,12 +160,14 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   source-pixel coordinates and sidecars are atomically replaced.
 - **Step 4 is three phases: detect, OCR, translate.** Each phase runs for the
   current page or every page (`/api/translate/detect`, `/api/translate/ocr`,
-  `/api/translate/run`) and each has its own model choice. Detection default is the
+  `/api/translate/run`) and each has its own model choice. OCR and translation
+  expose both **Rewrite all** and **Fill empty** for each scope; detection keeps a
+  single action per scope. Detection default is the
   local Koharu RF-DETR layout model; OCR default is Baberu; translation uses
   `models.json`. The vision LLM stays selectable as `llm` for detection and OCR.
-  All-page runs go through a confirm dialog that states how many pages/regions will
-  be rewritten; human-added or edited regions, text and locked translations are
-  always preserved (`origin == "human"` / `edited`).
+  Rewrite runs go through a confirm dialog that states how many pages/regions will
+  be rewritten; fill-empty runs never prompt. Human-added or edited regions, text
+  and locked translations are always preserved (`origin == "human"` / `edited`).
 - **The layout model gives boxes, not text.** Koharu returns `text`,
   `onomatopoeia`, `bubble` and `panel` boxes with masks. Kind comes from the bubble
   masks (`bubble` coverage ≥ 60 % of the box), reading order from
@@ -394,8 +396,9 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   (`render.flatten(..., accepted_only=True)`) bakes background + raster fills +
   accepted visible text only; editor and smart-import previews composite
   everything. `embed-v3/labelplus.txt` carries every visible unaccepted layer of
-  all pages in reading order (rows top→bottom, then right→left), with the
-  top-centre anchor as page fractions and group 1 when `bubbleId` is set (else 2).
+  every page that has at least one, in reading order (rows top→bottom, then
+  right→left), with the top-centre anchor as page fractions and group 1 when
+  `bubbleId` is set (else 2).
   PNG + LabelPlus are the handoff for a later PSD pass. Toggling is a normal
   document edit (autosave + undo); `export_status.unaccepted` drives the warning.
 - **Step 6 starts from `final/original/`.** Its generated folders are
@@ -565,6 +568,45 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
+- LabelPlus exports in Step 4 and Step 5b now omit pages that have nothing to
+  typeset: Step 4 skips regions whose translation is blank (a region with source
+  text but no translation counts as empty) and drops the page heading when no
+  region remains, while Step 5b drops headings for pages with no visible
+  unaccepted text layer. Label indexes restart at 1 on each emitted page, the
+  exported `pages` count reports emitted sections, and the Step 4 toast says how
+  many regions were skipped. Validation: focused LabelPlus tests pass (6),
+  including new cases for a page with only untranslated bubbles and for a page
+  whose last pending layer becomes accepted.
+
+- Step 4 OCR and translation each offer four run actions — **This page** /
+  **All pages** × **Rewrite all** / **Fill empty** — as a shared 2×2
+  `PhaseRunMatrix` in the AI panel. The frontend speaks one `fillEmpty` flag and
+  `TranslatePage` maps it to `skipExisting` (OCR) and `missingOnly` (translation),
+  so fill-empty only touches regions with no original text / no translation.
+  Rewrite-all keeps the existing confirmations (now for the current page too);
+  fill-empty runs without one. Retrying failed pages preserves the last
+  translation mode and still fills only empty OCR regions.
+  Validation: `npx tsc -b`, `npx oxlint src` (pre-existing warnings only) and
+  `npm run build` pass; the browser sent the expected flags for all eight buttons
+  (`skipExisting` / `missingOnly` false then true per scope).
+
+- Step 4 **Re-read original text** now reads only the selected region. The
+  per-region OCR confirmation used to drop the bubble id and re-read every region
+  on the page; it now asks a region-specific question ("Read this region again?")
+  and passes the bubble id through to `POST /api/translate/pages/{id}/ocr`
+  (`ocr_bubble`), so no other region is touched.
+  Validation: frontend build and `npx oxlint src` pass (pre-existing warnings
+  only); the backend per-region OCR path already had tests.
+
+- Job progress bars now float below the 52 px tool header instead of taking up
+  layout space, so canvases and other page content keep their size while jobs
+  start or finish.
+
+- Rotate/Crop grayscale previews now use the shared Unicode-safe OpenCV decoder
+  instead of `cv2.imread`, which cannot open cached previews beneath Windows
+  workspace paths containing Japanese characters. A regression test covers a
+  non-ASCII workspace path.
+
 - Step 6 merge batches now absorb the extra page at the end of a run instead of
   the start, so later pages carry the heavier merges: 8 mergeable pages into 3
   batches produce `02-03`, `04-06`, `07-09` rather than `02-04`, `05-07`, `08-09`.
@@ -719,8 +761,9 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   selected) and the layer list shows a ✕/✓
   badge. PNG export bakes only accepted visible text (background and raster
   fills always), the export panel warns about skipped layers, and
-  `embed-v3/labelplus.txt` exports every unaccepted layer of all pages in reading
-  order with the top-centre anchor and bubble-derived group. Verified live on a
+  `embed-v3/labelplus.txt` exports every unaccepted layer of every page that has
+  one, in reading order with the top-centre anchor and bubble-derived group.
+  Verified live on a
   synthetic page: accepting one of two layers left the other out of the PNG (its
   balloon showed only the scan), labelplus.txt held exactly that layer at
   `[0.686,0.279,1]`, un-accepting restored it, and the overwrite confirmation
@@ -818,21 +861,22 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   model/source staleness, token accounting, partial retries and cooperative
   cancellation. Human-edited regions, text, translations and summaries are
   protected when AI operations merge results.
-- Step 4 export: `translate/labelplus.txt` with one heading per page and one label
-  block per region (index, relative top-center, 1 = inside / 2 = outside bubble,
-  translated text). UTF-8 BOM + CRLF; overwrite needs confirmation.
+- Step 4 export: `translate/labelplus.txt` with one heading per page that has at
+  least one translated region and one label block per translated region (index,
+  relative top-center, 1 = inside / 2 = outside bubble, translated text). Regions
+  with no translated text are skipped, so pages without any translated region get
+  no section at all. UTF-8 BOM + CRLF; overwrite needs confirmation.
 - Job bar elapsed timer: job snapshots carry `created` / `finished` timestamps, and
   `JobBar` ticks live while a job runs and keeps the total duration visible after
   it finishes (Step 2 keeps the finished bar briefly; Step 4 until dismissed).
-- Step 4 batch safety: every phase warns before rewriting existing work. Per-page
-  detection asks first when the page already has regions; current-page OCR fills
-  only empty original text, and current-page translation fills only empty
-  translations with nonempty original text (including on retry). Existing text
-  and unlocked translations are not replaced by these current-page actions.
-  All-page buttons retain their existing confirmation/overwrite behavior.
-  Human-added or edited regions, typed text and locked translations are always
-  kept; "Clear detection" (keeps human/edited regions) and "Clear translations"
-  reset the current page.
+- Step 4 batch safety: every phase warns before rewriting existing work. Detection
+  asks first when the page already has regions; OCR and translation **Rewrite all**
+  confirm when the current page or the batch already has text/translations.
+  **Fill empty** is non-destructive and never prompts: OCR reads only regions with
+  no original text and translation fills only regions with original text and no
+  translation (including on retry). Human-added or edited regions, typed text and
+  locked translations are always kept; "Clear detection" (keeps human/edited
+  regions) and "Clear translations" reset the current page.
 - Step 4 **Clear OCR text** confirms before emptying all original text, including
   manual edits, and resets OCR metadata. Boxes, edit flags, translations and their
   locks remain unchanged; empty edited boxes are eligible for the fill-missing
