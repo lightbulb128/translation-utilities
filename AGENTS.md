@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-18 (canvas mouse/keyboard help dialog)
+Last updated: 2026-11-18 (refine-mode selection highlight)
 
 ## What this is
 
@@ -608,6 +608,17 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- Translate **Refine translation** marks the selected region's field. The textarea
+  takes an accent-500 border, a 2 px accent ring and the `accent-500/10` tint
+  (previously the chosen colour competed with the base `border-ink-700` and the
+  focus border, so selection was hard to see), the row index turns bold accent, and
+  the list scrolls the field into view when the selection comes from the canvas.
+  Verified in the browser on page 2 of a 54-page workspace in dark and light
+  themes: clicking the number button or focusing the field highlights it, and
+  clicking a canvas box scrolled region 15 into view with the highlight.
+  Validation: `npx tsc -b`, `npx oxlint src` (pre-existing warnings only) and
+  `npm run build` pass.
 
 - Align & Crop, Translate and Embed v3 canvases carry a round **?** button in
   their top-right overlay (next to the zoom readout where one exists). It opens a

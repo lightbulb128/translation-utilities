@@ -239,9 +239,12 @@ annotations in `translate/<page>.json`. `Q` / `E` navigate pages, and `Delete`
 removes the selected region. Space-drag or middle-mouse drag pans; the wheel zooms.
 Region type is limited to **Inside Bubble** and **Outside Bubble**. Use **Refine
 translation** in the right panel to show every region's translation in an
-editable list (Ctrl+Enter/Ctrl+arrow keys walk that list). The **?** button in the
-canvas corner, or `?` itself, opens the full mouse and keyboard reference. Older sidecars using speech/thought/narration/SFX/sign/other
-types are migrated when loaded.
+editable list (Ctrl+Enter/Ctrl+arrow keys walk that list). The selected region's
+field carries an accent border plus ring and a tinted background, and the list
+scrolls to it when the selection was made on the canvas. The **?** button in the
+canvas corner, or `?` itself, opens the full mouse and keyboard reference. Older
+sidecars using speech/thought/narration/SFX/sign/other types are migrated when
+loaded.
 
 The **AI assistance** panel can test the configured provider, detect regions and
 summarize the current page or every page, translate the current page or every

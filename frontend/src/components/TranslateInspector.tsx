@@ -23,8 +23,10 @@ type PendingFocus =
   | { kind: 'delete'; removedId: string; targetId: string | null }
   | { kind: 'page'; pageId: string }
 
-const fieldClass =
-  'w-full overflow-hidden rounded-md border border-ink-700 bg-ink-850 px-2.5 py-2 text-[11px] text-ink-0 outline-none placeholder:text-ink-600 focus:border-accent-500'
+// The border colour is applied per region so the selected field can take the accent
+// colour without fighting a base `border-ink-*` utility.
+const refineFieldClass =
+  'w-full overflow-hidden rounded-md border bg-ink-850 px-2.5 py-2 text-[11px] text-ink-0 outline-none placeholder:text-ink-600 focus:border-accent-500'
 
 export function TranslateInspector({
   pageId,
@@ -76,6 +78,15 @@ export function TranslateInspector({
 
     pendingFocus.current = null
   }, [document, pageId])
+
+  useEffect(() => {
+    if (!refineMode || !selectedId) return
+    const textarea = translationRefs.current[selectedId]
+    // Keep the highlighted field visible when the selection comes from the canvas;
+    // `nearest` leaves an already visible field (and the scroll position) alone.
+    if (!textarea || window.document.activeElement === textarea) return
+    textarea.scrollIntoView({ block: 'nearest' })
+  }, [refineMode, selectedId])
 
   const handleTranslationKeyDown = (
     event: KeyboardEvent<HTMLTextAreaElement>,
@@ -154,7 +165,7 @@ export function TranslateInspector({
                         onClick={() => onSelectBubble(bubble.id)}
                         aria-label={`Select region ${index + 1}`}
                         className={`w-6 shrink-0 pt-2 text-right font-mono text-[10px] ${
-                          bubble.id === selectedId ? 'text-accent-300' : 'text-ink-500'
+                          bubble.id === selectedId ? 'font-semibold text-accent-300' : 'text-ink-500'
                         }`}
                       >
                         {index + 1}
@@ -172,8 +183,10 @@ export function TranslateInspector({
                         }
                         rows={1}
                         placeholder="Write the translation"
-                        className={`${fieldClass} ${
-                          bubble.id === selectedId ? 'border-accent-500/60 bg-accent-500/10' : ''
+                        className={`${refineFieldClass} ${
+                          bubble.id === selectedId
+                            ? 'border-accent-500 bg-accent-500/10 ring-2 ring-accent-500/40'
+                            : 'border-ink-700'
                         }`}
                       />
                     </li>
