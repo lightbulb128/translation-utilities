@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-18 (rename scan utility)
+Last updated: 2026-11-18 (index workspace overview; canvas pan gestures)
 
 ## What this is
 
@@ -90,6 +90,7 @@ backend/app/
   workspace.py pages, project.json state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
   organize.py  step 6 final/ grayscale, JPEG compression, censor split, batching
+  overview.py  index-page input summary (read-only folder counts per phase)
   upload/      step 7 platform adapters: base, credentials, selection, bilibili,
                xiaohongshu, browser (Playwright handoff)
   upload_api.py   step 7 /api/upload routes (router mounted by main.py)
@@ -108,7 +109,7 @@ backend/app/
   jobs.py      in-process ThreadPoolExecutor job runner (polled by the UI)
 frontend/src/
   App.tsx      route switch (/ and tool pages), sets document.title
-  pages/       HomePage (index), AlignPage, TranslatePage, Embed3Page, OrganizePage and UploadPage
+  pages/       HomePage (index, workspace picker, per-tool input summary), AlignPage, TranslatePage, Embed3Page, OrganizePage and UploadPage
   components/  CanvasEditor (Konva), Inspector (right panel), TopBar, Filmstrip…
                Embed3Canvas/Embed3Sidebar/Embed3TextInspector/Embed3FontPicker…
                JobBar (shared job strip under the top bar), ConfirmAction
@@ -153,6 +154,10 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 - **Frame size.** After rotation the frame is the axis-aligned bounding box:
   `rotated_size(angle, w, h)` in Python, `rotatedSize()` in TS. They must agree;
   crop rects are expressed in that frame.
+- **Align canvas gestures.** Plain left-drag pans, `Shift`+left-drag draws the
+  reference line, and middle-drag or `Space`-drag also pan. The pan handler only
+  starts when the Konva target is the Stage itself, so transformer anchors keep
+  resizing the crop; keep that guard when changing the tool.
 - **Never send full-resolution scans to the browser.** Serve `/api/pages/{id}/preview`
   (320 / 1600 / 3200 px long edge). Full resolution is only decoded during export.
 - Step 4 reads **only** `<workspace>/raw/`; it has no fallback to `scan/` or
@@ -169,6 +174,18 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   Rewrite runs go through a confirm dialog that states how many pages/regions will
   be rewritten; fill-empty runs never prompt. Human-added or edited regions, text
   and locked translations are always preserved (`origin == "human"` / `edited`).
+- **OCR and translation instruction text is operator-editable; the payload is
+  not.** The built-in wording lives in `translate.DEFAULT_OCR_PROMPT` /
+  `DEFAULT_TRANSLATE_PROMPT` and is served by `GET /api/translate/prompts` so the
+  dialog can restore it. Requests carry an optional `prompt` (blank = default);
+  the backend still appends the OCR crop image and output schema, and the work
+  context, page name and target regions for translation. Keep the defaults in
+  `translate.py`, not the frontend, and never let an override drop the appended
+  data. The OCR prompt row is shown only when the OCR model is `llm`, because the
+  local recognizers take no prompt. Overrides are remembered in `localStorage`
+  (`translate.prompt.translation` / `.ocr`) and restored back to the backend
+  default only through **Restore default** plus **OK** (or by editing the text to
+  match the default), which clears the stored key.
 - **The layout model gives boxes, not text.** Koharu returns `text`,
   `onomatopoeia`, `bubble` and `panel` boxes with masks. Kind comes from the bubble
   masks (`bubble` coverage ≥ 60 % of the box), reading order from
@@ -555,6 +572,13 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `ariaLabel` for icon-only links. Unknown `/api/*` GETs must be a JSON 404, never
   the SPA shell, and the shared fetch wrapper in `api.ts` rejects a non-JSON
   success body with a clear "restart the backend" hint.
+- **Index page inputs.** `HomePage` owns the workspace picker (native dialog or a
+  pasted path) and renders `GET /api/workspace/overview`; `overview.py` counts
+  folder contents only — `scan/` pages from the open workspace, `raw/`,
+  `translate/*.json`, `embed-v3/*.json|*.png` and every `final/*/` folder. Keep
+  it read-only and cheap (no image decoding or metadata parsing) and keep its
+  phase keys (`align`, `translate`, `embed3`, `organize`, `upload`) in sync with
+  `HomePage`'s `ENTRIES`.
 - **Themes.** Dark is the default; `ThemeToggle` sets `<html data-theme="light">`
   and stores the choice in `localStorage` (`lib/theme.ts`). The light theme
   overrides the `--color-ink-*` scale so `ink-950` is the page background and
@@ -581,6 +605,40 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- The index page now has a workspace picker (native folder dialog or a pasted
+  path) and reports each tool's available inputs: scan pages/processed count,
+  `raw/` images and annotated pages, Embed v3 documents/exports, and the
+  `final/` folder counts. `GET /api/workspace/overview` backs it through the new
+  read-only `overview.py` (folder listings only). Align & Crop now pans with a
+  plain left-drag; the reference line moved to **Shift+left-drag** (middle- and
+  `Space`-drag still pan), and the rotation nudges read `+0.1 | −0.1` and
+  `+90° | 0° | −90°`.
+  Validation: 3 new overview tests pass; `npx tsc -b`, scoped `npx oxlint` and
+  `npm run build` pass. Browser checks on a synthetic workspace confirmed the
+  picker, the per-tool summaries, left-drag panning without creating a line,
+  Shift-drag + **Align** (0 → −18.435°), and the new button order.
+
+- Step 4 OCR (Vision LLM) and translation prompts are editable from the AI
+  panel. The OCR section shows a one-line prompt preview plus an **Edit** button
+  only while `llm` is the OCR model; the Translation section always shows one.
+  The new `PromptDialog` offers **OK**, **Cancel** (Escape also closes) and
+  **Restore default**. Built-in wording stays in `translate.py` and is served by
+  `GET /api/translate/prompts`; the three translate routes accept an optional
+  `prompt` (blank = default) and the backend appends the OCR image/schema or the
+  work context, page name and target regions itself. Custom prompts are
+  remembered per browser in `localStorage`; **Restore default** plus **OK**
+  clears the stored override. Align & Crop's per-page
+  **Generate** now lists only `Any size` and `Fit to specified size`; the
+  all-pages policies are unchanged and the backend still accepts the legacy
+  `previous`/`next` size modes.
+  Validation: 68 focused backend tests pass (4 new prompt tests, including API
+  forwarding for run/region-OCR/batch-OCR); `npx tsc -b`, `npx oxlint src`
+  (pre-existing warnings only) and `npm run build` pass. A browser check on a
+  synthetic 2-page workspace confirmed the preview line ending in `...`, dialog
+  edit/save, Restore default, Escape cancel, reload persistence of a custom
+  prompt (and that Restore default + OK clears the stored key), and the
+  two-option Generate list.
 
 - Repo-root `rename_scan.py` reorders sequentially numbered scans. Sorted by
   number, the first file becomes `01`, the second becomes the last number and

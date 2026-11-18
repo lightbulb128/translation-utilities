@@ -22,7 +22,11 @@ artifact:
 
 `http://127.0.0.1:8030/` is an index page that links to each step; the tool pages
 have no cross-links, so each one stands on its own. Every tool page has a
-top-left back arrow to the index. Routing is a small `pushState` helper
+top-left back arrow to the index. The index also carries a workspace picker:
+choose a folder there (native dialog or a pasted path) and every tool row reports
+whether that phase already has usable inputs — scan pages, `raw/` images,
+annotation sidecars, Embed v3 documents/exports and the `final/` folders — through
+`GET /api/workspace/overview`. Routing is a small `pushState` helper
 ([router.ts](frontend/src/lib/router.ts)) — add a path per new tool and an entry
 in [HomePage.tsx](frontend/src/pages/HomePage.tsx). The current image on each
 tool page is stored in its `?page=<id>` URL, so reloading or bookmarking the page
@@ -244,6 +248,16 @@ page, and re-read the selected region with vision OCR. Choose a model profile
 from the selector at the top of the panel. Detection sends the cached
 high-resolution proxy (up to 3200 px); translation sends text only. Responses use
 the Responses API structured-output format.
+
+The OCR and translation instructions are editable. With **Vision LLM** selected
+as the OCR model, the OCR section shows a one-line preview of its prompt and an
+**Edit** button; the Translation section shows the same for the translation
+prompt. The dialog saves with **OK**, discards with **Cancel** (or Escape), and
+**Restore default** puts the built-in wording back in the field. Only that
+instruction text is editable: the backend still appends the OCR crop image and
+output schema, and the work/previous-page context, page name and target regions
+for translation. An empty instruction falls back to the built-in default. The
+override is remembered in this browser until you restore the default.
 
 Detection boxes are instructed to tightly enclose the text glyphs, not the
 balloon. Distinct text areas remain separate boxes even when neighboring balloon
@@ -735,12 +749,9 @@ the whole scan, exactly as scanned. You rotate/crop by hand, or ask for a propos
 ### Generating a proposal
 
 **Generate this page** detects the paper sheet on the current page and applies one
-of four size rules:
+of two size rules:
 
 - `Any size` — keep the detected crop.
-- `Fit to previous page` / `Fit to next page` — take that neighbour's crop size
-  (its saved crop, or its own detection when it has not been processed yet) and
-  centre the new crop on this page.
 - `Fit to specified size` — Width/Height boxes plus **Use current page size**,
   which copies this page's crop size into them. Hand-crop one page, capture its
   size, then reuse it as the universal size for the rest.
@@ -762,7 +773,9 @@ hand — the filmstrip marks them with an amber dot.
   Changing the angle keeps the crop fixed on the same part of the page.
 - Crop: drag the corner/edge handles, or type X/Y/Width/Height (arrow keys move it
   by 1 px). Guides show thirds; the area outside the crop is dimmed.
-- Reference line: **left-drag anywhere on the canvas** to draw a line along a
+- Panning: **left-drag anywhere off the crop handles** pans the viewport; the
+  middle mouse button and `Space`-drag do the same.
+- Reference line: **Shift + left-drag** on empty canvas draws a line along a
   printed edge or text baseline (the line is drawn in page coordinates, so the
   wheel still zooms while you drag). A toolbar shows how far the line is from
   horizontal/vertical; **Align** rotates the page by exactly that amount, choosing
@@ -770,8 +783,7 @@ hand — the filmstrip marks them with an amber dot.
 - Stretch: independent Scale X / Scale Y (aspect lock by default).
 - Keyboard: `[` / `]` rotate by 0.01° (`Shift` = 0.001°), arrow keys nudge the crop
   by 1 px (`Shift` = 10 px), `Q` / `E` change page, `G` generate current page,
-  `Ctrl+E` export all. Scroll to zoom, hold `Space` or drag with the **middle
-  mouse button** to pan the viewport.
+  `Ctrl+E` export all. Scroll to zoom; left-, middle- or `Space`-drag pans.
 
 ### Export
 

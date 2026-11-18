@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Eraser, Eye, Languages, Loader2, RefreshCw, RotateCw, ScanText } from 'lucide-react'
+import { Eraser, Eye, Languages, Loader2, Pencil, RefreshCw, RotateCw, ScanText } from 'lucide-react'
 import type { Job, LLMStatus, VisionModelOption, VisionStatus } from '../api'
 
 export type PhaseScope = 'page' | 'all'
@@ -26,6 +26,10 @@ type Props = {
   onDetectAll: () => void
   onOcrRun: (scope: PhaseScope, mode: PhaseMode) => void
   onTranslateRun: (scope: PhaseScope, mode: PhaseMode) => void
+  ocrPrompt: string
+  translationPrompt: string
+  onEditOcrPrompt: () => void
+  onEditTranslationPrompt: () => void
   canClearDetection: boolean
   canClearTranslation: boolean
   canClearOcr: boolean
@@ -64,6 +68,10 @@ export function TranslateControls({
   onDetectAll,
   onOcrRun,
   onTranslateRun,
+  ocrPrompt,
+  translationPrompt,
+  onEditOcrPrompt,
+  onEditTranslationPrompt,
   canClearDetection,
   canClearTranslation,
   canClearOcr,
@@ -158,6 +166,14 @@ export function TranslateControls({
         {ocrModelId === 'llm' ? (
           <p className="text-[9px] text-ink-500">Uses the translation model selected below as a vision model.</p>
         ) : null}
+        {ocrModelId === 'llm' ? (
+          <PromptRow
+            label="Vision LLM prompt"
+            prompt={ocrPrompt}
+            disabled={busy}
+            onEdit={onEditOcrPrompt}
+          />
+        ) : null}
         <PhaseRunMatrix
           icon={<ScanText size={11} />}
           disabled={!ocrReady || busy || testing}
@@ -220,6 +236,12 @@ export function TranslateControls({
           </select>
         </label>
         {testMessage ? <p role="status" className="text-[10px] text-ink-400">{testMessage}</p> : null}
+        <PromptRow
+          label="Translation prompt"
+          prompt={translationPrompt}
+          disabled={busy}
+          onEdit={onEditTranslationPrompt}
+        />
         <PhaseRunMatrix
           icon={<Languages size={11} />}
           disabled={!translateReady}
@@ -297,6 +319,45 @@ function PhaseRunMatrix({
 
 function findOption(options: VisionModelOption[] | undefined, id: string): VisionModelOption | null {
   return options?.find((option) => option.id === id) ?? null
+}
+
+function promptPreview(prompt: string): string {
+  const line = prompt.replace(/\s+/g, ' ').trim()
+  if (!line) return 'Default prompt'
+  const limit = 42
+  return line.length > limit ? `${line.slice(0, limit - 3).trimEnd()}...` : line
+}
+
+function PromptRow({
+  label,
+  prompt,
+  disabled,
+  onEdit,
+}: {
+  label: string
+  prompt: string
+  disabled: boolean
+  onEdit: () => void
+}) {
+  return (
+    <div className="rounded border border-ink-700 bg-ink-850 px-2 py-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[9px] uppercase tracking-wide text-ink-500">{label}</span>
+        <button
+          type="button"
+          onClick={onEdit}
+          disabled={disabled}
+          title="Edit the prompt sent with every request"
+          className="flex items-center gap-1 rounded border border-ink-700 px-1.5 py-0.5 text-[9px] text-ink-300 hover:border-accent-500 hover:text-ink-0 disabled:opacity-40"
+        >
+          <Pencil size={10} /> Edit
+        </button>
+      </div>
+      <p className="mt-1 truncate font-mono text-[10px] text-ink-400" title={prompt}>
+        {promptPreview(prompt)}
+      </p>
+    </div>
+  )
 }
 
 function describe(option: VisionModelOption): string {

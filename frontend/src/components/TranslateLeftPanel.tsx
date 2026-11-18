@@ -29,6 +29,10 @@ type Props = {
   onDetectAll: () => void
   onOcrRun: (scope: PhaseScope, mode: PhaseMode) => void
   onTranslateRun: (scope: PhaseScope, mode: PhaseMode) => void
+  ocrPrompt: string
+  translationPrompt: string
+  onEditOcrPrompt: () => void
+  onEditTranslationPrompt: () => void
   canClearDetection: boolean
   canClearTranslation: boolean
   canClearOcr: boolean
@@ -68,6 +72,10 @@ export function TranslateLeftPanel({
   onDetectAll,
   onOcrRun,
   onTranslateRun,
+  ocrPrompt,
+  translationPrompt,
+  onEditOcrPrompt,
+  onEditTranslationPrompt,
   canClearDetection,
   canClearTranslation,
   canClearOcr,
@@ -147,6 +155,10 @@ export function TranslateLeftPanel({
           canClearOcr={canClearOcr}
           onClearOcr={onClearOcr}
           onTranslateRun={onTranslateRun}
+          ocrPrompt={ocrPrompt}
+          translationPrompt={translationPrompt}
+          onEditOcrPrompt={onEditOcrPrompt}
+          onEditTranslationPrompt={onEditTranslationPrompt}
           canClearDetection={canClearDetection}
           canClearTranslation={canClearTranslation}
           onClearDetection={onClearDetection}

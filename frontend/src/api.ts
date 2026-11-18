@@ -34,6 +34,13 @@ export type WorkspaceInfo = {
   settings: Settings
 }
 
+export type WorkspacePhaseInfo = { count: number; ready: boolean; detail: string }
+
+export type WorkspaceOverview = {
+  root: string
+  phases: Record<string, WorkspacePhaseInfo>
+}
+
 export type JobStream = {
   chars: number
   tokens: number
@@ -135,6 +142,7 @@ export type TranslateWorkspaceInfo = {
   workContext: TranslateWorkContext
   pages: TranslatePageInfo[]
 }
+export type TranslatePrompts = { translation: string; ocr: string }
 export type LabelPlusExport = {
   path: string
   pages: number
@@ -670,6 +678,8 @@ export const api = {
 
   workspace: () => request<WorkspaceInfo>('/api/workspace'),
 
+  workspaceOverview: () => request<WorkspaceOverview>('/api/workspace/overview'),
+
   closeWorkspace: () => request<{ ok: boolean }>('/api/workspace/close', { method: 'POST' }),
 
   savePages: (pages: Record<string, PageTransform>) =>
@@ -707,6 +717,8 @@ export const api = {
     `/api/pages/${encodeURIComponent(pageId)}/preview?size=${size}&v=${encodeURIComponent(version)}`,
 
   translateWorkspace: () => request<TranslateWorkspaceInfo>('/api/translate/pages'),
+
+  translatePrompts: () => request<TranslatePrompts>('/api/translate/prompts'),
 
   translatePage: (pageId: string) =>
     request<TranslatePageDoc>(`/api/translate/pages/${encodeURIComponent(pageId)}`),
@@ -748,16 +760,23 @@ export const api = {
       body: JSON.stringify({ pageIds, detectorId, modelId, skipAnnotated }),
     }),
 
-  ocrPages: (pageIds: string[], ocrModelId: string, modelId: string, skipExisting = true) =>
+  ocrPages: (pageIds: string[], ocrModelId: string, modelId: string, skipExisting = true, prompt = '') =>
     request<Job>('/api/translate/ocr', {
       method: 'POST',
-      body: JSON.stringify({ pageIds, ocrModelId, modelId, skipExisting }),
+      body: JSON.stringify({ pageIds, ocrModelId, modelId, skipExisting, prompt }),
     }),
 
-  runTranslation: (pageIds: string[], contextPages: number, modelId: string, skipTranslated = false, missingOnly = false) =>
+  runTranslation: (
+    pageIds: string[],
+    contextPages: number,
+    modelId: string,
+    skipTranslated = false,
+    missingOnly = false,
+    prompt = '',
+  ) =>
     request<Job>('/api/translate/run', {
       method: 'POST',
-      body: JSON.stringify({ pageIds, contextPages, modelId, skipTranslated, missingOnly }),
+      body: JSON.stringify({ pageIds, contextPages, modelId, skipTranslated, missingOnly, prompt }),
     }),
 
   clearTranslateDetection: (pageId: string) =>
@@ -775,10 +794,10 @@ export const api = {
       method: 'POST',
     }),
 
-  reocrBubble: (pageId: string, bubbleId: string, ocrModelId: string, modelId: string) =>
+  reocrBubble: (pageId: string, bubbleId: string, ocrModelId: string, modelId: string, prompt = '') =>
     request<Job>(`/api/translate/pages/${encodeURIComponent(pageId)}/ocr`, {
       method: 'POST',
-      body: JSON.stringify({ bubbleId, ocrModelId, modelId }),
+      body: JSON.stringify({ bubbleId, ocrModelId, modelId, prompt }),
     }),
 
   cancelJob: (id: string) => request<Job>(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),

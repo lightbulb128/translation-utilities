@@ -95,8 +95,8 @@ export function Inspector({
             />
             <span className="text-[11px] text-ink-400">deg</span>
             <div className="ml-auto flex gap-1">
-              <MiniButton onClick={() => nudgeAngle(-0.1)}>−0.1</MiniButton>
               <MiniButton onClick={() => nudgeAngle(0.1)}>+0.1</MiniButton>
+              <MiniButton onClick={() => nudgeAngle(-0.1)}>−0.1</MiniButton>
             </div>
           </div>
           <input
@@ -109,9 +109,9 @@ export function Inspector({
             className="mt-3 w-full accent-accent-500"
           />
           <div className="mt-2 flex gap-1">
-            <MiniButton onClick={() => nudgeAngle(-90)}>−90°</MiniButton>
-            <MiniButton onClick={() => setAngle(0)}>0°</MiniButton>
             <MiniButton onClick={() => nudgeAngle(90)}>+90°</MiniButton>
+            <MiniButton onClick={() => setAngle(0)}>0°</MiniButton>
+            <MiniButton onClick={() => nudgeAngle(-90)}>−90°</MiniButton>
           </div>
           <p className="mt-2 text-[11px] leading-snug text-ink-400">
             Frame after rotation: <span className="font-mono">{frame.w} × {frame.h}</span>
@@ -324,8 +324,6 @@ export function Inspector({
 
 const SIZE_MODES: { value: SizeMode; label: string; hint: string }[] = [
   { value: 'any', label: 'Any size', hint: 'Keep the detected crop' },
-  { value: 'previous', label: 'Fit to previous page', hint: 'Same size as the page before' },
-  { value: 'next', label: 'Fit to next page', hint: 'Same size as the page after' },
   { value: 'custom', label: 'Fit to specified size', hint: '' },
 ]
 

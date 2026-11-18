@@ -38,12 +38,15 @@ from .models import (
     TranslateDetectRequest,
     TranslateOCRRequest,
     TranslatePageDoc,
+    TranslatePrompts,
     TranslateRequest,
     TranslateWorkContext,
     UpdateTranslateWorkContext,
     UpdatePagesRequest,
+    WorkspaceOverview,
 )
 from . import labelplus
+from . import overview
 from . import translate as translate_ops
 from . import vision as vision_ops
 from .vision import VisionUnavailable
@@ -202,6 +205,11 @@ def get_workspace() -> dict:
     return workspace().info().model_dump()
 
 
+@app.get("/api/workspace/overview", response_model=WorkspaceOverview)
+def get_workspace_overview() -> dict:
+    return overview.workspace_overview(workspace())
+
+
 @app.post("/api/workspace/close")
 def close_workspace() -> dict:
     _state["workspace"] = None
@@ -346,6 +354,14 @@ def save_translate_work_context(context: UpdateTranslateWorkContext) -> dict:
     return {"ok": True}
 
 
+@app.get("/api/translate/prompts", response_model=TranslatePrompts)
+def translate_prompts() -> dict:
+    return {
+        "translation": translate_ops.DEFAULT_TRANSLATE_PROMPT,
+        "ocr": translate_ops.DEFAULT_OCR_PROMPT,
+    }
+
+
 @app.get("/api/translate/export/status")
 def translate_export_status() -> dict:
     store = translate_store()
@@ -433,6 +449,7 @@ def translate_run(request: TranslateRequest) -> dict:
             provider,
             skip_translated=request.skipTranslated,
             missing_only=request.missingOnly,
+            prompt=request.prompt,
         ),
     )
     return job.snapshot()
@@ -461,6 +478,7 @@ def translate_ocr_run(request: TranslateOCRRequest) -> dict:
             provider,
             skip_existing=request.skipExisting,
             ocr_model_id=request.ocrModelId,
+            prompt=request.prompt,
         ),
     )
     return job.snapshot()
@@ -481,12 +499,16 @@ def translate_ocr(page_id: str, request: BubbleOCRRequest) -> dict:
         provider = _llm_provider(request.modelId)
     job = _jobs.submit(
         "translate-ocr",
-        lambda current: _run_ocr(store, page_id, request.bubbleId, current, provider, recognizer),
+        lambda current: _run_ocr(
+            store, page_id, request.bubbleId, current, provider, recognizer, request.prompt
+        ),
     )
     return job.snapshot()
 
 
-def _run_ocr(store, page_id: str, bubble_id: str, job, provider, recognizer=None) -> dict:
+def _run_ocr(
+    store, page_id: str, bubble_id: str, job, provider, recognizer=None, prompt: str = ""
+) -> dict:
     job.progress(0, 1, page_id)
     job.stream = None
     result = translate_ops.ocr_bubble(
@@ -497,6 +519,7 @@ def _run_ocr(store, page_id: str, bubble_id: str, job, provider, recognizer=None
         provider,
         on_progress=job.report_stream,
         recognizer=recognizer,
+        prompt=prompt,
     )
     job.stream = None
     job.progress(1, 1, page_id)

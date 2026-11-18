@@ -23,11 +23,14 @@ from app.llm import (
 )
 from app.models import DETECT_PROMPT_VERSION, TRANSLATE_PROMPT_VERSION, TranslateBubble
 from app.translate import (
+    DEFAULT_OCR_PROMPT,
+    DEFAULT_TRANSLATE_PROMPT,
     clear_detection,
     clear_translation,
     detect_page,
     detect_pages,
     ocr_bubble,
+    ocr_pages,
     translate_page,
     translate_pages,
 )
@@ -48,6 +51,15 @@ def make_store(tmp_path: Path, names: tuple[str, ...] = ("01.png",)) -> Translat
 
 def reply(value: dict, input_tokens: int = 11, output_tokens: int = 7) -> LLMReply:
     return LLMReply(json.dumps(value, ensure_ascii=False), input_tokens, output_tokens, {"id": "response-test"})
+
+
+def wait_for_job(client: TestClient, job_id: str) -> dict:
+    for _ in range(100):
+        job = client.get(f"/api/jobs/{job_id}").json()
+        if job["status"] in {"done", "error", "cancelled"}:
+            return job
+        time.sleep(0.01)
+    raise AssertionError(f"job {job_id} did not finish")
 
 
 def test_missing_translation_only_targets_nonempty_source_and_empty_translation(tmp_path: Path) -> None:
@@ -561,6 +573,146 @@ def test_text_translation_uses_previous_pages_and_respects_locked_translation(tm
     assert saved.translationModel == "fake-model"
     assert saved.outputTokens == 7
     assert not any(block.get("type") == "input_image" for block in provider.calls[0][0])
+
+
+def test_prompts_endpoint_returns_built_in_defaults() -> None:
+    client = TestClient(main.app)
+    response = client.get("/api/translate/prompts")
+    assert response.status_code == 200
+    assert response.json() == {
+        "translation": DEFAULT_TRANSLATE_PROMPT,
+        "ocr": DEFAULT_OCR_PROMPT,
+    }
+
+
+def test_custom_ocr_and_translation_prompts_replace_the_instruction(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    document.bubbles = [
+        TranslateBubble(
+            id="bubble",
+            box={"x": 10, "y": 20, "w": 40, "h": 30},
+            order=0,
+            text="こんにちは",
+            translationLocked=False,
+        )
+    ]
+    store.save_document("01", document)
+    provider = FakeProvider(
+        [
+            reply({"text": "こんにちは", "direction": "vertical"}),
+            reply({"translations": [{"id": "bubble", "translation": "你好"}]}),
+        ]
+    )
+
+    ocr_pages(
+        store,
+        ["01"],
+        Job("ocr"),
+        provider=provider,
+        skip_existing=False,
+        prompt="CUSTOM OCR",
+    )
+    assert provider.calls[0][0][0]["text"] == "CUSTOM OCR"
+
+    translate_page(
+        store, store.page("01"), 0, "run-custom", provider, prompt="CUSTOM TRANSLATE"
+    )
+    sent = provider.calls[1][0][0]["text"]
+    assert sent.startswith("CUSTOM TRANSLATE\n")
+    assert "Work and previous-page context:" in sent
+    assert "Target text regions:" in sent
+
+
+def test_blank_prompts_fall_back_to_the_built_in_instruction(tmp_path: Path) -> None:
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    document.bubbles = [
+        TranslateBubble(
+            id="bubble",
+            box={"x": 10, "y": 20, "w": 40, "h": 30},
+            order=0,
+            translationLocked=False,
+        )
+    ]
+    store.save_document("01", document)
+    provider = FakeProvider(
+        [
+            reply({"text": "こんにちは", "direction": "vertical"}),
+            reply({"translations": [{"id": "bubble", "translation": "你好"}]}),
+        ]
+    )
+
+    ocr_bubble(store, "01", "bubble", "run-blank", provider, prompt="   ")
+    assert provider.calls[0][0][0]["text"] == DEFAULT_OCR_PROMPT
+
+    translate_page(store, store.page("01"), 0, "run-blank", provider, prompt="")
+    assert provider.calls[1][0][0]["text"].startswith(DEFAULT_TRANSLATE_PROMPT)
+
+
+def test_translate_apis_forward_custom_prompts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = make_store(tmp_path)
+    document = store.load_document("01")
+    document.bubbles = [
+        TranslateBubble(
+            id="bubble",
+            box={"x": 10, "y": 20, "w": 40, "h": 30},
+            order=0,
+            text="こんにちは",
+            translationLocked=False,
+        )
+    ]
+    store.save_document("01", document)
+    provider = FakeProvider(
+        [
+            reply({"translations": [{"id": "bubble", "translation": "你好"}]}),
+            reply({"text": "こんにちは", "direction": "vertical"}),
+            reply({"text": "こんばんは", "direction": "vertical"}),
+        ]
+    )
+    monkeypatch.setitem(main._state, "workspace", Workspace(tmp_path))
+    monkeypatch.setattr(main, "_llm_provider", lambda _model_id: provider)
+    client = TestClient(main.app)
+
+    response = client.post(
+        "/api/translate/run",
+        json={"pageIds": ["01"], "modelId": "fake", "prompt": "CUSTOM TRANSLATE"},
+    )
+    assert response.status_code == 200
+    job = wait_for_job(client, response.json()["id"])
+    assert job["status"] == "done", job
+    assert provider.calls[0][0][0]["text"].startswith("CUSTOM TRANSLATE\n")
+
+    response = client.post(
+        "/api/translate/pages/01/ocr",
+        json={
+            "bubbleId": "bubble",
+            "ocrModelId": "llm",
+            "modelId": "fake",
+            "prompt": "CUSTOM OCR",
+        },
+    )
+    assert response.status_code == 200
+    job = wait_for_job(client, response.json()["id"])
+    assert job["status"] == "done", job
+    assert provider.calls[1][0][0]["text"] == "CUSTOM OCR"
+
+    response = client.post(
+        "/api/translate/ocr",
+        json={
+            "pageIds": ["01"],
+            "ocrModelId": "llm",
+            "modelId": "fake",
+            "skipExisting": False,
+            "prompt": "BATCH OCR",
+        },
+    )
+    assert response.status_code == 200
+    job = wait_for_job(client, response.json()["id"])
+    assert job["status"] == "done", job
+    assert provider.calls[2][0][0]["text"] == "BATCH OCR"
 
 
 def test_translation_rejects_missing_or_unexpected_ids(tmp_path: Path) -> None:

@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Job, LLMStatus, TranslateBubble, TranslatePageDoc, TranslateWorkspaceInfo, VisionStatus } from '../api'
+import type {
+  Job,
+  LLMStatus,
+  TranslateBubble,
+  TranslatePageDoc,
+  TranslatePrompts,
+  TranslateWorkspaceInfo,
+  VisionStatus,
+} from '../api'
 import { api } from '../api'
 import { BubbleCanvas } from '../components/BubbleCanvas'
 import { ConfirmAction } from '../components/ConfirmAction'
 import { JobBar } from '../components/JobBar'
+import { PromptDialog } from '../components/PromptDialog'
 import { Toasts } from '../components/Toasts'
 import { TranslateFilmstrip } from '../components/TranslateFilmstrip'
 import { TranslateInspector } from '../components/TranslateInspector'
@@ -14,6 +23,28 @@ import { resolvePageIdFromUrl, setPageIdInUrl } from '../lib/router'
 import { useStore } from '../store'
 
 const AUTOSAVE_DELAY = 700
+
+const PROMPT_STORAGE = {
+  translation: 'translate.prompt.translation',
+  ocr: 'translate.prompt.ocr',
+} as const
+
+function readStoredPrompt(kind: 'translation' | 'ocr'): string {
+  try {
+    return localStorage.getItem(PROMPT_STORAGE[kind]) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function storePrompt(kind: 'translation' | 'ocr', value: string): void {
+  try {
+    if (value) localStorage.setItem(PROMPT_STORAGE[kind], value)
+    else localStorage.removeItem(PROMPT_STORAGE[kind])
+  } catch {
+    // Storage can be unavailable (private mode); the prompt still applies this session.
+  }
+}
 
 type PendingConfirm = {
   title: string
@@ -50,12 +81,18 @@ export function TranslatePage() {
   const [workspaceRoot, setWorkspaceRoot] = useState('')
   const [pageError, setPageError] = useState<string | null>(null)
   const [confirmAction, setConfirmAction] = useState<PendingConfirm | null>(null)
+  const [promptDefaults, setPromptDefaults] = useState<TranslatePrompts | null>(null)
+  const [translationPrompt, setTranslationPrompt] = useState(() => readStoredPrompt('translation'))
+  const [ocrPrompt, setOcrPrompt] = useState(() => readStoredPrompt('ocr'))
+  const [promptEditor, setPromptEditor] = useState<'translation' | 'ocr' | null>(null)
   const notify = useStore((state) => state.notify)
   const revision = useRef<Record<string, number>>({})
   const workContextRevision = useRef(0)
 
   const page = info?.pages.find((item) => item.id === currentId) ?? null
   const document = currentId ? documents[currentId] ?? null : null
+  const effectiveOcrPrompt = ocrPrompt || promptDefaults?.ocr || ''
+  const effectiveTranslationPrompt = translationPrompt || promptDefaults?.translation || ''
   const loadingDoc = Boolean(currentId && !document && !pageError)
   const index = info && currentId ? info.pages.findIndex((item) => item.id === currentId) : -1
   const dirty = currentId ? Boolean(dirtyIds[currentId]) : false
@@ -165,6 +202,20 @@ export function TranslatePage() {
       .catch((error: unknown) => {
         if (alive) setPageError(error instanceof Error ? error.message : String(error))
       })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    api
+      .translatePrompts()
+      .then((prompts) => {
+        if (alive) setPromptDefaults(prompts)
+      })
+      // Auxiliary: operations still use the backend defaults when this prefetch fails.
+      .catch(() => undefined)
     return () => {
       alive = false
     }
@@ -434,16 +485,16 @@ export function TranslatePage() {
           operation === 'detect'
             ? await api.detectPages(pageIds, detectorId, selectedModelId, false)
             : operation === 'translate'
-              ? await api.runTranslation(pageIds, contextPages, selectedModelId, false, fillEmpty)
+              ? await api.runTranslation(pageIds, contextPages, selectedModelId, false, fillEmpty, translationPrompt)
               : bubbleId
-                ? await api.reocrBubble(pageIds[0], bubbleId, ocrModelId, selectedModelId)
-                : await api.ocrPages(pageIds, ocrModelId, selectedModelId, fillEmpty)
+                ? await api.reocrBubble(pageIds[0], bubbleId, ocrModelId, selectedModelId, ocrPrompt)
+                : await api.ocrPages(pageIds, ocrModelId, selectedModelId, fillEmpty, ocrPrompt)
         setJob(started)
       } catch (error) {
         setPageError(error instanceof Error ? error.message : String(error))
       }
     },
-    [contextPages, detectorId, flushDirty, job, ocrModelId, selectedModelId],
+    [contextPages, detectorId, flushDirty, job, ocrModelId, ocrPrompt, selectedModelId, translationPrompt],
   )
 
   const runOperation = useCallback(
@@ -833,6 +884,10 @@ export function TranslatePage() {
               mode === 'empty',
             )
           }
+          ocrPrompt={effectiveOcrPrompt}
+          translationPrompt={effectiveTranslationPrompt}
+          onEditOcrPrompt={() => setPromptEditor('ocr')}
+          onEditTranslationPrompt={() => setPromptEditor('translation')}
           canClearDetection={hasAiDetection}
           canClearTranslation={hasTranslations}
           canClearOcr={hasOcrText}
@@ -901,6 +956,30 @@ export function TranslatePage() {
         />
       </div>
       <Toasts />
+      {promptEditor ? (
+        <PromptDialog
+          title={promptEditor === 'ocr' ? 'Vision LLM OCR prompt' : 'Translation prompt'}
+          description={
+            promptEditor === 'ocr'
+              ? 'Sent with every Vision LLM OCR request, before the cropped text-region image. The output schema instruction is appended automatically.'
+              : 'Sent before the work context and target regions on every translation request. Work context, page name and target regions are appended automatically.'
+          }
+          value={(promptEditor === 'ocr' ? ocrPrompt : translationPrompt) || promptDefaults?.[promptEditor] || ''}
+          defaultValue={promptDefaults?.[promptEditor] ?? ''}
+          onSave={(value) => {
+            const fallback = (promptDefaults?.[promptEditor] ?? '').trim()
+            const custom = value === fallback ? '' : value
+            if (promptEditor === 'ocr') {
+              setOcrPrompt(custom)
+              storePrompt('ocr', custom)
+            } else {
+              setTranslationPrompt(custom)
+              storePrompt('translation', custom)
+            }
+          }}
+          onClose={() => setPromptEditor(null)}
+        />
+      ) : null}
       {confirmAction ? (
         <ConfirmAction
           title={confirmAction.title}

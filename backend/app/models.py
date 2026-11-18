@@ -195,6 +195,22 @@ class TranslateWorkspaceInfo(BaseModel):
     pages: list[TranslatePageInfo]
 
 
+class TranslatePrompts(BaseModel):
+    translation: str
+    ocr: str
+
+
+class WorkspacePhaseInfo(BaseModel):
+    count: int = 0
+    ready: bool = False
+    detail: str = ""
+
+
+class WorkspaceOverview(BaseModel):
+    root: str
+    phases: dict[str, WorkspacePhaseInfo] = Field(default_factory=dict)
+
+
 class TranslateDetectRequest(BaseModel):
     pageIds: list[str] = Field(min_length=1)
     detectorId: str = Field(default="llm", min_length=1)
@@ -207,6 +223,7 @@ class TranslateOCRRequest(BaseModel):
     ocrModelId: str = Field(default="llm", min_length=1)
     modelId: str = ""
     skipExisting: bool = True
+    prompt: str = Field(default="", max_length=8000)
 
 
 class TranslateRequest(BaseModel):
@@ -215,6 +232,7 @@ class TranslateRequest(BaseModel):
     modelId: str = Field(min_length=1)
     skipTranslated: bool = False
     missingOnly: bool = False
+    prompt: str = Field(default="", max_length=8000)
 
 
 class LLMModelOption(BaseModel):
@@ -240,6 +258,7 @@ class BubbleOCRRequest(BaseModel):
     bubbleId: str
     ocrModelId: str = Field(default="llm", min_length=1)
     modelId: str = ""
+    prompt: str = Field(default="", max_length=8000)
 
 
 # ----------------------------------------------------------------- embed v3

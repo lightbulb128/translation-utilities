@@ -46,6 +46,7 @@ export function CanvasEditor({ page, onChange }: Props) {
   const [image, setImage] = useState<HTMLImageElement | null>(null)
   const [panning, setPanning] = useState(false)
   const [spaceDown, setSpaceDown] = useState(false)
+  const [shiftDown, setShiftDown] = useState(false)
   const [line, setLine] = useState<{ a: Point; b: Point } | null>(null)
   const [drawing, setDrawing] = useState(false)
 
@@ -53,6 +54,27 @@ export function CanvasEditor({ page, onChange }: Props) {
   useEffect(() => {
     viewRef.current = view
   }, [view])
+
+  const beginPan = useCallback((event: MouseEvent) => {
+    event.preventDefault()
+    let lastX = event.clientX
+    let lastY = event.clientY
+    setPanning(true)
+    const onMove = (moveEvent: MouseEvent) => {
+      const dx = moveEvent.clientX - lastX
+      const dy = moveEvent.clientY - lastY
+      lastX = moveEvent.clientX
+      lastY = moveEvent.clientY
+      setView((current) => ({ ...current, x: current.x + dx, y: current.y + dy }))
+    }
+    const onUp = () => {
+      setPanning(false)
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }, [])
 
   const { angle, crop } = page.transform
   const frame = useMemo(() => rotatedSize(angle, page.width, page.height), [angle, page.width, page.height])
@@ -109,50 +131,44 @@ export function CanvasEditor({ page, onChange }: Props) {
         setDrawing(false)
         return
       }
+      if (event.key === 'Shift') {
+        setShiftDown(true)
+        return
+      }
       if (!matches(event)) return
       event.preventDefault()
       setSpaceDown(true)
     }
     const up = (event: KeyboardEvent) => {
+      if (event.key === 'Shift') setShiftDown(false)
       if (matches(event)) setSpaceDown(false)
+    }
+    const reset = () => {
+      setSpaceDown(false)
+      setShiftDown(false)
     }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
+    window.addEventListener('blur', reset)
     return () => {
       window.removeEventListener('keydown', down)
       window.removeEventListener('keyup', up)
+      window.removeEventListener('blur', reset)
     }
   }, [])
 
   useEffect(() => {
     const node = containerRef.current
     if (!node) return
-    // Middle-button drag pans the viewport; left-button drag draws a reference line.
+    // Middle-button drag pans from anywhere, including over the crop handles.
     const onDown = (event: MouseEvent) => {
       if (event.button !== 1) return
-      event.preventDefault()
       event.stopPropagation()
-      let lastX = event.clientX
-      let lastY = event.clientY
-      setPanning(true)
-      const onMove = (moveEvent: MouseEvent) => {
-        const dx = moveEvent.clientX - lastX
-        const dy = moveEvent.clientY - lastY
-        lastX = moveEvent.clientX
-        lastY = moveEvent.clientY
-        setView((current) => ({ ...current, x: current.x + dx, y: current.y + dy }))
-      }
-      const onUp = () => {
-        setPanning(false)
-        window.removeEventListener('mousemove', onMove)
-        window.removeEventListener('mouseup', onUp)
-      }
-      window.addEventListener('mousemove', onMove)
-      window.addEventListener('mouseup', onUp)
+      beginPan(event)
     }
     node.addEventListener('mousedown', onDown, true)
     return () => node.removeEventListener('mousedown', onDown, true)
-  }, [])
+  }, [beginPan])
 
   useEffect(() => {
     const transformer = transformerRef.current
@@ -214,6 +230,14 @@ export function CanvasEditor({ page, onChange }: Props) {
     const point = toWorld(event.evt.clientX, event.evt.clientY)
     setLine({ a: point, b: point })
     setDrawing(true)
+  }
+
+  // Plain left-drag pans; Shift+left-drag on empty canvas draws the reference line.
+  const onStageMouseDown = (event: Konva.KonvaEventObject<MouseEvent>) => {
+    if (event.evt.button !== 0 || spaceDown || panning) return
+    if (event.target !== stageRef.current) return
+    if (event.evt.shiftKey) startLine(event)
+    else beginPan(event.evt)
   }
 
   useEffect(() => {
@@ -302,13 +326,13 @@ export function CanvasEditor({ page, onChange }: Props) {
         y={view.y}
         draggable={spaceDown}
         onWheel={onWheel}
-        onMouseDown={startLine}
+        onMouseDown={onStageMouseDown}
         onDragEnd={(event) => {
           if (event.target === stageRef.current) {
             setView((current) => ({ ...current, x: event.target.x(), y: event.target.y() }))
           }
         }}
-        style={{ cursor: panning ? 'grabbing' : spaceDown ? 'grab' : 'crosshair' }}
+        style={{ cursor: shiftDown ? 'crosshair' : panning ? 'grabbing' : 'grab' }}
       >
         <Layer listening={false} imageSmoothingEnabled={!pixelated}>
           <Rect
@@ -453,7 +477,7 @@ export function CanvasEditor({ page, onChange }: Props) {
         </div>
       ) : (
         <div className="pointer-events-none absolute bottom-3 left-3 rounded bg-ink-900/70 px-2 py-1 text-[10px] text-ink-600">
-          drag to draw a reference line · wheel to zoom
+          drag to pan · Shift-drag to draw a reference line · wheel to zoom
         </div>
       )}
 
