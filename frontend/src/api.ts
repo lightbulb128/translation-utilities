@@ -323,6 +323,7 @@ export type Embed3ServiceStatus = {
 export type Embed3Font = {
   id: string
   name: string
+  category: string
   family: string
   subfamily: string
   postscript: string

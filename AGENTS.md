@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-15 (FLUX.3 Image Klein support)
+Last updated: 2026-11-18 (rename scan utility)
 
 ## What this is
 
@@ -54,6 +54,7 @@ cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --model lama --download
 cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --model lama --image page.png --mask mask.png --output clean.png
 cd backend;  ..\.venv\Scripts\python.exe -m app.upload.probe --folder final/compressed --limit 1
 ..\.venv\Scripts\python.exe -m playwright install chromium  # only if Chrome/Edge is absent
+..\.venv\Scripts\python.exe rename_scan.py <folder> [--apply]  # reorder r0001.. scans (dry run by default)
 .\ps-plugin\start-server.ps1                             # plugin sidecar, 127.0.0.1:8010
 cd ps-plugin; node --test "test/*.test.js"               # pixel helpers + mocked panel contract
 cd frontend; npm run build                                # tsc -b && vite build
@@ -274,8 +275,18 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   (page reload, undo) returns coverage without rasterising anything. Do not go back
   to replaying every fill or re-rasterising every bubble operation on each click.
 - **Step 5b text is rasterised and cached.** Fonts are read recursively from the
-  repo-root `.fonts/` tree; the picker previews them with a fixed horizontal
-  `样例文字` sample. HarfBuzz shapes (vertical `vert`/`vrt2`, optional
+  repo-root `.fonts/` tree and grouped by subfolder: `.fonts/<category>/<face>`
+  becomes `FontInfo.category` (`""` for root files), the only hierarchy the
+  picker supports. Faces are ordered by category, then family, then their own
+  `OS/2.usWeightClass`, then name (`fonts._sort_key`) — so a family's variants
+  read light→heavy (神龙新圆 L, R, M, DB, B, H, U; 神龙明宋 L, R, M, B, EB, H, EH,
+  U). The weight class is only comparable inside one family (神龙明宋 B-S is 550
+  but 神龙新圆 B-S is 700), and nothing is inferred from the style token in the
+  name: faces without weight metadata keep their name order after the weighted
+  ones. Never sort by rendered ink coverage — it contradicts the metadata (神龙新圆
+  U-JJ is 900 but has less ink than H-S). `Embed3FontDialog` previews every face
+  with the same fixed horizontal `样例文字` sample; the first open costs ~3 s
+  while the server renders and caches 27 samples, later opens are instant. HarfBuzz shapes (vertical `vert`/`vrt2`, optional
   `liga`/`dlig`) and FreeType rasterises; `embed3/text.py` is the single layout
   source for the editor and the PNG export. A layer's cached bitmap key covers
   text, font file stamp, size, colour, orientation, rotation, features, spacing and
@@ -469,6 +480,9 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   LaMa/AOT are direct Torch ports whose state-dict names match
   `mayocream/lama-manga` and `mayocream/aot-inpainting`; RORem/FLUX.2/FLUX.3 run the
   pinned stable-diffusion.cpp CLI (`INPAINT_SD_CLI` overrides the managed copy).
+  On interactive terminals, `inpaint_tiled` shows an animated stderr progress bar
+  for the active model and advances it as inference tiles finish; the CLI, API and
+  Photoshop sidecar all use this shared path. Redirected output stays quiet.
   Keep heavy imports lazy (`registry.py` reports availability with
   `importlib.util.find_spec`), and never load a model just to build
   `/api/inpaint/status`. Weights live in `.models/inpaint/`; the mask is a
@@ -567,6 +581,49 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- Repo-root `rename_scan.py` reorders sequentially numbered scans. Sorted by
+  number, the first file becomes `01`, the second becomes the last number and
+  each later file shifts up by one (`r0001 → 01`, `r0002 → x`, `r0003 → 02`,
+  `r0004 → 03`). Names are zero padded for the folder size (2 digits below 100
+  pictures, 3 digits below 1000) and keep each file's own extension. It is a
+  standalone stdlib script: dry run by default, `--apply` renames, and existing
+  targets, duplicate source numbers, an empty/missing folder or non-`r<number>`
+  images stop it without touching files (unmatched images are listed as
+  ignored). Validation: synthetic folders of 1, 3, 5, 5-with-gaps and 100 files
+  (a mixed-in `.jpg` and an uppercase `.PNG` included) produced the expected
+  mapping in dry run and after `--apply`; conflict, duplicate-number,
+  empty-folder and missing-folder runs exit non-zero unchanged.
+
+- Local model generation now shows an animated, model-labelled terminal progress
+  bar while inference runs, with tile counts advancing on completion. It is shared
+  by backend model calls and Photoshop sidecar requests; non-interactive output is
+  unchanged. Validation: focused inpainting tests (16) and Photoshop panel tests
+  (33) pass; frontend build passes. Full backend: 330 passed, with the existing
+  missing-`dev.ps1` launcher test failure.
+
+- Step 5b font selection moved from a dropdown to a full-screen chooser dialog
+  (`Embed3FontDialog`) that previews every face at once, grouped by the
+  `.fonts/` subfolder it lives in. Subfolders are categories (one level only: a
+  nested file keeps its top-level folder), exposed as
+  `FontInfo.category`/`Embed3Font.category` and cached with a bumped
+  `CACHE_VERSION`; the dialog also has a search box (name, family, PostScript),
+  category chips with counts, the selected face badge, `Escape` to close with
+  focus restored and `Enter` in search to take the first match. The dialog
+  swallows every keydown except Escape/Enter/Tab on its panel, because the editor
+  binds tool hotkeys (including `Delete`) on window and a focused face card would
+  otherwise trigger them. The trigger keeps the old name + `fancy`/`regulars`
+  badge and the cached sample of the current font. Faces are secondary-sorted by
+  their `OS/2.usWeightClass` inside each family (see *Conventions*), so variants
+  read L, R, M, DB, B, H, U; the family sequence and `default_font()` are
+  unchanged. Verified in the browser on a synthetic page: grouping 6 fancy + 21
+  regulars with 神龙新圆 L→U, 神龙新黑 EL→H and 神龙明宋 L→U through EB/EH in the
+  rendered dialog, card click, chip filter, search narrowing to 1, no-match
+  state, Enter pick, Escape focus restore, `e`/`d`/
+  `Delete` on a focused card leaving the tool and history untouched, dark and
+  light themes. Validation: 328 backend tests pass (4 new sort tests; the known
+  missing-`dev.ps1` launcher failure remains), frontend build and oxlint clean
+  apart from pre-existing warnings.
 
 - FLUX.3 Image Klein is available as `flux3` in local mask cleanup, Embed v3
   editor/import cleanup, and the Photoshop panel. It uses the supported

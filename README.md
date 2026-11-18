@@ -165,6 +165,26 @@ editing. A model profile may override the pair with an optional
 Full-resolution scans are never uploaded — detection reads the bounded proxy from
 `.cache/translate/preview/`.
 
+## Rename scan files
+
+`rename_scan.py` (repository root) renumbers sequentially named scans
+(`r0001.png`, `r0002.jpg`, ...) into reading order. Sorted by number, the first
+file keeps the first position, the second file moves to the last position, and
+every later file shifts up by one: `r0001` → `01`, `r0002` → *x* (the number of
+pictures), `r0003` → `02`, `r0004` → `03`. It is standalone (standard library
+only) and only prints the plan unless `--apply` is given:
+
+```powershell
+.\.venv\Scripts\python.exe rename_scan.py path\to\scan          # dry run
+.\.venv\Scripts\python.exe rename_scan.py path\to\scan --apply  # rename
+```
+
+Output names are zero padded for the folder size (2 digits below 100 pictures,
+3 digits below 1000) and each file keeps its own extension. Existing target
+files, duplicate source numbers, an empty or missing folder, and images that do
+not match `r<number>.<ext>` are reported without renaming anything (non-matching
+images are listed as ignored).
+
 ## Workspace layout
 
 ```
@@ -441,8 +461,10 @@ only the selected font, never the other current style settings.
 - **Text layers are separate from pixels.** Every text layer has a font from the
   repository's `.fonts/` folder, size, colour, vertical/horizontal orientation,
   rotation, OpenType ligature switch, opacity and any number of border rings (fixed
-  document pixels, outermost ring first). The font picker always shows the same
-  horizontal `样例文字` sample so faces are easy to compare. Vertical text uses
+  document pixels, outermost ring first). The font button opens a dialog that
+  previews every face at once with the same horizontal `样例文字` sample, grouped
+  by the `.fonts/` subfolder it lives in, with search and per-category filters.
+  Vertical text uses
   HarfBuzz vertical forms and FreeType rasterisation, so `、。「」` keep their
   vertical shapes. Rotation turns the block around its top-centre anchor, so the
   text does not drift.
@@ -586,7 +608,13 @@ only the selected font, never the other current style settings.
   block sits; `group` is 1 when the layer came from a bubble (`bubbleId` set) and
   2 otherwise. Exported PNG + LabelPlus are the handoff for later PSD work.
 
-Fonts are read recursively from the repo-root `.fonts/` directory. This needs
+Fonts are read recursively from the repo-root `.fonts/` directory; every
+subfolder is a category in the font picker (one level of hierarchy, so a nested
+file groups under its top-level folder) and files that sit directly in `.fonts/`
+are listed last. Adding a folder needs no configuration. Within a family the
+faces are ordered light→heavy using each face's own `OS/2` weight class, so
+神龙新圆 lists L, R, M, DB, B, H, U; faces without weight metadata keep their
+name order. This needs
 `uharfbuzz` and `freetype-py` (both in `backend/requirements.txt`); `jieba` is also
 required for smart wrapping. `freetype-py`
 cannot open the Chinese font filenames on Windows, so faces are copied to an ASCII
@@ -803,7 +831,7 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/embed3/pages/{id}/fill-model` | `{model, selection?, seed?, prompt?, flatFill?}` → queue a local-model fill and store its patch |
 | POST | `/api/embed3/pages/{id}/erase` | `{points, radius}` → append an erase stroke that restores the source pixels |
 | GET | `/api/embed3/pages/{id}/raster-overlay?size=` | tinted PNG of the pixels the raster layer covers (erase tool) |
-| GET | `/api/embed3/fonts` | fonts found under `.fonts/` and their features |
+| GET | `/api/embed3/fonts` | fonts found under `.fonts/`, their subfolder category and features |
 | GET | `/api/embed3/fonts/{id}/sample` | cached font sample PNG |
 | POST | `/api/embed3/pages/{id}/texts/{layer}/render` | rasterise and cache one text layer |
 | GET | `/api/embed3/pages/{id}/texts/{layer}.png` | cached text bitmap |

@@ -9,8 +9,10 @@ component's reconstruction into another.
 
 from __future__ import annotations
 
+import sys
+import threading
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, TextIO
 
 import cv2
 import numpy as np
@@ -25,6 +27,68 @@ class Tile:
     labels: list[int]
     core: tuple[int, int, int, int]
     crop: tuple[int, int, int, int]
+
+
+class _TerminalProgress:
+    def __init__(self, label: str, total: int, stream: TextIO | None = None) -> None:
+        self.label = label
+        self.total = total
+        self.stream = stream or sys.stderr
+        self.enabled = self.stream.isatty()
+        self.completed = 0
+        self.frame = 0
+        self.stopped = threading.Event()
+        self.lock = threading.Lock()
+        self.thread: threading.Thread | None = None
+
+    def __enter__(self) -> _TerminalProgress:
+        if self.enabled:
+            self._render()
+            self.thread = threading.Thread(target=self._animate, daemon=True)
+            self.thread.start()
+        return self
+
+    def __exit__(self, exc_type, _exc, _traceback) -> None:
+        if not self.enabled:
+            return
+        self.stopped.set()
+        if self.thread is not None:
+            self.thread.join()
+        with self.lock:
+            self._render_line(failed=exc_type is not None)
+            self.stream.write("\n")
+            self.stream.flush()
+
+    def advance(self) -> None:
+        if self.enabled:
+            with self.lock:
+                self.completed += 1
+                self._render_line()
+                self.stream.flush()
+
+    def _animate(self) -> None:
+        while not self.stopped.wait(0.1):
+            with self.lock:
+                self.frame += 1
+                self._render_line()
+                self.stream.flush()
+
+    def _render(self) -> None:
+        with self.lock:
+            self._render_line()
+            self.stream.flush()
+
+    def _render_line(self, failed: bool = False) -> None:
+        width = 24
+        filled = width if self.completed >= self.total else width * self.completed // self.total
+        bar = ["#"] * filled + ["-"] * (width - filled)
+        if filled < width:
+            bar[filled + (self.frame % (width - filled))] = ">"
+        state = " failed" if failed else ""
+        self.stream.write(
+            f"\r{self.label} [{''.join(bar)}] "
+            f"{self.completed}/{self.total} tiles{state}"
+        )
 
 
 def expand_bounds(
@@ -109,6 +173,7 @@ def inpaint_tiled(
     tile_size: int = DEFAULT_TILE_SIZE,
     context: int = DEFAULT_TILE_CONTEXT,
     flat_fill: bool = True,
+    progress_label: str = "Inpainting",
 ) -> np.ndarray:
     """Run ``infer`` on 512 px cores and composite only the requested pixels."""
     if image.shape[:2] != mask.shape[:2]:
@@ -125,31 +190,33 @@ def inpaint_tiled(
         return output
 
     labels, tiles = plan_tiles(pending * 255, tile_size, context)
-    for tile in tiles:
-        crop_left, crop_top, crop_right, crop_bottom = tile.crop
-        crop_image = output[crop_top:crop_bottom, crop_left:crop_right]
-        crop_mask = pending[crop_top:crop_bottom, crop_left:crop_right] * 255
-        if not crop_mask.any():
-            continue
-        generated = infer(crop_image.copy(), crop_mask)
-        if generated.shape[:2] != crop_image.shape[:2]:
-            generated = cv2.resize(
-                generated,
-                (crop_image.shape[1], crop_image.shape[0]),
-                interpolation=cv2.INTER_LANCZOS4,
-            )
-        core_left, core_top, core_right, core_bottom = tile.core
-        core_binary = pending[core_top:core_bottom, core_left:core_right]
-        core_labels = labels[core_top:core_bottom, core_left:core_right]
-        wanted = np.isin(core_labels, tile.labels) & (core_binary > 0)
-        if not wanted.any():
-            continue
-        source = generated[
-            core_top - crop_top : core_bottom - crop_top,
-            core_left - crop_left : core_right - crop_left,
-        ]
-        target = output[core_top:core_bottom, core_left:core_right]
-        target[wanted] = source[wanted]
+    with _TerminalProgress(progress_label, len(tiles)) as progress:
+        for tile in tiles:
+            crop_left, crop_top, crop_right, crop_bottom = tile.crop
+            crop_image = output[crop_top:crop_bottom, crop_left:crop_right]
+            crop_mask = pending[crop_top:crop_bottom, crop_left:crop_right] * 255
+            if not crop_mask.any():
+                progress.advance()
+                continue
+            generated = infer(crop_image.copy(), crop_mask)
+            if generated.shape[:2] != crop_image.shape[:2]:
+                generated = cv2.resize(
+                    generated,
+                    (crop_image.shape[1], crop_image.shape[0]),
+                    interpolation=cv2.INTER_LANCZOS4,
+                )
+            core_left, core_top, core_right, core_bottom = tile.core
+            core_binary = pending[core_top:core_bottom, core_left:core_right]
+            core_labels = labels[core_top:core_bottom, core_left:core_right]
+            wanted = np.isin(core_labels, tile.labels) & (core_binary > 0)
+            if wanted.any():
+                source = generated[
+                    core_top - crop_top : core_bottom - crop_top,
+                    core_left - crop_left : core_right - crop_left,
+                ]
+                target = output[core_top:core_bottom, core_left:core_right]
+                target[wanted] = source[wanted]
+            progress.advance()
     return output
 
 

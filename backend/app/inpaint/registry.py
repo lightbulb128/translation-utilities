@@ -178,6 +178,13 @@ def remove_mask(
         int(options.get("tileSize") or config.DEFAULT_TILE_SIZE),
         int(options.get("tileContext") or config.DEFAULT_TILE_CONTEXT),
         bool(options.get("flatFill", True)),
+        progress_label={
+            LAMA_ID: "LaMa",
+            AOT_ID: "AOT",
+            ROREM_ID: "RORem",
+            FLUX2_ID: "FLUX.2",
+            FLUX3_ID: "FLUX.3",
+        }[model_id],
     )
 
 

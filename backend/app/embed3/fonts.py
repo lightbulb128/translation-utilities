@@ -1,8 +1,9 @@
 """Font inventory for Embed v3.
 
-Every font file under the repository's ``.fonts`` tree is usable. Metadata is
-read with fontTools and cached, because a face can be 25 MB and the picker asks
-for all of them at once.
+Every font file under the repository's ``.fonts`` tree is usable. Fonts may sit
+in the root or in one of its subfolders, which name the categories the picker
+groups them by. Metadata is read with fontTools and cached, because a face can
+be 25 MB and the picker asks for all of them at once.
 
 ``freetype-py`` cannot open non-ASCII paths on Windows (the bundled fonts have
 Chinese names), so each face is copied once into ``.cache/embed-v3/fonts`` under
@@ -26,7 +27,10 @@ import uharfbuzz as hb
 ROOT = Path(__file__).resolve().parents[3]
 FONT_ROOT = ROOT / ".fonts"
 CACHE_ROOT = ROOT / ".cache" / "embed-v3"
-CACHE_VERSION = 2
+CACHE_VERSION = 4
+# Faces without usable OS/2 weight data keep their name order after their family's
+# weighted faces; nothing is inferred from the name in that case.
+WEIGHT_UNKNOWN = 10_000
 
 FONT_SUFFIXES = {".ttf", ".otf", ".ttc", ".otc"}
 # Features worth surfacing to the operator. ``vert``/``vrt2`` are always applied
@@ -59,12 +63,26 @@ class FontInfo:
     name: str
     file: str
     relative: str = ""
+    category: str = ""
     family: str = ""
     subfamily: str = ""
     postscript: str = ""
     outlines: str = "ttf"
     features: tuple[str, ...] = ()
     size_mb: float = 0.0
+    weight: int = 0
+    style: str = ""
+
+    @property
+    def family_key(self) -> str:
+        """Display name without its trailing style token: 神龙新圆 B-S -> 神龙新圆.
+
+        Only a sort key. It keeps the weight variants of one family together so
+        ``weight`` can order them; it is never shown or used to rank a weight.
+        """
+        if self.style and self.name.endswith(f" {self.style}"):
+            return self.name[: -(len(self.style) + 1)]
+        return self.name
 
     def as_dict(self) -> dict:
         return {
@@ -72,13 +90,32 @@ class FontInfo:
             "name": self.name,
             "file": self.file,
             "relative": self.relative,
+            "category": self.category,
             "family": self.family,
             "subfamily": self.subfamily,
             "postscript": self.postscript,
             "outlines": self.outlines,
             "features": list(self.features),
             "sizeMb": round(self.size_mb, 1),
+            "weight": self.weight,
+            "style": self.style,
         }
+
+
+def _sort_key(info: FontInfo) -> tuple:
+    """Category, then family, then the face's own OS/2 weight, then name.
+
+    ``usWeightClass`` is only comparable inside one family (神龙明宋 B-S is 550 but
+    神龙新圆 B-S is 700), which is why the family is part of the key. Faces with no
+    weight data sort after the weighted ones in their family, by name.
+    """
+    return (
+        info.category.casefold(),
+        info.family_key.casefold(),
+        info.weight if info.weight > 0 else WEIGHT_UNKNOWN,
+        info.name.casefold(),
+        info.relative,
+    )
 
 
 @dataclass
@@ -99,8 +136,10 @@ def _read_metadata(path: Path) -> dict:
         "family": "",
         "subfamily": "",
         "postscript": "",
+        "typographic": "",
         "outlines": "cff" if path.suffix.lower() in {".otf", ".otc"} else "ttf",
         "features": [],
+        "weight": 0,
     }
     try:
         with TTFont(str(path), lazy=True, fontNumber=0) as font:
@@ -112,8 +151,15 @@ def _read_metadata(path: Path) -> dict:
                         meta["subfamily"] = record.toUnicode()
                     elif record.nameID == 6 and not meta["postscript"]:
                         meta["postscript"] = record.toUnicode()
+                    elif record.nameID == 17 and not meta["typographic"]:
+                        meta["typographic"] = record.toUnicode()
                 except Exception:  # noqa: BLE001 - broken name records are common
                     continue
+            if "OS/2" in font:
+                try:
+                    meta["weight"] = int(font["OS/2"].usWeightClass or 0)
+                except Exception:  # noqa: BLE001
+                    pass
             meta["outlines"] = "ttf" if "glyf" in font else "cff"
             tags: set[str] = set()
             if "GSUB" in font:
@@ -136,6 +182,19 @@ def _font_files() -> list[Path]:
         for path in FONT_ROOT.rglob("*")
         if path.is_file() and path.suffix.lower() in FONT_SUFFIXES and not path.name.startswith(".")
     )
+
+
+def category_for(path: Path) -> str:
+    """Subfolder name a face lives in; empty when it sits at the .fonts root.
+
+    Only one level of hierarchy is supported, so a nested file is labelled with
+    its top-level folder.
+    """
+    try:
+        parts = path.relative_to(FONT_ROOT).parent.parts
+    except ValueError:
+        return ""
+    return parts[0] if parts else ""
 
 
 def _signature(files: list[Path]) -> str:
@@ -164,14 +223,18 @@ def scan_fonts() -> list[FontInfo]:
                 name=_display_name(path.stem),
                 file=str(path),
                 relative=relative,
+                category=category_for(path),
                 family=str(meta["family"]),
                 subfamily=str(meta["subfamily"]),
                 postscript=str(meta["postscript"]),
                 outlines=str(meta["outlines"]),
                 features=tuple(str(tag) for tag in meta["features"]),
                 size_mb=size_mb,
+                weight=int(meta["weight"]),
+                style=str(meta["typographic"] or meta["subfamily"]),
             )
         )
+    fonts.sort(key=_sort_key)
     return fonts
 
 
@@ -185,12 +248,15 @@ def _font_from_dict(item: dict) -> FontInfo:
         name=str(item.get("name") or ""),
         file=str(source or ""),
         relative=relative,
+        category=str(item.get("category") or ""),
         family=str(item.get("family") or ""),
         subfamily=str(item.get("subfamily") or ""),
         postscript=str(item.get("postscript") or ""),
         outlines=str(item.get("outlines") or "ttf"),
         features=tuple(str(tag) for tag in item.get("features") or ()),
         size_mb=float(item.get("sizeMb") or 0.0),
+        weight=int(item.get("weight") or 0),
+        style=str(item.get("style") or ""),
     )
 
 
@@ -223,7 +289,7 @@ class FontRegistry:
             if cached is None:
                 cached = [info.as_dict() for info in scan_fonts()]
                 self._write_cache(cached, signature)
-            self._fonts = [_font_from_dict(item) for item in cached]
+            self._fonts = sorted((_font_from_dict(item) for item in cached), key=_sort_key)
             self._signature = signature
             return list(self._fonts)
 

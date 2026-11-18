@@ -12,7 +12,9 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
+from app import embed3_api as embed3_api_module
 from app import main
+from app.embed3 import fonts as fonts_module
 from app.embed3 import labelplus as embed3_labelplus
 from app.embed3 import raster, render
 from app.embed3 import text as text_engine
@@ -684,3 +686,120 @@ def test_api_model_fill_rejects_unavailable_models(
 def test_new_documents_start_with_a_70_percent_raster_layer(tmp_path: Path) -> None:
     store = make_store(tmp_path)
     assert store.load_document("01").rasterOpacity == pytest.approx(0.7)
+
+
+def _fake_font_tree(root: Path) -> None:
+    for relative in ("root.ttf", "fancy/one.ttf", "regulars/two.otf", "regulars/deep/three.ttf"):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0\0\1\0")
+
+
+def test_font_categories_come_from_fonts_subfolders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / ".fonts"
+    _fake_font_tree(root)
+    monkeypatch.setattr(fonts_module, "FONT_ROOT", root)
+
+    categories = {font.name: font.category for font in fonts_module.scan_fonts()}
+    # Only one level of hierarchy is supported: a nested file keeps its top folder.
+    assert categories == {"root": "", "one": "fancy", "two": "regulars", "three": "regulars"}
+
+    # The metadata cache must carry categories too, otherwise a warm start forgets them.
+    first = fonts_module.FontRegistry(tmp_path / "cache")
+    assert {font.name: font.category for font in first.fonts()} == categories
+    second = fonts_module.FontRegistry(tmp_path / "cache")
+    assert {font.name: font.category for font in second.fonts()} == categories
+
+
+def test_font_api_reports_categories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / ".fonts"
+    _fake_font_tree(root)
+    monkeypatch.setattr(fonts_module, "FONT_ROOT", root)
+    monkeypatch.setattr(embed3_api_module, "registry", fonts_module.FontRegistry(tmp_path / "cache"))
+    client = TestClient(main.app)
+
+    payload = client.get("/api/embed3/fonts").json()
+    assert {font["name"]: font["category"] for font in payload["fonts"]} == {
+        "root": "",
+        "one": "fancy",
+        "two": "regulars",
+        "three": "regulars",
+    }
+
+
+def _face(name: str, weight: int, *, style: str = "", category: str = "regulars") -> "fonts_module.FontInfo":
+    return fonts_module.FontInfo(
+        id=fonts_module.font_id_for(f"{category}/{name}.ttf"),
+        name=name,
+        file=f"/fonts/{category}/{name}.ttf",
+        relative=f"{category}/{name}.ttf",
+        category=category,
+        weight=weight,
+        style=style,
+    )
+
+
+def test_font_sort_orders_weight_variants_by_os2_weight() -> None:
+    # Deliberately scrambled; the names alone would give B < DB < H < L < M < R < U.
+    faces = [
+        _face("Shin Yuan U-S", 900, style="U-S"),
+        _face("Shin Yuan B-S", 700, style="B-S"),
+        _face("Shin Yuan L-S", 300, style="L-S"),
+        _face("Shin Yuan DB-S", 600, style="DB-S"),
+        _face("Shin Yuan M-S", 500, style="M-S"),
+        _face("Shin Yuan R-S", 400, style="R-S"),
+        _face("Shin Yuan H-S", 800, style="H-S"),
+    ]
+    ordered = [face.name for face in sorted(faces, key=fonts_module._sort_key)]
+    assert ordered == [
+        "Shin Yuan L-S",
+        "Shin Yuan R-S",
+        "Shin Yuan M-S",
+        "Shin Yuan DB-S",
+        "Shin Yuan B-S",
+        "Shin Yuan H-S",
+        "Shin Yuan U-S",
+    ]
+
+
+def test_font_sort_keeps_families_and_categories_apart() -> None:
+    faces = [
+        _face("Shin Yuan H-S", 800, style="H-S"),
+        _face("Shin Yuan L-S", 300, style="L-S"),
+        # Same weight 700 as another family's B, which must not group with it.
+        _face("Min Song B-S", 550, style="B-S"),
+        _face("Min Song H-S", 700, style="H-S"),
+        _face("Min Song L-S", 300, style="L-S"),
+        _face("Pen", 700, category="fancy", style="B"),
+    ]
+    ordered = [(face.category, face.name) for face in sorted(faces, key=fonts_module._sort_key)]
+    assert ordered == [
+        ("fancy", "Pen"),
+        ("regulars", "Min Song L-S"),
+        ("regulars", "Min Song B-S"),
+        ("regulars", "Min Song H-S"),
+        ("regulars", "Shin Yuan L-S"),
+        ("regulars", "Shin Yuan H-S"),
+    ]
+
+
+def test_font_sort_leaves_faces_without_weight_metadata_in_name_order() -> None:
+    faces = [
+        _face("Foo B-S", 0, style="B-S"),
+        _face("Foo A-S", 0, style="A-S"),
+        _face("Foo L-S", 300, style="L-S"),
+    ]
+    ordered = [face.name for face in sorted(faces, key=fonts_module._sort_key)]
+    # Weighted faces first in weight order; unknown weights keep name order after them.
+    assert ordered == ["Foo L-S", "Foo A-S", "Foo B-S"]
+
+
+def test_font_style_token_is_stripped_for_the_family_key() -> None:
+    assert _face("Shin Yuan B-S", 700, style="B-S").family_key == "Shin Yuan"
+    # No trailing token to strip: the whole name is the family.
+    assert _face("DFHanziPenW5-A", 400, style="Regular").family_key == "DFHanziPenW5-A"
+    assert _face("DFHanziPenW5-A", 400).family_key == "DFHanziPenW5-A"

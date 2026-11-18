@@ -113,6 +113,7 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
                 Embed3Font(
                     id=font.id,
                     name=font.name,
+                    category=font.category,
                     family=font.family,
                     subfamily=font.subfamily,
                     postscript=font.postscript,

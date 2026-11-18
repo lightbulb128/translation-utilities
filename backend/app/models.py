@@ -409,6 +409,7 @@ class Embed3ImportRequest(BaseModel):
 class Embed3Font(BaseModel):
     id: str
     name: str
+    category: str = ""
     family: str = ""
     subfamily: str = ""
     postscript: str = ""

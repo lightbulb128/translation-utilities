@@ -64,6 +64,30 @@ def test_inpaint_tiled_returns_the_source_for_an_empty_mask() -> None:
     assert np.array_equal(result, source)
 
 
+def test_terminal_progress_bar_shows_tile_count_and_finishes_on_tty() -> None:
+    class Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    terminal = Terminal()
+    with pipeline._TerminalProgress("LaMa", 2, terminal) as progress:
+        progress.advance()
+        progress.advance()
+
+    output = terminal.getvalue()
+    assert "LaMa [" in output
+    assert "1/2 tiles" in output
+    assert "2/2 tiles" in output
+    assert output.endswith("\n")
+
+
+def test_terminal_progress_bar_is_quiet_when_output_is_redirected() -> None:
+    terminal = io.StringIO()
+    with pipeline._TerminalProgress("LaMa", 1, terminal) as progress:
+        progress.advance()
+    assert terminal.getvalue() == ""
+
+
 def test_flat_fill_replaces_a_mask_on_a_uniform_background() -> None:
     source = _image(color=(210, 210, 210))
     source[8:24, 8:24] = 0
