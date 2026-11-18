@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-18 (index workspace overview; canvas pan gestures)
+Last updated: 2026-11-18 (canvas mouse/keyboard help dialog)
 
 ## What this is
 
@@ -154,10 +154,13 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 - **Frame size.** After rotation the frame is the axis-aligned bounding box:
   `rotated_size(angle, w, h)` in Python, `rotatedSize()` in TS. They must agree;
   crop rects are expressed in that frame.
-- **Align canvas gestures.** Plain left-drag pans, `Shift`+left-drag draws the
-  reference line, and middle-drag or `Space`-drag also pan. The pan handler only
-  starts when the Konva target is the Stage itself, so transformer anchors keep
-  resizing the crop; keep that guard when changing the tool.
+- **Align canvas gestures.** Left-drag inside the crop moves it (size unchanged,
+  clamped to the frame); left-drag outside the crop, middle-drag and `Space`-drag
+  pan; `Shift`+left-drag draws the reference line. Moving commits the crop on
+  every mousemove so the dim masks and third guides follow the box. The pan and
+  move handlers only start when the Konva target is the Stage itself, so
+  transformer anchors keep resizing the crop; keep that guard when changing the
+  tool.
 - **Never send full-resolution scans to the browser.** Serve `/api/pages/{id}/preview`
   (320 / 1600 / 3200 px long edge). Full resolution is only decoded during export.
 - Step 4 reads **only** `<workspace>/raw/`; it has no fallback to `scan/` or
@@ -606,18 +609,34 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
+- Align & Crop, Translate and Embed v3 canvases carry a round **?** button in
+  their top-right overlay (next to the zoom readout where one exists). It opens a
+  modal grouped into Mouse and Keyboard sections that lists that page's controls
+  (`CanvasHelp`, `components/CanvasHelp.tsx`, one content table keyed by page).
+  `?` reopens/toggles it and `Esc` or a backdrop click closes it; focus returns to
+  the button. The dialog stops every key natively, because each page binds its
+  tool/phase hotkeys on `window` and would otherwise react behind the overlay.
+  Verified in the browser on the real workspace: the button and dialog render on
+  all three pages in dark and light themes, `e` (next page) inside the dialog left
+  the page at `1 / 18`, and `?` reopened it after Escape.
+  Validation: `npx tsc -b`, `npx oxlint src` (pre-existing warnings only) and
+  `npm run build` pass.
+
 - The index page now has a workspace picker (native folder dialog or a pasted
   path) and reports each tool's available inputs: scan pages/processed count,
   `raw/` images and annotated pages, Embed v3 documents/exports, and the
   `final/` folder counts. `GET /api/workspace/overview` backs it through the new
-  read-only `overview.py` (folder listings only). Align & Crop now pans with a
-  plain left-drag; the reference line moved to **Shift+left-drag** (middle- and
-  `Space`-drag still pan), and the rotation nudges read `+0.1 | −0.1` and
+  read-only `overview.py` (folder listings only). Align & Crop now moves the
+  crop with a left-drag inside it (size unchanged, clamped), pans with a
+  left-drag outside the crop, the middle button or `Space`, draws the reference
+  line with **Shift+left-drag**, and the rotation nudges read `+0.1 | −0.1` and
   `+90° | 0° | −90°`.
   Validation: 3 new overview tests pass; `npx tsc -b`, scoped `npx oxlint` and
   `npm run build` pass. Browser checks on a synthetic workspace confirmed the
-  picker, the per-tool summaries, left-drag panning without creating a line,
-  Shift-drag + **Align** (0 → −18.435°), and the new button order.
+  picker, the per-tool summaries, crop moves (400×600 stayed 400×600 from
+  (0,0)→(155,93)), left-drag-outside and middle-drag panning without touching the
+  crop, Shift-drag + **Align** (0 → −18.435°), anchor resizing
+  (400×600→338×554), and the new button order.
 
 - Step 4 OCR (Vision LLM) and translation prompts are editable from the AI
   panel. The OCR section shows a one-line prompt preview plus an **Edit** button

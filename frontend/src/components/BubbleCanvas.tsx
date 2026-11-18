@@ -2,6 +2,7 @@ import type Konva from 'konva'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Group, Image as KonvaImage, Layer, Rect, Stage, Text, Transformer } from 'react-konva'
 import { api, type TranslateBubble, type TranslatePageInfo } from '../api'
+import { CanvasHelp } from './CanvasHelp'
 import { useCanvasPalette } from '../lib/theme'
 
 type Props = {
@@ -410,11 +411,14 @@ export function BubbleCanvas({ page, bubbles, selectedId, onSelect, onAdd, onCha
         </Layer>
       </Stage>
 
-      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between p-3 text-[11px] text-ink-400">
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-3 text-[11px] text-ink-400">
         <span className="rounded bg-ink-900/80 px-2 py-1 font-mono">
           {page.width} × {page.height} · {orderedBubbles.length} boxes
         </span>
-        <span className="rounded bg-ink-900/80 px-2 py-1 font-mono">{Math.round(view.scale * 100)}%</span>
+        <div className="flex items-center gap-2">
+          <span className="rounded bg-ink-900/80 px-2 py-1 font-mono">{Math.round(view.scale * 100)}%</span>
+          <CanvasHelp page="translate" />
+        </div>
       </div>
 
       <div className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-ink-700 bg-ink-900/95 p-1 shadow-lg backdrop-blur">

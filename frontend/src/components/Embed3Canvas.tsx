@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Circle, Image as KonvaImage, Layer, Line, Rect, Stage } from 'react-konva'
 import { Check, Maximize, X } from 'lucide-react'
 import { api, type Embed3PageDoc, type Embed3PageInfo, type Embed3TextLayer } from '../api'
+import { CanvasHelp } from './CanvasHelp'
 import { useCanvasPalette } from '../lib/theme'
 
 export type Embed3Tool = 'select' | 'bubble' | 'rect' | 'text' | 'erase'
@@ -438,6 +439,10 @@ export function Embed3Canvas(props: Props) {
           )}
         </Layer>
       </Stage>
+
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex justify-end p-3">
+        <CanvasHelp page="embed3" />
+      </div>
 
       {selectedLayer && acceptButton && tool === 'select' && !panning && (
         <button

@@ -239,7 +239,8 @@ annotations in `translate/<page>.json`. `Q` / `E` navigate pages, and `Delete`
 removes the selected region. Space-drag or middle-mouse drag pans; the wheel zooms.
 Region type is limited to **Inside Bubble** and **Outside Bubble**. Use **Refine
 translation** in the right panel to show every region's translation in an
-editable list. Older sidecars using speech/thought/narration/SFX/sign/other
+editable list (Ctrl+Enter/Ctrl+arrow keys walk that list). The **?** button in the
+canvas corner, or `?` itself, opens the full mouse and keyboard reference. Older sidecars using speech/thought/narration/SFX/sign/other
 types are migrated when loaded.
 
 The **AI assistance** panel can test the configured provider, detect regions and
@@ -455,7 +456,8 @@ only the selected font, never the other current style settings.
   (same as **Deselect**). With a text layer
   selected: `Z` switches vertical/horizontal, `+`/`-` step the font size by 6 px and
   clamp it to multiples of 6 (blocks of held presses create one undo entry), the
-  arrow keys nudge (Shift = 10 px), and `Delete` removes the layer.
+  arrow keys nudge (Shift = 10 px), and `Delete` removes the layer. The **?**
+  button in the canvas corner, or `?` itself, opens the full reference.
 - **Fill with a model.** *Fill with* selects either `Colour` or LaMa, AOT, RORem,
   FLUX.2 or FLUX.3 Image Klein. A model fill runs as a background job: the selection becomes the mask
   (inference adds 128 px of context around its bounding box but only the selected
@@ -771,19 +773,22 @@ hand — the filmstrip marks them with an amber dot.
 
 - Rotation: numeric field (±0.001°), slider ±15°, ±0.1° nudges, ±90° turns.
   Changing the angle keeps the crop fixed on the same part of the page.
-- Crop: drag the corner/edge handles, or type X/Y/Width/Height (arrow keys move it
-  by 1 px). Guides show thirds; the area outside the crop is dimmed.
-- Panning: **left-drag anywhere off the crop handles** pans the viewport; the
-  middle mouse button and `Space`-drag do the same.
-- Reference line: **Shift + left-drag** on empty canvas draws a line along a
-  printed edge or text baseline (the line is drawn in page coordinates, so the
-  wheel still zooms while you drag). A toolbar shows how far the line is from
-  horizontal/vertical; **Align** rotates the page by exactly that amount, choosing
-  horizontal or vertical from the line's own orientation. `Esc` clears the line.
+- Crop: drag anywhere **inside** the crop to move the box without changing its
+  size; drag the corner/edge handles to resize, or type X/Y/Width/Height (arrow
+  keys move it by 1 px). Guides show thirds; the area outside the crop is dimmed.
+- Panning: **left-drag outside the crop** pans the viewport, and so do the middle
+  mouse button and `Space`-drag.
+- Reference line: **Shift + left-drag** draws a line along a printed edge or text
+  baseline (the line is drawn in page coordinates, so the wheel still zooms while
+  you drag). A toolbar shows how far the line is from horizontal/vertical;
+  **Align** rotates the page by exactly that amount, choosing horizontal or
+  vertical from the line's own orientation. `Esc` clears the line.
 - Stretch: independent Scale X / Scale Y (aspect lock by default).
 - Keyboard: `[` / `]` rotate by 0.01° (`Shift` = 0.001°), arrow keys nudge the crop
   by 1 px (`Shift` = 10 px), `Q` / `E` change page, `G` generate current page,
-  `Ctrl+E` export all. Scroll to zoom; left-, middle- or `Space`-drag pans.
+  `Ctrl+E` export all. Scroll to zoom; left-drag off the crop, middle- or
+  `Space`-drag pans. The **?** button in the canvas corner (or `?`) lists every
+  mouse and keyboard control.
 
 ### Export
 

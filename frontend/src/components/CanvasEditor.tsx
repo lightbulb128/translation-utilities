@@ -2,6 +2,7 @@ import type Konva from 'konva'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Circle, Group, Image as KonvaImage, Layer, Line, Rect, Stage, Transformer } from 'react-konva'
 import { api, type Crop, type PageInfo, type PageTransform } from '../api'
+import { CanvasHelp } from './CanvasHelp'
 import { clampCrop, recenterCrop, rotatedSize, roundAngle } from '../lib/geometry'
 import { useCanvasPalette } from '../lib/theme'
 
@@ -47,6 +48,8 @@ export function CanvasEditor({ page, onChange }: Props) {
   const [panning, setPanning] = useState(false)
   const [spaceDown, setSpaceDown] = useState(false)
   const [shiftDown, setShiftDown] = useState(false)
+  const [moving, setMoving] = useState(false)
+  const [overCrop, setOverCrop] = useState(false)
   const [line, setLine] = useState<{ a: Point; b: Point } | null>(null)
   const [drawing, setDrawing] = useState(false)
 
@@ -78,6 +81,12 @@ export function CanvasEditor({ page, onChange }: Props) {
 
   const { angle, crop } = page.transform
   const frame = useMemo(() => rotatedSize(angle, page.width, page.height), [angle, page.width, page.height])
+  const cropRef = useRef(crop)
+  const frameRef = useRef(frame)
+  useEffect(() => {
+    cropRef.current = crop
+    frameRef.current = frame
+  }, [crop, frame])
   const hiRes = view.scale * page.width > 1500
   const src = api.previewUrl(page.id, hiRes ? 'hi' : 'mid', page.sourceVersion)
 
@@ -232,12 +241,64 @@ export function CanvasEditor({ page, onChange }: Props) {
     setDrawing(true)
   }
 
-  // Plain left-drag pans; Shift+left-drag on empty canvas draws the reference line.
+  const insideCrop = useCallback(
+    (point: Point) =>
+      point.x >= cropRef.current.x &&
+      point.x <= cropRef.current.x + cropRef.current.w &&
+      point.y >= cropRef.current.y &&
+      point.y <= cropRef.current.y + cropRef.current.h,
+    [],
+  )
+
+  const startMove = useCallback(
+    (event: MouseEvent, point: Point) => {
+      event.preventDefault()
+      const start = { pointer: point, crop: { ...cropRef.current } }
+      setMoving(true)
+      const onMove = (moveEvent: MouseEvent) => {
+        const world = toWorld(moveEvent.clientX, moveEvent.clientY)
+        onChange({
+          crop: clampCrop(
+            {
+              x: start.crop.x + world.x - start.pointer.x,
+              y: start.crop.y + world.y - start.pointer.y,
+              w: start.crop.w,
+              h: start.crop.h,
+            },
+            frameRef.current.w,
+            frameRef.current.h,
+          ),
+        })
+      }
+      const onUp = () => {
+        setMoving(false)
+        window.removeEventListener('mousemove', onMove)
+        window.removeEventListener('mouseup', onUp)
+      }
+      window.addEventListener('mousemove', onMove)
+      window.addEventListener('mouseup', onUp)
+    },
+    [onChange, toWorld],
+  )
+
+  // Left-drag inside the crop moves it (size unchanged); outside it pans.
+  // Shift+left-drag draws the reference line; transformer anchors resize.
   const onStageMouseDown = (event: Konva.KonvaEventObject<MouseEvent>) => {
-    if (event.evt.button !== 0 || spaceDown || panning) return
+    if (event.evt.button !== 0 || spaceDown || panning || moving) return
     if (event.target !== stageRef.current) return
-    if (event.evt.shiftKey) startLine(event)
+    if (event.evt.shiftKey) {
+      startLine(event)
+      return
+    }
+    const point = toWorld(event.evt.clientX, event.evt.clientY)
+    if (insideCrop(point)) startMove(event.evt, point)
     else beginPan(event.evt)
+  }
+
+  const onStageMouseMove = (event: Konva.KonvaEventObject<MouseEvent>) => {
+    if (moving || panning || drawing) return
+    const point = toWorld(event.evt.clientX, event.evt.clientY)
+    setOverCrop(insideCrop(point))
   }
 
   useEffect(() => {
@@ -327,12 +388,16 @@ export function CanvasEditor({ page, onChange }: Props) {
         draggable={spaceDown}
         onWheel={onWheel}
         onMouseDown={onStageMouseDown}
+        onMouseMove={onStageMouseMove}
+        onMouseLeave={() => setOverCrop(false)}
         onDragEnd={(event) => {
           if (event.target === stageRef.current) {
             setView((current) => ({ ...current, x: event.target.x(), y: event.target.y() }))
           }
         }}
-        style={{ cursor: shiftDown ? 'crosshair' : panning ? 'grabbing' : 'grab' }}
+        style={{
+          cursor: shiftDown ? 'crosshair' : panning ? 'grabbing' : moving || overCrop ? 'move' : 'grab',
+        }}
       >
         <Layer listening={false} imageSmoothingEnabled={!pixelated}>
           <Rect
@@ -444,13 +509,16 @@ export function CanvasEditor({ page, onChange }: Props) {
         </Layer>
       </Stage>
 
-      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between p-3 text-[11px] text-ink-400">
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-2 p-3 text-[11px] text-ink-400">
         <span className="rounded bg-ink-900/80 px-2 py-1 font-mono">
           {frame.w} × {frame.h} frame
         </span>
-        <span className="rounded bg-ink-900/80 px-2 py-1 font-mono">
-          {Math.round(view.scale * 100)}%
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="rounded bg-ink-900/80 px-2 py-1 font-mono">
+            {Math.round(view.scale * 100)}%
+          </span>
+          <CanvasHelp page="align" />
+        </div>
       </div>
 
       {line && lineInfo ? (
@@ -477,7 +545,7 @@ export function CanvasEditor({ page, onChange }: Props) {
         </div>
       ) : (
         <div className="pointer-events-none absolute bottom-3 left-3 rounded bg-ink-900/70 px-2 py-1 text-[10px] text-ink-600">
-          drag to pan · Shift-drag to draw a reference line · wheel to zoom
+          drag the crop to move · Shift-drag to align · middle-drag to pan
         </div>
       )}
 
