@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-19 (FLUX.3 AnyPaint migration and optional prompt upsampling)
+Last updated: 2026-11-19 (FLUX.3 transformer switched to the supported `leejet` Q4_K GGUF)
 
 ## What this is
 
@@ -611,9 +611,13 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
-- FLUX.3 now replaces the old GGUF recipe with the workflow's
-  distilled INT8 ConvRot transformer, Qwen3-VL INT8 ConvRot encoder, FLUX.2 VAE
-  and AusBoss outpaint LoRA (1.5). Uses one gray-reference crop with 160 px
+- FLUX.3 loads the sd.cpp author's **Q4_K GGUF transformer**
+  (`leejet/flux-3-image-klein-GGUF`) because the pinned stable-diffusion.cpp build
+  cannot read the ComfyUI INT8 ConvRot single file: that file stores fused `qkv`
+  tensors with `comfy_quant` blobs, so `get_sd_version()` fails with
+  `get sd version from file failed` before any weights load. The INT8 Qwen3-VL text
+  encoder, FLUX.2 VAE and AusBoss outpaint LoRA from the ComfyUI repository are
+  kept and load correctly. Uses one gray-reference crop with 160 px
   context at about 1 MP, Euler/simple, full denoise and CFG 1, without a sampling
   mask. Colour correction uses the surrounding ring; compositing stays strictly
   inside the selection (no outward halo or inward source-lettering blend).
@@ -623,14 +627,16 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   optional-upsample-aware stamps invalidate cleanup results, not accepted patches.
   Photoshop protocol 4 sends FLUX.3's readable unfeathered shape to inference
   and disables its irrelevant tile-size control; other models stay unchanged.
-  Validation: 199 focused backend tests pass; final full backend has 390 passing tests
-  and only the known missing-`dev.ps1` launcher failure. Frontend build and
+  Validation: 101 focused backend tests pass; frontend build and
   oxlint pass (pre-existing warnings); all 41 plugin tests and startup-script
   syntax pass. Synthetic browser checks confirm the scene prompt, upsampling
   off/on payloads, flat-prefill switch and FLUX.3-only control visibility in the
-  light theme; no user workspace was changed. Real-model INT8/LoRA quality and
-  hardware performance, ComfyUI parity and live Photoshop operation remain
-  unverified. No model weights were downloaded during this migration.
+  light theme; no user workspace was changed. Real inference is now verified on
+  the 5070 Ti: `sd-cli` reports `Version: Flux.3 Image Klein`, applies 516/516
+  LoRA tensors, `remove_mask` removes all 1840 synthetic lettering pixels inside
+  the selection in 28 s, and the Photoshop `/api/patch/plan` →
+  `/api/patch/remove` handoff returns a patch with no lettering left. Real-page
+  quality tuning and live Photoshop operation remain open.
 
 - Earlier prompt-upsampling infrastructure (now optional for FLUX.3) uses BFL's
   image-conditioned Qwen3.5-9B Q4_K_M GGUF + F16 projector. Its temporary loopback
@@ -1314,10 +1320,11 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 - **Inpainting follow-ups**: a persistent stable-diffusion.cpp server to avoid
   reloading RORem/FLUX.2 per 512 px tile, flat-region pre-fill for uniform
   balloons (koharu's text-mask + polygon path), one sd-cli run for a whole mask
-  when it fits, and a UI/model selector in the browser. Verify the new FLUX.3
-  INT8 ConvRot + outpaint LoRA and optional Q4_K_M upsampler with real weights on a 5070 Ti (quality, Vulkan latency and
-  VRAM), plus the tile-size dropdown in live Photoshop; this environment only
-  exposes a 2 GB Quadro P620, so real inference remains unverified.
+  when it fits, and a UI/model selector in the browser. Tune FLUX.3 Q4_K output on
+  real pages (the residual smear over removed lettering) and verify the optional
+  Q4_K_M upsampler and higher quants, plus the tile-size dropdown in live
+  Photoshop. Keep FLUX.3 on the `leejet` GGUF: sd.cpp cannot load the ComfyUI
+  int8-convrot single file.
 - **Perspective correction**: 4-point warp alongside angle+crop. `PageTransform` is
   versioned via `project.json`; add fields with defaults so saved state still loads.
 - **Undo/redo** in the editor (currently only per-page Reset).

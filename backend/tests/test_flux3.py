@@ -16,12 +16,18 @@ from app.inpaint import config, flux3, registry, sd_cpp
 from app.inpaint.download import FLUX3_FILES
 
 
-def test_workflow_assets_are_the_distilled_int8_components_and_outpaint_lora():
-    assert [item.filename for item in FLUX3_FILES] == [
-        "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
-        "vae/flux2-vae.safetensors",
-        "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
-        "flux-3-image-klein-outpaint.safetensors",
+def test_workflow_assets_are_the_supported_gguf_components_and_outpaint_lora():
+    # stable-diffusion.cpp detects FLUX.3 by separate q_proj/k_proj/v_proj tensor
+    # names; the ComfyUI int8-convrot single file uses fused qkv and fails
+    # get_sd_version(), so the transformer must be the author's GGUF conversion.
+    assert [(item.repo, item.filename) for item in FLUX3_FILES] == [
+        ("leejet/flux-3-image-klein-GGUF", "flux3-image-klein-Q4_K.gguf"),
+        ("black-forest-labs/flux-3-image-klein-comfy", "vae/flux2-vae.safetensors"),
+        (
+            "black-forest-labs/flux-3-image-klein-comfy",
+            "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+        ),
+        ("ausboss/FLUX-3-Image-Klein-Outpaint-LoRA", "flux-3-image-klein-outpaint.safetensors"),
     ]
 
 

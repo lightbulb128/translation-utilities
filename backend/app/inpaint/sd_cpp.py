@@ -1,8 +1,8 @@
 """RORem mixed and FLUX Klein models through a local stable-diffusion.cpp build.
 
-RORem/FLUX.2 use GGUF tiles; FLUX.3 uses the workflow's INT8 ConvRot components
-and outpaint LoRA on one reference crop. The CLI keeps Python free of a compiled
-binding; it loads weights per invocation, not persistently.
+RORem/FLUX.2 use GGUF tiles; FLUX.3 uses one reference crop through the GGUF
+transformer, FLUX.2 VAE, Qwen3-VL encoder and outpaint LoRA. The CLI keeps Python
+free of a compiled binding; it loads weights per invocation, not persistently.
 """
 
 from __future__ import annotations

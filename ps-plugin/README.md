@@ -35,8 +35,10 @@ Embed v3.
 
 1. Install the local-model dependencies if needed; `.\run.ps1 download_models`
    prefetches all five model bundles and the generative runtime (not the optional
-   prompt upsampler). FLUX.3 requires accepting the gated
-   `black-forest-labs/flux-3-image-klein-comfy` Hugging Face model license. See the root
+   prompt upsampler). FLUX.3 downloads its transformer from the ungated
+   `leejet/flux-3-image-klein-GGUF` repository and needs the gated
+   `black-forest-labs/flux-3-image-klein-comfy` license for its VAE and text
+   encoder. See the root
    [README](../README.md#local-text-removal-models-mask-filling) for model details.
 2. Start the sidecar — keep the window open while you work:
    ```powershell
@@ -84,10 +86,11 @@ and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
    | Expand scene prompt locally | FLUX.3 only, off by default; downloads/uses the optional prompt upsampler |
    | Fast solid fill for uniform areas | shared flat-color prefill, enabled by default; disable to force model processing of flat areas |
 
-   FLUX.3 uses INT8 ConvRot transformer/text encoder weights, the FLUX.2 VAE and
-   the AusBoss outpaint LoRA at 1.5. Describe the **finished scene**, not an edit
-   command. Selected pixels are gray in the reference; the model reconstructs the
-   crop, then only selected pixels are pasted back with colour correction.
+   FLUX.3 uses a Q4_K GGUF transformer, the INT8 ConvRot Qwen3-VL text encoder,
+   the FLUX.2 VAE and the AusBoss outpaint LoRA at 1.5. Describe the **finished
+   scene**, not an edit command. Selected pixels are gray in the reference; the
+   model reconstructs the crop, then only selected pixels are pasted back with
+   colour correction.
    Its local Q4_K_M prompt upsampler is optional and unloads before diffusion
    starts. Enabling it downloads an extra 5.63 GB language model, 0.92 GB vision
    projector, instructions and Windows Vulkan llama.cpp runtime on first use.

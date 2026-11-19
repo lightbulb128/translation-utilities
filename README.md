@@ -145,9 +145,10 @@ Inpainting, RORem, FLUX.2 Klein and FLUX.3 Image Klein, including their VAE/text
 encoders, FLUX.3's outpaint LoRA and the shared Windows CUDA stable-diffusion.cpp
 runtime. FLUX.3's prompt upsampler is optional, disabled by default and excluded
 from this prefetch; see the inpainting section below to download it explicitly.
-No additional Python inference package is needed. FLUX.3's transformer, text
-encoder and VAE require accepting the license on
-`black-forest-labs/flux-3-image-klein-comfy` on Hugging Face. This is a
+No additional Python inference package is needed. FLUX.3's text encoder and VAE
+require accepting the license on
+`black-forest-labs/flux-3-image-klein-comfy` on Hugging Face; its transformer is
+the ungated `leejet/flux-3-image-klein-GGUF` Q4_K conversion. This is a
 multi-GB download; it does not load models into RAM/VRAM or install packages.
 Re-running reuses downloaded files.
 It uses the same `.models/` paths and Hugging Face cache as inference; the optional
@@ -339,7 +340,7 @@ The backend can reconstruct artwork under a mask with five local models:
 | `aot` | direct | `mayocream/aot-inpainting` (23 MB) | fast, no prompt |
 | `rorem` | generative | RORem mixed SDXL Q4 (2 GB) + SDXL VAE/CLIP | manga-focused positive/negative prompts |
 | `flux2` | generative | FLUX.2 Klein 4B Q4 (2.6 GB) + Qwen3-4B + VAE | prompt-driven reconstruction |
-| `flux3` | generative | FLUX.3 Klein INT8 ConvRot + Qwen3-VL 4B INT8 ConvRot + FLUX.2 VAE + AusBoss Outpaint LoRA | AnyPaint-style reconstruction, LoRA 1.5, 16 steps; Hugging Face access/license applies |
+| `flux3` | generative | FLUX.3 Klein Q4_K GGUF + Qwen3-VL 4B INT8 ConvRot + FLUX.2 VAE + AusBoss Outpaint LoRA | AnyPaint-style reconstruction, LoRA 1.5, 16 steps; Hugging Face access/license applies to the VAE/text encoder |
 
 Direct models run in Torch; the three generative models run through a pinned
 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) CLI. Both
@@ -369,14 +370,19 @@ cd backend
 ```
 
 Model files live under `.models/inpaint/` (`VISION_MODEL_DIR` retargets the
-tree). FLUX.3 uses the gated
+tree). FLUX.3 uses the
+[`leejet/flux-3-image-klein-GGUF`](https://huggingface.co/leejet/flux-3-image-klein-GGUF)
+conversion of the transformer (`flux3-image-klein-Q4_K.gguf`; the ComfyUI
+`flux3-image-klein-int8-convrot.safetensors` single file is **not** readable by
+stable-diffusion.cpp and fails with `get sd version from file failed`), the gated
 [`black-forest-labs/flux-3-image-klein-comfy`](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy)
-repository (`diffusion_models/flux3-image-klein-int8-convrot.safetensors`,
-`text_encoders/qwen3vl_4b_int8_convrot.safetensors`, `vae/flux2-vae.safetensors`)
+text encoder and VAE (`text_encoders/qwen3vl_4b_int8_convrot.safetensors`,
+`vae/flux2-vae.safetensors`)
 and [`ausboss/FLUX-3-Image-Klein-Outpaint-LoRA`](https://huggingface.co/ausboss/FLUX-3-Image-Klein-Outpaint-LoRA).
 Accept the BFL repository's license and authenticate locally with Hugging Face
-before downloading. Existing GGUF FLUX.3 files are no longer used and can be
-removed manually; existing saved raster patches remain valid.
+before downloading. The older GGUF files from the retired recipe and the unused
+`diffusion_models/flux3-image-klein-int8-convrot.safetensors` can be removed
+manually; existing saved raster patches remain valid.
 The managed stable-diffusion.cpp runtime is a
 Windows CUDA 12 build in a versioned subdirectory of `.models/inpaint/sd-cpp/`;
 set `INPAINT_SD_CLI` to a local `sd-cli` binary on other platforms.
@@ -441,8 +447,9 @@ Uniform-area prefill still skips inference entirely. FLUX.2 and RORem prompt
 handling is unchanged. Disable **Fast solid fill** when comparing real model
 output. Import-cleanup cache keys cover the new recipe, weights, LoRA and optional
 upsampling setting; upsampler asset/runtime changes matter only when enabled.
-Real-model quality, INT8/LoRA execution and GPU performance still need validation
-on a machine with sufficient VRAM; automated checks use synthetic inference.
+Real-model quality still needs tuning on real pages; the pipeline now runs
+end-to-end on a 5070 Ti (about 28 s per 1 MP FLUX.3 crop at 16 steps), and
+automated tests use synthetic inference.
 
 ## Local text removal (Photoshop plugin)
 

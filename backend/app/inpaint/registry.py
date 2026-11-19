@@ -89,7 +89,7 @@ def model_options() -> list[ModelOption]:
         ),
         _option(
             FLUX3_ID,
-            "FLUX.3 Klein INT8 + Outpaint LoRA",
+            "FLUX.3 Klein Q4_K + Outpaint LoRA",
             runtime_ready and _has_modules("huggingface_hub"),
             runtime_ready and all(item.local_path().is_file() for item in FLUX3_FILES),
             False,
@@ -97,7 +97,7 @@ def model_options() -> list[ModelOption]:
             or (
                 None
                 if all(item.local_path().is_file() for item in FLUX3_FILES)
-                else "weights download on first run; accept the flux-3-image-klein-comfy license on Hugging Face"
+                else "weights download on first run; accept the flux-3-image-klein-comfy license on Hugging Face for the VAE and text encoder"
             ),
         ),
     ]

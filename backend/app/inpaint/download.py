@@ -1,9 +1,11 @@
 """Weight and runtime downloads for the inpainting models.
 
 The direct models are small Torch checkpoints. RORem/FLUX.2 use GGUF and FLUX.3
-uses INT8 ConvRot safetensors plus a LoRA through ``stable-diffusion.cpp``; its CLI is
-downloaded as a release archive instead of rebuilding it here. Nothing is
-imported or loaded until a caller explicitly downloads or runs a model.
+uses the sd.cpp author's GGUF conversion of the FLUX.3 transformer (the ComfyUI
+INT8 ConvRot single file is not readable by ``stable-diffusion.cpp``) plus the BFL
+VAE/text encoder and an outpaint LoRA; its CLI is downloaded as a release archive
+instead of rebuilding it here. Nothing is imported or loaded until a caller
+explicitly downloads or runs a model.
 """
 
 from __future__ import annotations
@@ -94,9 +96,9 @@ FLUX2_FILES = (
 
 FLUX3_FILES = (
     ModelFile(
-        "black-forest-labs/flux-3-image-klein-comfy",
-        "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
-        "FLUX.3 Image Klein INT8 ConvRot transformer",
+        "leejet/flux-3-image-klein-GGUF",
+        "flux3-image-klein-Q4_K.gguf",
+        "FLUX.3 Image Klein Q4_K transformer",
     ),
     ModelFile(
         "black-forest-labs/flux-3-image-klein-comfy",
