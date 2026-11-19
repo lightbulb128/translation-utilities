@@ -152,6 +152,7 @@ p {
   align-items: stretch;
   gap: 4px;
   margin-top: 8px;
+  min-width: 0;
   text-align: left;
 }
 
@@ -169,6 +170,8 @@ input,
 select,
 textarea {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 28px;
   box-sizing: border-box;
   background: #1e1e1e;
@@ -196,8 +199,14 @@ input[type="number"] {
   align-items: center;
   gap: 6px;
   margin-top: 8px;
+  min-width: 0;
   color: var(--muted);
   font-size: 11px;
+}
+
+.check-field span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .check-field input {
@@ -219,10 +228,12 @@ textarea {
 .row {
   display: flex;
   gap: 8px;
+  min-width: 0;
 }
 
 .row .field {
   flex: 1;
+  min-width: 0;
 }
 
 .log {
@@ -275,12 +286,20 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  width: 100%;
+  min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--line);
   padding: 14px;
   box-sizing: border-box;
+}
+
+.dialog > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .dialog.hidden {
@@ -289,10 +308,15 @@ textarea {
 
 .dialog__actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
   margin-top: auto;
   padding-top: 12px;
+}
+
+.dialog__actions .button {
+  max-width: 100%;
 }
 
 .selected {

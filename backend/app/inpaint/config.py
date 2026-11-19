@@ -22,6 +22,9 @@ FLUX3_CONTEXT = 160
 FLUX3_RESOLUTION = 1024
 FLUX3_RECIPE_VERSION = 3
 FLUX3_LORA_STRENGTH = 1.5
+FLUX3_STEPS = 16
+FLUX3_FLOW_SHIFT = 6.93
+FLUX2_STEPS = 4
 DEFAULT_FLUX_PROMPT = "Remove the text and reconstruct the artwork and background."
 DEFAULT_FLUX3_PROMPT = (
     "A clean manga illustration with continuous original line work and background, "

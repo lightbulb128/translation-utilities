@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from . import config
+from . import config, sd_server
 from .download import AOT, FLUX2_FILES, FLUX3_FILES, LAMA, ROREM_FILES
 from .pipeline import inpaint_region, inpaint_tiled
 
@@ -127,6 +127,8 @@ def status() -> dict:
             "prompt": config.DEFAULT_FLUX_PROMPT,
             "negativePrompt": config.DEFAULT_ROREM_NEGATIVE,
         },
+        # FLUX.2/FLUX.3 stay resident in a shared server between requests.
+        "runtime": sd_server.status(),
     }
 
 
@@ -156,11 +158,14 @@ def get_model(model_id: str):
 
 
 def unload(model_id: str | None = None) -> None:
+    """Release a model. ``None`` also frees the resident FLUX server."""
     with _lock:
         if model_id is None:
             _models.clear()
         else:
             _models.pop(model_id, None)
+    # Small models never share the FLUX server, so they must not evict it.
+    sd_server.unload(model_id)
 
 
 def remove_mask(

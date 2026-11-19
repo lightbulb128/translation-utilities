@@ -14,7 +14,8 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-19 (FLUX.3 transformer switched to the supported `leejet` Q4_K GGUF)
+Last updated: 2026-11-20 (FLUX.2/FLUX.3 kept resident in a shared sd-server;
+Translate region list fills the panel until a region is selected)
 
 ## What this is
 
@@ -85,8 +86,9 @@ backend/app/
                pipeline.py (512 px mask tiling + 128 px context, core-only
                compositing), torch_models.py (LaMa FFC and AOT ports),
                sd_cpp.py (RORem/FLUX.2/FLUX.3 through stable-diffusion.cpp),
+               sd_server.py (resident FLUX.2/FLUX.3 server, shared per machine),
                flux3.py (AnyPaint gray-reference crop + selection-bounded composite),
-               download.py (weights and the pinned sd-cli runtime)
+               download.py (weights and the pinned sd-cli/sd-server runtime)
   inpaint_api.py  /api/inpaint status, remove and unload routes
   workspace.py pages, project.json state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
@@ -499,8 +501,20 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   colour first (`flatFill`, default on), which keeps white balloons clean and
   avoids model seams.
   LaMa/AOT are direct Torch ports whose state-dict names match
-  `mayocream/lama-manga` and `mayocream/aot-inpainting`; RORem/FLUX.2/FLUX.3 run the
-  pinned stable-diffusion.cpp CLI (`INPAINT_SD_CLI` overrides the managed copy).
+  `mayocream/lama-manga` and `mayocream/aot-inpainting`; RORem runs the pinned
+  stable-diffusion.cpp CLI (`INPAINT_SD_CLI` overrides the managed copy).
+  **FLUX.2/FLUX.3 run on a resident `sd-server` instead** (`sd_server.py`): the
+  model is loaded once and stays in GPU memory, and `models/load` is a no-op
+  while that exact selection is active, so only a real model change reloads. The
+  server is shared by every Python process (app and Photoshop sidecar) through
+  `.models/inpaint/sd-cpp/server.json`; the process that started it stops it on
+  exit and a parent watchdog covers crashes. Never route LaMa/AOT/RORem through
+  it — loading another model would evict the resident FLUX weights, and small
+  models must never do that. Its `/sdcpp/v1/models/load` takes file ids from a
+  category tree (`.models/inpaint/sd-server/{diffusion_models,vae,text_encoders,loras}`,
+  hardlinks to the downloads), so new links only appear after
+  `/sdcpp/v1/models/refresh`; the API also rejects `<lora:...>` in prompts, which
+  is why the outpaint LoRA travels as a structured `lora` entry.
   On interactive terminals, `inpaint_tiled` shows an animated stderr progress bar
   for the active model and advances it as inference tiles finish; the CLI, API and
   Photoshop sidecar all use this shared path. Redirected output stays quiet.
@@ -610,6 +624,53 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- Step 4's Region editor scrolls as one panel until a region is selected. With
+  nothing selected the **Text regions** list renders every entry (no five-row
+  window) and the inspector itself scrolls; selecting a region collapses the list
+  back to its five-row window, scrolls that window to the selected entry and then
+  scrolls the inspector just enough to show the row under its sticky header (both
+  done by hand — `scrollIntoView` drags the outer panel too far). `Esc` clears the
+  selection (open dialogs keep their own `Esc`), which expands the list again.
+  Verified in the browser on the real 19-region page: 642 px list with no inner
+  scroll and a scrolling panel while unselected; selecting row 18 from the top
+  scrolls only the list; selecting row 12 while the panel sat on the editor brings
+  the row directly under the header with the editor below it; `Esc` restores the
+  full list and closes only the translation-prompt dialog when it is open.
+  Validation: `npx tsc -b`, `npx oxlint src` (pre-existing warnings only) and
+  `npm run build` pass.
+
+- FLUX.2 and FLUX.3 now run on a **resident `sd-server`** instead of a fresh
+  `sd-cli` process per request. `models/load` is a no-op while that selection is
+  resident, so the model is reloaded only when the other FLUX model is requested;
+  LaMa/AOT never touch the server and RORem keeps the one-shot CLI, so nothing
+  small can evict FLUX. One server is shared by every Python process (app and
+  Photoshop sidecar) through `.models/inpaint/sd-cpp/server.json` with a startup
+  lock, a parent watchdog and an atexit stop; `POST /api/inpaint/unload` without
+  a model stops it. Weights are exposed through a hardlinked category tree under
+  `.models/inpaint/sd-server/` (no extra disk) and published with a catalog
+  refresh; the outpaint LoRA moved from the `<lora:...>` prompt tag to the
+  structured `lora` field because the server API rejects prompt tags.
+  Measured here: FLUX.3 1 MP/16 steps 28.1 s → 23.9 s warm (27.1 s cold start),
+  FLUX.2 448² tile 3.8 s → 0.9 s, model switch 3.6 s, ≈3.8 GB VRAM held while
+  resident, LaMa between two FLUX calls left the resident model untouched.
+  A second process adopted the running server (same port, no respawn) and its
+  generation succeeded; stopping the owner reaped the server. `tests/conftest.py`
+  now keeps the whole suite off the real runtime unless a test opts in.
+  Validation: 407 backend tests pass; the only failures are the pre-existing
+  missing-`dev.ps1` launcher test and the Windows temp-file-lock flake in
+  `test_real_local_http_process_is_ready_authenticated_and_reaped` (also failing
+  on unmodified HEAD). 18 new tests cover selection/relinking, both payloads,
+  resident reuse, adoption, refresh, retry, failure/timeout, unload semantics and
+  the CLI fallback. Live Photoshop and real-page quality tuning remain open.
+
+- Photoshop's confirmation dialog now constrains flex items and form controls to
+  the panel width, hides accidental horizontal overflow, and wraps action buttons
+  when the panel is narrow. FLUX.3's selector label reflects its supported Q4_K
+  transformer. Verified at 475 px (the shared screenshot width), 320 px and
+  240 px: both dialog actions remain inside the viewport with no document-level
+  horizontal overflow. All 41 Photoshop plugin tests pass; live UXP rendering
+  remains unverified.
 
 - FLUX.3 loads the sd.cpp author's **Q4_K GGUF transformer**
   (`leejet/flux-3-image-klein-GGUF`) because the pinned stable-diffusion.cpp build
@@ -1221,8 +1282,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   when the login robot check blocks the dedicated handoff profile. The live Bilibili probe CLI is
   `python -m app.upload.probe`; a dummy-cookie check against the real `nav`
   endpoint returns `-101` and confirms the network/header path.
-- 316 collected backend tests (315 pass; the known missing `dev.ps1` launcher
-  test fails): launcher arguments/help, frontend build reuse/install/failure, model prefetch/cache/environment/
+- 408 collected backend tests (406 pass; the known missing `dev.ps1` launcher
+  test and a Windows temp-file-lock flake fail): launcher arguments/help, frontend build reuse/install/failure, model prefetch/cache/environment/
   failure handling, geometry, detection, generate/export, translation storage,
   LLM output validation, edit preservation, staleness, retries, cancellation,
   LabelPlus rendering and secret redaction, local vision registry/status,
@@ -1317,13 +1378,16 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   gitignored), which only installs through Creative Cloud on CC-managed
   Photoshop builds. Verify the imaging calls on a CMYK page — only grayscale and
   RGB documents have been exercised.
-- **Inpainting follow-ups**: a persistent stable-diffusion.cpp server to avoid
-  reloading RORem/FLUX.2 per 512 px tile, flat-region pre-fill for uniform
-  balloons (koharu's text-mask + polygon path), one sd-cli run for a whole mask
-  when it fits, and a UI/model selector in the browser. Tune FLUX.3 Q4_K output on
-  real pages (the residual smear over removed lettering) and verify the optional
-  Q4_K_M upsampler and higher quants, plus the tile-size dropdown in live
-  Photoshop. Keep FLUX.3 on the `leejet` GGUF: sd.cpp cannot load the ComfyUI
+- **Inpainting follow-ups**: RORem still starts a fresh CLI per 512 px tile, so
+  the resident server could cover it if it is ever worth evicting FLUX (today it
+  deliberately does not); flat-region pre-fill for uniform
+  balloons (koharu's text-mask + polygon path) is partly done, and one server job
+  per whole mask when it fits is still open, as is a UI/model selector in the
+  browser. An idle timeout for the resident server was declined on purpose — it
+  runs until `POST /api/inpaint/unload` or the owning process exits. Tune FLUX.3
+  Q4_K output on real pages (the residual smear over removed lettering) and verify
+  the optional Q4_K_M upsampler and higher quants, plus the tile-size dropdown in
+  live Photoshop. Keep FLUX.3 on the `leejet` GGUF: sd.cpp cannot load the ComfyUI
   int8-convrot single file.
 - **Perspective correction**: 4-point warp alongside angle+crop. `PageTransform` is
   versioned via `project.json`; add fields with defaults so saved state still loads.

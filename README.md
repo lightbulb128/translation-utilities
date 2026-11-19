@@ -343,8 +343,12 @@ The backend can reconstruct artwork under a mask with five local models:
 | `flux3` | generative | FLUX.3 Klein Q4_K GGUF + Qwen3-VL 4B INT8 ConvRot + FLUX.2 VAE + AusBoss Outpaint LoRA | AnyPaint-style reconstruction, LoRA 1.5, 16 steps; Hugging Face access/license applies to the VAE/text encoder |
 
 Direct models run in Torch; the three generative models run through a pinned
-[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) CLI. Both
-paths share selection-bounded compositing. Except for FLUX.3, connected mask regions are packed into 512 px
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) runtime.
+FLUX.2 and FLUX.3 use its **resident server** (`sd-server`): the model is loaded
+once and stays in GPU memory, and each request only reloads it when a different
+FLUX model is asked for. RORem keeps the one-shot CLI, and LaMa/AOT never touch
+the server, so no small model can evict a resident FLUX model. Both paths share
+selection-bounded compositing. Except for FLUX.3, connected mask regions are packed into 512 px
 cores by default with a 128 px context ring, and only masked pixels are written back.
 The Photoshop panel offers 256/512/768/1024 px cores (512 default, remembered);
 Embed v3 keeps 512 px. A full 512 px core feeds up to 768 x 768 pixels to FLUX,
@@ -388,13 +392,21 @@ Windows CUDA 12 build in a versioned subdirectory of `.models/inpaint/sd-cpp/`;
 set `INPAINT_SD_CLI` to a local `sd-cli` binary on other platforms.
 `VISION_DEVICE=cpu` forces CPU for the Torch models.
 
+Keep FLUX model swapping explicit: the resident server is shared, so switching to
+the other FLUX model unloads the first one, and `POST /api/inpaint/unload` with
+no `model` stops the server and frees its VRAM. The server indexes
+`.models/inpaint/sd-server/`, a category tree (`diffusion_models/`, `vae/`,
+`text_encoders/`, `loras/`) of hardlinks to the downloaded weights, so the
+downloads cost no extra disk; links are refreshed automatically when a weight
+file is replaced.
+
 ### API
 
 | Method | Route | Purpose |
 | ------ | ----- | ------- |
-| `GET` | `/api/inpaint/status` | model availability, downloads, device, defaults |
+| `GET` | `/api/inpaint/status` | model availability, downloads, device, defaults, and the resident FLUX server state (`runtime`) |
 | `POST` | `/api/inpaint/remove` | fill a mask, return a base64 PNG |
-| `POST` | `/api/inpaint/unload` | release one model (or every model) from memory |
+| `POST` | `/api/inpaint/unload` | release one model; with no `model`, also stop the resident FLUX server |
 
 `POST /api/inpaint/remove` accepts a base64 PNG `image`, a base64 grayscale
 `mask` (white = replace) and `model`, plus optional `prompt`, `negativePrompt`,
@@ -418,7 +430,8 @@ match the checkpoints, so no conversion step is needed. On CUDA they use bf16
 (FFT boundaries stay fp32 for LaMa), and fall back to fp32 on CPU. The generative
 RORem and FLUX.2 load from GGUF with the same split component layout koharu uses: RORem
 needs the SDXL version marker, VAE, CLIP-L and CLIP-G; FLUX.2 Klein needs the
-`flux2` VAE format, Qwen3 text encoder and `--offload-to-cpu`.
+`flux2` VAE format and the Qwen3 text encoder. The resident server keeps those
+weights on the GPU (`--offload-to-cpu` is used only on the one-shot CLI path).
 
 FLUX.3 follows the
 [LC Flux3 AnyPaint recipe](https://github.com/lonecatone23/ComfyUI_LC_MaskMaker_nodes/blob/1f32798b6be87f8d99fd4e1e89c13a191252ff61/lc_anypaint.py):

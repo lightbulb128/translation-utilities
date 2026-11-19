@@ -99,8 +99,12 @@ and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
 
 4. **Generate patch**. The dialog shows each step (availability → plan → read pixels
    → generate → place). First use may download weights; generative models can
-   take several minutes. Controls are disabled while the request runs; Cancel
-   closes the settings before generation, not an in-flight model run.
+   take several minutes. FLUX.2/FLUX.3 then stay loaded in GPU memory, so later
+   patches with the same model skip the reload; switching between the two FLUX
+   models reloads once, and LaMa/AOT never unload them. Controls are disabled
+   while the request runs; Cancel closes the settings before generation, not an
+   in-flight model run. To free that VRAM, stop the sidecar (or call
+   `POST /api/inpaint/unload` with an empty body).
 5. A layer named `Inpaint patch N` appears **directly above the layer you started
    from** (even inside a group), holding only the regenerated pixels inside the
    selection. Every other layer keeps the visibility it had. `Ctrl+Z` removes the

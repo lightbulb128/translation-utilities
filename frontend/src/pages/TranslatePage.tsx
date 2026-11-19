@@ -733,6 +733,14 @@ export function TranslatePage() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
+      if (event.key === 'Escape') {
+        // Open dialogs own Escape, and it still closes them.
+        if (target?.closest('[role="dialog"]')) return
+        if (!selectedId) return
+        event.preventDefault()
+        setSelectedId(null)
+        return
+      }
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
       const key = event.key.toLowerCase()
       if (key === 'q') {

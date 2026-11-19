@@ -1,8 +1,9 @@
 """RORem mixed and FLUX Klein models through a local stable-diffusion.cpp build.
 
-RORem/FLUX.2 use GGUF tiles; FLUX.3 uses one reference crop through the GGUF
-transformer, FLUX.2 VAE, Qwen3-VL encoder and outpaint LoRA. The CLI keeps Python
-free of a compiled binding; it loads weights per invocation, not persistently.
+FLUX.2/FLUX.3 run on the resident ``sd-server`` (see ``sd_server``) so their
+weights stay in GPU memory between requests; RORem keeps the one-shot CLI. Both
+paths keep the same crops, prompts and compositing. The CLI keeps Python free of
+a compiled binding; it loads weights per invocation, not persistently.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from . import config
+from . import config, sd_server
 from .download import FLUX2_FILES, FLUX3_FILES, ROREM_FILES, ensure_files, ensure_sd_cli
 
 _lock = threading.RLock()
@@ -34,11 +35,22 @@ class SdCppModel:
         self.kind = kind
 
     def ensure_ready(self) -> None:
+        if self._resident():
+            ensure_files(self._files())
+            return
         ensure_sd_cli()
         ensure_files(self._files())
 
+    def _resident(self) -> bool:
+        return self.kind in sd_server.SERVED and sd_server.available()
+
     def run(self, image: np.ndarray, mask: np.ndarray, options: dict[str, Any] | None = None):
         options = options or {}
+        if self._resident():
+            try:
+                return self._run_resident(image, mask, options)
+            except sd_server.SdServerError as exc:
+                raise InpaintRuntimeError(str(exc)) from exc
         executable = ensure_sd_cli()
         files = ensure_files(self._files())
         with _lock:
@@ -47,6 +59,12 @@ class SdCppModel:
             if self.kind == "flux3":
                 return self._run_flux3(executable, files, image, mask, options)
             return self._run_flux2(executable, files, image, mask, options)
+
+    def _run_resident(self, image, mask, options):
+        with _lock:
+            if self.kind == "flux3":
+                return self._served_flux3(image, mask, options)
+            return self._served_flux2(image, mask, options)
 
     def _files(self):
         return {
@@ -95,7 +113,7 @@ class SdCppModel:
         model_height = max(64, (height // 16) * 16)
         resized = cv2.resize(image, (model_width, model_height), interpolation=cv2.INTER_LANCZOS4)
         resized_mask = cv2.resize(mask, (model_width, model_height), interpolation=cv2.INTER_NEAREST)
-        steps = int(options.get("steps") or 4)
+        steps = int(options.get("steps") or config.FLUX2_STEPS)
         strength = float(options.get("strength") or 0.8)
         if strength < 1.0:
             effective = steps - math.floor(steps * (1.0 - strength))
@@ -129,16 +147,15 @@ class SdCppModel:
         result[selected] = generated[selected]
         return result
 
-    def _run_flux3(self, executable, files, image, mask, options):
-        from . import flux3
-
+    @staticmethod
+    def _check_flux3(options):
         if options.get("strength") not in (None, 1, 1.0):
             raise ValueError("FLUX.3 AnyPaint requires full denoising (strength 1)")
         if options.get("guidanceScale") not in (None, 1, 1.0):
             raise ValueError("FLUX.3 AnyPaint requires CFG 1")
-        crop = flux3.prepare(image, mask)
-        if crop is None:
-            return image.copy()
+
+    def _flux3_scene(self, crop, options) -> str:
+        """Instruction plus scene text, optionally expanded by the upsampler."""
         prompt = str(options.get("prompt") or config.DEFAULT_FLUX3_PROMPT).replace("\x00", "")
         if options.get("upsamplePrompt", False):
             from .upsample import upsample
@@ -147,11 +164,45 @@ class SdCppModel:
                 prompt = upsample(crop.source, prompt, float(options.get("timeout") or 1800))
             except (RuntimeError, OSError, ValueError) as exc:
                 raise InpaintRuntimeError(f"FLUX.3 prompt upsampling failed: {exc}") from exc
-        transformer, vae, text_encoder, lora = files
-        prompt = (
-            f"{config.FLUX3_INSTRUCTION} Scene: {prompt} "
-            f"<lora:{lora.stem}:{config.FLUX3_LORA_STRENGTH}>"
+        return f"{config.FLUX3_INSTRUCTION} Scene: {prompt}"
+
+    def _served_flux3(self, image, mask, options):
+        from . import flux3
+
+        self._check_flux3(options)
+        crop = flux3.prepare(image, mask)
+        if crop is None:
+            return image.copy()
+        prompt = self._flux3_scene(crop, options)
+        generated = sd_server.generate("flux3", crop.reference, None, prompt, options)
+        return flux3.composite(image, crop, generated)
+
+    def _served_flux2(self, image, mask, options):
+        height, width = image.shape[:2]
+        model_width = max(64, (width // 16) * 16)
+        model_height = max(64, (height // 16) * 16)
+        resized = cv2.resize(image, (model_width, model_height), interpolation=cv2.INTER_LANCZOS4)
+        resized_mask = cv2.resize(mask, (model_width, model_height), interpolation=cv2.INTER_NEAREST)
+        prompt = str(options.get("prompt") or config.DEFAULT_FLUX_PROMPT).replace("\x00", "")
+        generated = sd_server.generate("flux2", resized, resized_mask, prompt, options)
+        generated = cv2.resize(
+            generated, (image.shape[1], image.shape[0]), interpolation=cv2.INTER_LANCZOS4
         )
+        result = image.copy()
+        selected = mask >= 127
+        result[selected] = generated[selected]
+        return result
+
+    def _run_flux3(self, executable, files, image, mask, options):
+        from . import flux3
+
+        self._check_flux3(options)
+        crop = flux3.prepare(image, mask)
+        if crop is None:
+            return image.copy()
+        prompt = self._flux3_scene(crop, options)
+        transformer, vae, text_encoder, lora = files
+        prompt = f"{prompt} <lora:{lora.stem}:{config.FLUX3_LORA_STRENGTH}>"
         options = {**options, "prompt": prompt}
         model_height, model_width = crop.reference.shape[:2]
         args = [
@@ -166,11 +217,11 @@ class SdCppModel:
             "--prompt", prompt,
             "--width", str(model_width),
             "--height", str(model_height),
-            "--steps", str(int(options.get("steps") or 16)),
+            "--steps", str(int(options.get("steps") or config.FLUX3_STEPS)),
             "--cfg-scale", "1.0",
             "--sampling-method", "euler",
             "--scheduler", "simple",
-            "--flow-shift", "6.93",
+            "--flow-shift", str(config.FLUX3_FLOW_SHIFT),
             "--offload-to-cpu",
             "--seed", str(int(options.get("seed") if options.get("seed") is not None else -1)),
         ]

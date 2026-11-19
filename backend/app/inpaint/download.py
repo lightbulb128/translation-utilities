@@ -241,6 +241,16 @@ def ensure_sd_cli() -> Path:
     return installed
 
 
+def ensure_sd_server() -> Path | None:
+    """The ``sd-server`` binary shipped next to the pinned ``sd-cli``, when present."""
+    cli = config.sd_cli_path()
+    if cli is None:
+        return None
+    name = "sd-server.exe" if os.name == "nt" else "sd-server"
+    candidate = cli.with_name(name)
+    return candidate if candidate.is_file() else None
+
+
 def _download(url: str, target: Path) -> None:
     import httpx
 

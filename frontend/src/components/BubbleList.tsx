@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
 import type { TranslateBubble } from '../api'
 
@@ -10,9 +11,52 @@ type Props = {
   onDelete: () => void
 }
 
+/** Nearest ancestor that actually scrolls, i.e. the inspector's scroll container. */
+function scrollParent(element: HTMLElement): HTMLElement | null {
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const overflowY = getComputedStyle(node).overflowY
+    if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight) {
+      return node
+    }
+  }
+  return null
+}
+
 export function BubbleList({ bubbles, selectedId, onSelect, onMove, onAdd, onDelete }: Props) {
   const ordered = [...bubbles].sort((a, b) => a.order - b.order)
   const selectedIndex = ordered.findIndex((bubble) => bubble.id === selectedId)
+  // Without a selection the whole inspector scrolls, so the list grows to its full
+  // length; only a selected region keeps the five-row window above the editor.
+  const listClass =
+    selectedIndex >= 0 ? 'max-h-40 space-y-1 overflow-y-auto pr-1' : 'space-y-1'
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const rows = useRef<Record<string, HTMLDivElement | null>>({})
+
+  useEffect(() => {
+    const list = listRef.current
+    const row = selectedId ? rows.current[selectedId] : null
+    if (!list || !row) return
+    // The canvas can select a region outside the five-row window, so scroll the
+    // list to it first (never `scrollIntoView`: that also moves the panel).
+    if (list.scrollHeight > list.clientHeight) {
+      const rowBox = row.getBoundingClientRect()
+      const listBox = list.getBoundingClientRect()
+      if (rowBox.top < listBox.top) list.scrollTop += rowBox.top - listBox.top
+      else if (rowBox.bottom > listBox.bottom) list.scrollTop += rowBox.bottom - listBox.bottom
+    }
+    // Then reveal the row in the inspector, whose sticky header covers its top edge.
+    const panel = scrollParent(list)
+    if (!panel) return
+    const rowBox = row.getBoundingClientRect()
+    const panelBox = panel.getBoundingClientRect()
+    const header = panel.firstElementChild
+    const top =
+      header instanceof HTMLElement && getComputedStyle(header).position === 'sticky'
+        ? Math.max(panelBox.top, header.getBoundingClientRect().bottom)
+        : panelBox.top
+    if (rowBox.top < top) panel.scrollTop -= top - rowBox.top
+    else if (rowBox.bottom > panelBox.bottom) panel.scrollTop += rowBox.bottom - panelBox.bottom
+  }, [selectedId])
 
   return (
     <section className="border-b border-ink-800 px-4 py-3">
@@ -41,13 +85,16 @@ export function BubbleList({ bubbles, selectedId, onSelect, onMove, onAdd, onDel
       </div>
 
       {ordered.length ? (
-        <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
+        <div ref={listRef} className={listClass}>
           {ordered.map((bubble, index) => {
             const active = bubble.id === selectedId
             const preview = bubble.text || bubble.translation || 'Empty annotation'
             return (
               <div
                 key={bubble.id}
+                ref={(element) => {
+                  rows.current[bubble.id] = element
+                }}
                 className={`flex items-center gap-1 rounded border px-1.5 py-1 ${
                   active ? 'border-accent-500/60 bg-accent-500/10' : 'border-transparent hover:bg-ink-850'
                 }`}
