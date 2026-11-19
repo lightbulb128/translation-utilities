@@ -142,13 +142,12 @@ The local models are optional: install them once with
 
 The download command fetches all three vision/OCR models plus LaMa Manga, AOT
 Inpainting, RORem, FLUX.2 Klein and FLUX.3 Image Klein, including their VAE/text
-encoders and the shared Windows CUDA stable-diffusion.cpp runtime. FLUX.3's
-specialized prompt upsampler is included too: Q4_K_M Qwen3.5-9B fine-tune
-(5.63 GB), F16 vision projector (0.92 GB), editing instructions, and a pinned
-Windows Vulkan llama.cpp runtime. No additional Python inference package is needed.
-FLUX.3's
-autoencoder is gated by Black Forest Labs on Hugging Face; accept its model
-license before downloading. This is a
+encoders, FLUX.3's outpaint LoRA and the shared Windows CUDA stable-diffusion.cpp
+runtime. FLUX.3's prompt upsampler is optional, disabled by default and excluded
+from this prefetch; see the inpainting section below to download it explicitly.
+No additional Python inference package is needed. FLUX.3's transformer, text
+encoder and VAE require accepting the license on
+`black-forest-labs/flux-3-image-klein-comfy` on Hugging Face. This is a
 multi-GB download; it does not load models into RAM/VRAM or install packages.
 Re-running reuses downloaded files.
 It uses the same `.models/` paths and Hugging Face cache as inference; the optional
@@ -340,18 +339,20 @@ The backend can reconstruct artwork under a mask with five local models:
 | `aot` | direct | `mayocream/aot-inpainting` (23 MB) | fast, no prompt |
 | `rorem` | generative | RORem mixed SDXL Q4 (2 GB) + SDXL VAE/CLIP | manga-focused positive/negative prompts |
 | `flux2` | generative | FLUX.2 Klein 4B Q4 (2.6 GB) + Qwen3-4B + VAE | prompt-driven reconstruction |
-| `flux3` | generative | FLUX.3 Image Klein Q4_K (3.5 GB) + Qwen3-VL Q4 + VAE | 16-step image editing; Hugging Face model access/license applies |
+| `flux3` | generative | FLUX.3 Klein INT8 ConvRot + Qwen3-VL 4B INT8 ConvRot + FLUX.2 VAE + AusBoss Outpaint LoRA | AnyPaint-style reconstruction, LoRA 1.5, 16 steps; Hugging Face access/license applies |
 
 Direct models run in Torch; the three generative models run through a pinned
 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) CLI. Both
-paths use the same tiling contract: connected mask regions are packed into 512 px
+paths share selection-bounded compositing. Except for FLUX.3, connected mask regions are packed into 512 px
 cores by default with a 128 px context ring, and only masked pixels are written back.
 The Photoshop panel offers 256/512/768/1024 px cores (512 default, remembered);
 Embed v3 keeps 512 px. A full 512 px core feeds up to 768 x 768 pixels to FLUX,
 while a 1024 px core feeds up to 1280 x 1280. Small selections are not padded
 to the maximum tile size. Larger tiles can reduce tile count but need more
 memory and computation per tile. RORem still resizes each crop to its separate
-512/1024 model-resolution setting.
+512/1024 model-resolution setting. FLUX.3 uses one mask bounding-box crop with
+160 px context, aspect-preserving scaling to about 1 MP, and no core tiling;
+its tile-size control is disabled in Photoshop.
 
 ### Install and download
 
@@ -364,12 +365,19 @@ cd backend
 ..\.venv\Scripts\python.exe -m app.inpaint --status
 ..\.venv\Scripts\python.exe -m app.inpaint --model lama --download
 ..\.venv\Scripts\python.exe -m app.inpaint --all --download   # includes all three generative models
+..\.venv\Scripts\python.exe -m app.inpaint --model flux3 --download --upsample-prompt  # optional extra models/runtime
 ```
 
 Model files live under `.models/inpaint/` (`VISION_MODEL_DIR` retargets the
-tree). FLUX.3 weights use the public `leejet` GGUF and Qwen3-VL repositories;
-its VAE comes from the gated Black Forest Labs model, so accept its Hugging Face
-license before downloading. The managed stable-diffusion.cpp runtime is a
+tree). FLUX.3 uses the gated
+[`black-forest-labs/flux-3-image-klein-comfy`](https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy)
+repository (`diffusion_models/flux3-image-klein-int8-convrot.safetensors`,
+`text_encoders/qwen3vl_4b_int8_convrot.safetensors`, `vae/flux2-vae.safetensors`)
+and [`ausboss/FLUX-3-Image-Klein-Outpaint-LoRA`](https://huggingface.co/ausboss/FLUX-3-Image-Klein-Outpaint-LoRA).
+Accept the BFL repository's license and authenticate locally with Hugging Face
+before downloading. Existing GGUF FLUX.3 files are no longer used and can be
+removed manually; existing saved raster patches remain valid.
+The managed stable-diffusion.cpp runtime is a
 Windows CUDA 12 build in a versioned subdirectory of `.models/inpaint/sd-cpp/`;
 set `INPAINT_SD_CLI` to a local `sd-cli` binary on other platforms.
 `VISION_DEVICE=cpu` forces CPU for the Torch models.
@@ -385,7 +393,10 @@ set `INPAINT_SD_CLI` to a local `sd-cli` binary on other platforms.
 `POST /api/inpaint/remove` accepts a base64 PNG `image`, a base64 grayscale
 `mask` (white = replace) and `model`, plus optional `prompt`, `negativePrompt`,
 `steps`, `guidanceScale`, `strength`, `resolution` (RORem 512/1024), `seed`,
-`tileSize`, `tileContext`, `flatFill` and `timeout`. Image and mask must have the
+`tileSize`, `tileContext`, `flatFill`, `upsamplePrompt` (FLUX.3 only, default false)
+and `timeout`. FLUX.3 requires full denoising and CFG 1; incompatible explicit
+`strength`/`guidanceScale` values are rejected. Its crop resolution/context are
+recipe-owned, not the generic tile settings. Image and mask must have the
 same dimensions. `flatFill` (default true) replaces a mask component with its
 surrounding median colour when that ring is flat, which keeps white balloons
 clean and skips model inference for them. The CLI runs the same code path:
@@ -399,25 +410,39 @@ clean and skips model inference for them. The CLI runs the same code path:
 LaMa and AOT load the published safetensors directly; their PyTorch module names
 match the checkpoints, so no conversion step is needed. On CUDA they use bf16
 (FFT boundaries stay fp32 for LaMa), and fall back to fp32 on CPU. The generative
-models load from GGUF with the same split component layout koharu uses: RORem
+RORem and FLUX.2 load from GGUF with the same split component layout koharu uses: RORem
 needs the SDXL version marker, VAE, CLIP-L and CLIP-G; FLUX.2 Klein needs the
-`flux2` VAE format, Qwen3 text encoder and `--offload-to-cpu`. FLUX.3 Image
-Klein uses the FLUX.3 transformer, `ae.safetensors`, Qwen3-VL 4B, the `flux2`
-reference-image preset, discrete scheduler, 16 steps and CFG 1.
+`flux2` VAE format, Qwen3 text encoder and `--offload-to-cpu`.
 
-FLUX.3 always expands the user/default instruction before each actual inference
-tile, using BFL's specialized
+FLUX.3 follows the
+[LC Flux3 AnyPaint recipe](https://github.com/lonecatone23/ComfyUI_LC_MaskMaker_nodes/blob/1f32798b6be87f8d99fd4e1e89c13a191252ff61/lc_anypaint.py):
+the reference crop has selected pixels replaced with `#808080`, the outpaint
+instruction prefixes a description of the **finished scene**, and the LoRA is
+applied at runtime at strength 1.5. Euler/simple sampling, flow shift 6.93, 16
+steps and CFG 1 reconstruct the whole crop from noise with no per-step mask.
+The backend corrects median colour drift using the surrounding ring and pastes
+only selected pixels. Unlike AnyPaint's outward soft halo, context and holes in
+the selection remain byte-for-byte unchanged; no inward blend reintroduces old
+lettering. This is not a claim of pixel parity with ComfyUI.
+
+The editor and import review offer a scene prompt, a seed, and **Expand scene
+prompt locally**, off by default. Optional expansion uses BFL's specialized
 [prompt upsampler](https://huggingface.co/black-forest-labs/flux-3-image-klein-pup)
 in the [Q4_K_M GGUF conversion](https://huggingface.co/rekuen/flux-3-image-klein-pup-GGUF).
 It sees the reference crop, uses the official editing system prompt with thinking
 disabled and greedy decoding, and stops before diffusion loads so the models do
 not occupy VRAM together. The pinned Windows Vulkan runtime uses GPU offloading
-automatically; it is separate from the CUDA diffusion runtime. This adds latency
-per tile, including model loading. Empty/truncated captions, runtime failures and
-timeouts fail the operation explicitly; there is no raw-prompt fallback or off switch.
+automatically; it is separate from the CUDA diffusion runtime. Its weights
+(5.63 GB language model plus 0.92 GB projector), instructions and runtime download
+only when explicitly prefetched or enabled on first use. This adds latency,
+including model loading. Empty/truncated captions, runtime failures and
+timeouts fail the operation explicitly; there is no silent raw-prompt fallback.
 Uniform-area prefill still skips inference entirely. FLUX.2 and RORem prompt
-handling is unchanged. Embed v3 needs no new UI/settings; import-cleanup cache
-keys include upsampler assets and runtime/version stamps.
+handling is unchanged. Disable **Fast solid fill** when comparing real model
+output. Import-cleanup cache keys cover the new recipe, weights, LoRA and optional
+upsampling setting; upsampler asset/runtime changes matter only when enabled.
+Real-model quality, INT8/LoRA execution and GPU performance still need validation
+on a machine with sufficient VRAM; automated checks use synthetic inference.
 
 ## Local text removal (Photoshop plugin)
 
@@ -872,7 +897,7 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | POST | `/api/embed3/pages/{id}/selection` | `{selection}` → tinted overlay URL and coverage |
 | GET | `/api/embed3/pages/{id}/selection/{hash}.png` | cached selection overlay |
 | POST | `/api/embed3/pages/{id}/fill` | `{color, selection?}` → append a raster fill |
-| POST | `/api/embed3/pages/{id}/fill-model` | `{model, selection?, seed?, prompt?, flatFill?}` → queue a local-model fill and store its patch |
+| POST | `/api/embed3/pages/{id}/fill-model` | `{model, selection?, seed?, prompt?, flatFill?, upsamplePrompt?}` → queue a local-model fill and store its patch |
 | POST | `/api/embed3/pages/{id}/erase` | `{points, radius}` → append an erase stroke that restores the source pixels |
 | GET | `/api/embed3/pages/{id}/raster-overlay?size=` | tinted PNG of the pixels the raster layer covers (erase tool) |
 | GET | `/api/embed3/fonts` | fonts found under `.fonts/`, their subfolder category and features |

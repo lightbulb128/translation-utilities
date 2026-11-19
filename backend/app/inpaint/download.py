@@ -1,7 +1,7 @@
 """Weight and runtime downloads for the inpainting models.
 
-The direct models are small Torch checkpoints. RORem and both FLUX Klein models
-are GGUF diffusion models and run through ``stable-diffusion.cpp``; its CLI is
+The direct models are small Torch checkpoints. RORem/FLUX.2 use GGUF and FLUX.3
+uses INT8 ConvRot safetensors plus a LoRA through ``stable-diffusion.cpp``; its CLI is
 downloaded as a release archive instead of rebuilding it here. Nothing is
 imported or loaded until a caller explicitly downloads or runs a model.
 """
@@ -94,19 +94,24 @@ FLUX2_FILES = (
 
 FLUX3_FILES = (
     ModelFile(
-        "leejet/flux-3-image-klein-GGUF",
-        "flux3-image-klein-Q4_K.gguf",
-        "FLUX.3 Image Klein transformer",
+        "black-forest-labs/flux-3-image-klein-comfy",
+        "diffusion_models/flux3-image-klein-int8-convrot.safetensors",
+        "FLUX.3 Image Klein INT8 ConvRot transformer",
     ),
     ModelFile(
-        "black-forest-labs/flux-3-image-klein",
-        "ae.safetensors",
-        "FLUX.3 Image Klein VAE",
+        "black-forest-labs/flux-3-image-klein-comfy",
+        "vae/flux2-vae.safetensors",
+        "FLUX.2 VAE for FLUX.3 Image Klein",
     ),
     ModelFile(
-        "Qwen/Qwen3-VL-4B-Instruct-GGUF",
-        "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
-        "FLUX.3 Image Klein text encoder",
+        "black-forest-labs/flux-3-image-klein-comfy",
+        "text_encoders/qwen3vl_4b_int8_convrot.safetensors",
+        "FLUX.3 Qwen3-VL 4B INT8 ConvRot text encoder",
+    ),
+    ModelFile(
+        "ausboss/FLUX-3-Image-Klein-Outpaint-LoRA",
+        "flux-3-image-klein-outpaint.safetensors",
+        "FLUX.3 Image Klein Outpaint LoRA",
     ),
 )
 
@@ -256,7 +261,10 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def download(models: tuple[str, ...] = ("lama", "aot", "rorem", "flux2", "flux3")) -> None:
+def download(
+    models: tuple[str, ...] = ("lama", "aot", "rorem", "flux2", "flux3"),
+    *, upsample_prompt: bool = False,
+) -> None:
     if "lama" in models:
         print("LaMa Manga:", ensure_file(LAMA), flush=True)
     if "aot" in models:
@@ -270,6 +278,9 @@ def download(models: tuple[str, ...] = ("lama", "aot", "rorem", "flux2", "flux3"
         for path in ensure_files(FLUX2_FILES):
             print("FLUX.2 Klein:", path, flush=True)
     if "flux3" in models:
-        for path in ensure_files((*FLUX3_FILES, *FLUX3_PUP_FILES)):
+        for path in ensure_files(FLUX3_FILES):
             print("FLUX.3 Image Klein:", path, flush=True)
-        print("FLUX.3 prompt upsampler runtime:", ensure_pup_runtime(), flush=True)
+        if upsample_prompt:
+            for path in ensure_files(FLUX3_PUP_FILES):
+                print("FLUX.3 prompt upsampler:", path, flush=True)
+            print("FLUX.3 prompt upsampler runtime:", ensure_pup_runtime(), flush=True)

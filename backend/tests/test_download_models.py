@@ -15,7 +15,6 @@ INPAINT_FILES = (
     *inpaint_download.ROREM_FILES,
     *inpaint_download.FLUX2_FILES,
     *inpaint_download.FLUX3_FILES,
-    *inpaint_download.FLUX3_PUP_FILES,
 )
 
 

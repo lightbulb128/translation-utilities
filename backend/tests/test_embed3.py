@@ -517,10 +517,11 @@ def _available_models(monkeypatch: pytest.MonkeyPatch, *, available: bool = True
         inpaint_registry, "model_options",
         lambda: [
             inpaint_registry.ModelOption(
-                id="lama", label="LaMa Manga", available=available,
-                downloaded=available, loaded=False, generative=False,
+                id=model, label=model, available=available,
+                downloaded=available, loaded=False, generative=model == "flux3",
                 detail=None if available else "missing weights",
             )
+            for model in ("lama", "flux3")
         ],
     )
 
@@ -616,22 +617,30 @@ def test_model_fill_stores_a_patch_and_replay_needs_no_inference(
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("model, upsample_prompt", [("lama", False), ("flux3", False), ("flux3", True)])
 def test_api_model_fill_erase_and_raster_overlay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str, upsample_prompt: bool,
 ) -> None:
     store = make_store(tmp_path)
     monkeypatch.setitem(main._state, "workspace", Workspace(tmp_path))
     _available_models(monkeypatch)
-    monkeypatch.setattr(
-        inpaint_registry, "remove_mask",
-        lambda image, mask, model, options: np.full_like(image, 200),
-    )
+    options_seen = []
+
+    def infer(image, mask, model_id, options):
+        options_seen.append(options)
+        assert model_id == model
+        return np.full_like(image, 200)
+
+    monkeypatch.setattr(inpaint_registry, "remove_mask", infer)
     client = TestClient(main.app)
 
     selection = [{"kind": "rect", "x": 60, "y": 60, "w": 60, "h": 60}]
     started = client.post(
         "/api/embed3/pages/01/fill-model",
-        json={"model": "lama", "selection": selection, "seed": 3},
+        json={
+            "model": model, "selection": selection, "seed": 3,
+            "prompt": "clean wall", "upsamplePrompt": upsample_prompt,
+        },
     )
     assert started.status_code == 200, started.text
     job_id = started.json()["id"]
@@ -644,7 +653,9 @@ def test_api_model_fill_erase_and_raster_overlay(
 
     document = client.get("/api/embed3/pages/01").json()
     assert len(document["fills"]) == 1
-    assert document["fills"][0]["patch"]["model"] == "lama"
+    assert document["fills"][0]["patch"]["model"] == model
+    assert options_seen[0]["upsamplePrompt"] is upsample_prompt
+    assert options_seen[0]["prompt"] == "clean wall"
     assert [
         (op["kind"], op["x"], op["y"], op["w"], op["h"]) for op in document["selection"]
     ] == [("rect", 60, 60, 60, 60)]

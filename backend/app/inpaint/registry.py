@@ -10,8 +10,8 @@ from typing import Any
 import numpy as np
 
 from . import config
-from .download import AOT, FLUX2_FILES, FLUX3_FILES, FLUX3_PUP_FILES, LAMA, ROREM_FILES
-from .pipeline import inpaint_tiled
+from .download import AOT, FLUX2_FILES, FLUX3_FILES, LAMA, ROREM_FILES
+from .pipeline import inpaint_region, inpaint_tiled
 
 LAMA_ID = "lama"
 AOT_ID = "aot"
@@ -89,17 +89,15 @@ def model_options() -> list[ModelOption]:
         ),
         _option(
             FLUX3_ID,
-            "FLUX.3 Image Klein (generative)",
-            runtime_ready and config.pup_cli_path() is not None and _has_modules("huggingface_hub"),
-            runtime_ready and config.pup_cli_path() is not None
-            and all(item.local_path().is_file() for item in (*FLUX3_FILES, *FLUX3_PUP_FILES)),
+            "FLUX.3 Klein INT8 + Outpaint LoRA",
+            runtime_ready and _has_modules("huggingface_hub"),
+            runtime_ready and all(item.local_path().is_file() for item in FLUX3_FILES),
             False,
             _runtime_detail()
-            or (None if config.pup_cli_path() else "run run.ps1 download_models to install the FLUX.3 prompt upsampler")
             or (
                 None
-                if all(item.local_path().is_file() for item in (*FLUX3_FILES, *FLUX3_PUP_FILES))
-                else "weights download on first run"
+                if all(item.local_path().is_file() for item in FLUX3_FILES)
+                else "weights download on first run; accept the flux-3-image-klein-comfy license on Hugging Face"
             ),
         ),
     ]
@@ -173,6 +171,11 @@ def remove_mask(
 ) -> np.ndarray:
     model = get_model(model_id)
     options = options or {}
+    if model_id == FLUX3_ID:
+        return inpaint_region(
+            image, mask, lambda crop, selected: model.run(crop, selected, options),
+            bool(options.get("flatFill", True)), progress_label="FLUX.3",
+        )
     return inpaint_tiled(
         image,
         mask,

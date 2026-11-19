@@ -94,6 +94,7 @@
       prompt: !legacy && typeof stored.prompt === "string" ? stored.prompt : "",
       seed: !legacy && Number.isInteger(stored.seed) && stored.seed >= 0 && stored.seed <= 2147483647 ? stored.seed : 0,
       flatFill: stored.flatFill !== false,
+      upsamplePrompt: !legacy && stored.upsamplePrompt === true,
       tileSize: TILE_SIZES.indexOf(stored.tileSize) >= 0 ? stored.tileSize : 512,
     };
   }
@@ -219,7 +220,7 @@
       const base = candidates[i];
       try {
         const body = await request("/api/patch/health", undefined, HEALTH_TIMEOUT, base);
-        if (!body || body.engine !== "local-inpaint" || body.protocolVersion !== 3 || !Array.isArray(body.models)) {
+        if (!body || body.engine !== "local-inpaint" || body.protocolVersion !== 4 || !Array.isArray(body.models)) {
           throw new Error("This is an old or incompatible sidecar. Restart it with ps-plugin\\start-server.ps1.");
         }
         if (base !== current) {
@@ -404,6 +405,14 @@
     ["model", "padding", "feather", "source", "flat-fill", "tile-size"].forEach(function (id) {
       $(id).disabled = state.busy;
     });
+    $("tile-size").disabled = state.busy || model === "flux3";
+    $("upsample-field").classList.toggle("hidden", model !== "flux3");
+    $("upsample-prompt").disabled = state.busy || model !== "flux3";
+    $("prompt-label").textContent = model === "flux3"
+      ? "Finished scene (empty uses model default)" : "Prompt (empty uses model default)";
+    $("tile-hint").textContent = model === "flux3"
+      ? "FLUX.3 uses one mask crop at about 1 MP with 160 px context, not tiled cores."
+      : "Adds up to 128 px context per side. Larger tiles use more memory.";
     $("prompt-field").classList.toggle("hidden", !generative);
     $("seed-field").classList.toggle("hidden", !generative);
     $("prompt").disabled = state.busy || !generative;
@@ -464,6 +473,7 @@
     $("prompt").value = settings.prompt;
     $("seed").value = String(settings.seed);
     $("flat-fill").checked = settings.flatFill;
+    $("upsample-prompt").checked = settings.upsamplePrompt;
     $("tile-size").value = String(settings.tileSize);
     updateModelControls();
     setDialogStatus("");
@@ -491,6 +501,7 @@
       model: model,
       seed: generativeModel(model) ? seed : 0,
       flatFill: $("flat-fill").checked,
+      upsamplePrompt: model === "flux3" && $("upsample-prompt").checked,
       tileSize: tileSize,
     };
     saveSettings(settings);
@@ -745,6 +756,7 @@
           pageWidth: Math.round(doc.width),
           pageHeight: Math.round(doc.height),
           padding: settings.padding / 100,
+          model: settings.model,
         },
         PLAN_TIMEOUT
       );
@@ -771,6 +783,7 @@
       }
       const channels = shot.components >= 3 ? 3 : 1;
       const pixels = dropAlpha(shot.bytes, shot.components, channels);
+      const inferenceMask = settings.model === "flux3" ? shapeAlpha(shot, plan.inner, 0) : null;
 
       setDialogStatus("Generating with " + option.label + "… First use may download weights; generative models can take several minutes.");
       const started = Date.now();
@@ -784,10 +797,12 @@
           inner: inner,
           channels: channels,
           image: encodeBase64(pixels),
+          mask: inferenceMask ? encodeBase64(inferenceMask) : null,
           model: settings.model,
           prompt: generativeModel(settings.model) ? settings.prompt : "",
           seed: settings.seed,
           flatFill: settings.flatFill,
+          upsamplePrompt: settings.upsamplePrompt,
           tileSize: settings.tileSize,
         },
         REMOVE_TIMEOUT

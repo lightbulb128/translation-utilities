@@ -1053,14 +1053,40 @@ def test_review_changed_model_stamp_invalidates_only_that_cached_result(tmp_path
     store, result = outside_proposal(tmp_path)
     choice = Embed3ImportChoice(id=result.entries[0].id, useAnalysis=False, cleanupMode="lama")
     monkeypatch.setattr(inpaint_registry, "remove_mask", lambda image, *args: image.copy())
-    monkeypatch.setattr(review_module, "_model_stamp", lambda model: ["v1", model])
+    monkeypatch.setattr(review_module, "_model_stamp", lambda model, upsample=False: ["v1", model])
     review = ImportReview(store)
     review.generate("01", result.token, [choice], False, Job("test"))
     assert review.preview("01", result.token, [choice], True).states[0].status == "ready"
-    monkeypatch.setattr(review_module, "_model_stamp", lambda model: ["v2", model])
+    monkeypatch.setattr(review_module, "_model_stamp", lambda model, upsample=False: ["v2", model])
     assert review.preview("01", result.token, [choice], True).states[0].status == "pending"
-    monkeypatch.setattr(review_module, "_model_stamp", lambda model: ["v1", model])
+    monkeypatch.setattr(review_module, "_model_stamp", lambda model, upsample=False: ["v1", model])
     assert review.preview("01", result.token, [choice], True).states[0].status == "ready"
+
+
+def test_review_flux3_upsampling_changes_result_cache_and_returns_to_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, result = outside_proposal(tmp_path)
+    choice = Embed3ImportChoice(id=result.entries[0].id, useAnalysis=False, cleanupMode="flux3")
+    calls = []
+
+    def infer(image, mask, model, options):
+        calls.append(options["upsamplePrompt"])
+        return image.copy()
+
+    monkeypatch.setattr(inpaint_registry, "remove_mask", infer)
+    review = ImportReview(store)
+    review.generate("01", result.token, [choice], False, Job("test"))
+    original = review.preview("01", result.token, [choice], True).states[0]
+    choice.upsamplePrompt = True
+    assert review.preview("01", result.token, [choice], True).states[0].status == "pending"
+    review.generate("01", result.token, [choice], False, Job("test"))
+    expanded = review.preview("01", result.token, [choice], True).states[0]
+    assert expanded.status == "ready" and expanded.key != original.key
+    choice.upsamplePrompt = False
+    review.generate("01", result.token, [choice], False, Job("test"))
+    assert calls == [False, True]
+    assert review.preview("01", result.token, [choice], True).states[0].key == original.key
 
 
 def test_review_failed_or_pre_cancelled_generation_keeps_plan_retryable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

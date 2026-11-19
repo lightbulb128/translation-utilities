@@ -142,7 +142,7 @@ function harness(options = {}) {
       let ok = true;
       if (url.endsWith("/health")) {
         result = options.oldSidecar ? { ok: true, prompt: "old workflow" } : {
-          engine: "local-inpaint", protocolVersion: options.protocolVersion || 3, ok: true, models,
+          engine: "local-inpaint", protocolVersion: options.protocolVersion || 4, ok: true, models,
           prompts: { rorem: "default rorem", flux2: "default flux2", flux3: "default flux3" },
         };
       } else if (url.endsWith("/plan")) {
@@ -179,6 +179,7 @@ test("panel defaults to LaMa and sends the shared raw-pixel contract", async () 
   assert.equal(payload.prompt, "");
   assert.equal(payload.seed, 0);
   assert.equal(payload.flatFill, true);
+  assert.equal(payload.upsamplePrompt, false);
   assert.equal(payload.tileSize, 512);
   assert.deepEqual(payload.inner, { x: 4, y: 4, w: 4, h: 4 });
   assert.equal(Buffer.from(payload.image, "base64").length, 12 * 12 * 3);
@@ -195,6 +196,8 @@ for (const model of ["aot", "rorem", "flux2", "flux3"]) {
     const generative = model !== "aot";
     assert.equal(h.elements.get("prompt").disabled, !generative);
     assert.equal(h.elements.get("seed-field").classList.contains("hidden"), !generative);
+    assert.equal(h.elements.get("upsample-field").classList.contains("hidden"), model !== "flux3");
+    assert.equal(h.elements.get("tile-size").disabled, model === "flux3");
     h.elements.get("prompt").value = "Remove lettering";
     h.elements.get("seed").value = "17";
     h.elements.get("flat-fill").checked = false;
@@ -203,8 +206,30 @@ for (const model of ["aot", "rorem", "flux2", "flux3"]) {
     assert.equal(h.remove().body.prompt, generative ? "Remove lettering" : "");
     assert.equal(h.remove().body.seed, generative ? 17 : 0);
     assert.equal(h.remove().body.flatFill, false);
+    assert.equal(h.remove().body.upsamplePrompt, false);
+    if (model === "flux3") {
+      const mask = Buffer.from(h.remove().body.mask, "base64");
+      assert.equal(mask.length, 16);
+      assert.equal([...mask].filter((value) => value === 255).length, 4);
+    } else {
+      assert.equal(h.remove().body.mask, null);
+    }
   });
 }
+
+test("Flux3 optional prompt upsampling is sent and remembered only when selected", async () => {
+  const h = harness();
+  await h.panel.show();
+  h.elements.get("model").value = "flux3";
+  h.elements.get("model").listeners.change();
+  assert.equal(h.elements.get("upsample-prompt").checked, false);
+  h.elements.get("upsample-prompt").checked = true;
+  await h.elements.get("confirm-button").listeners.click();
+  assert.equal(h.remove().body.upsamplePrompt, true);
+  assert.equal(JSON.parse(h.stored.get("localPatch.settings.v1")).upsamplePrompt, true);
+  h.elements.get("run-button").listeners.click();
+  assert.equal(h.elements.get("upsample-prompt").checked, true);
+});
 
 test("legacy settings keep connection and pixel options but discard the ComfyUI prompt", async () => {
   const h = harness({ stored: {
@@ -266,6 +291,13 @@ test("invalid saved tile sizes migrate to 512 and invalid input cannot read pixe
 
 test("protocol 2 sidecars cannot silently ignore the tile size", async () => {
   const h = harness({ protocolVersion: 2 });
+  await h.panel.show();
+  assert.equal(h.elements.get("confirm-button").disabled, true);
+  assert.match(h.elements.get("log").textContent, /Restart it/);
+});
+
+test("protocol 3 sidecars cannot silently ignore the mask or optional upsampling", async () => {
+  const h = harness({ protocolVersion: 3 });
   await h.panel.show();
   assert.equal(h.elements.get("confirm-button").disabled, true);
   assert.match(h.elements.get("log").textContent, /Restart it/);

@@ -53,6 +53,7 @@ class PatchPlanRequest(BaseModel):
     pageWidth: int = Field(gt=0)
     pageHeight: int = Field(gt=0)
     padding: float | None = Field(default=None, ge=0.0, le=0.5)
+    model: Literal["lama", "aot", "rorem", "flux2", "flux3"] = "lama"
 
 
 class PatchRemoveRequest(BaseModel):
@@ -61,10 +62,12 @@ class PatchRemoveRequest(BaseModel):
     inner: PatchBox
     channels: Literal[1, 3] = 3
     image: str
+    mask: str | None = None
     model: Literal["lama", "aot", "rorem", "flux2", "flux3"] = "lama"
     prompt: str | None = Field(default=None, max_length=4000)
     seed: int = Field(default=0, ge=0, le=2147483647)
     flatFill: bool = True
+    upsamplePrompt: bool = False
     tileSize: Literal[256, 512, 768, 1024] = 512
 
 
@@ -105,7 +108,7 @@ def patch_health() -> dict:
     ready = any(model.available for model in models)
     return {
         "engine": "local-inpaint",
-        "protocolVersion": 3,
+        "protocolVersion": 4,
         "ok": ready,
         "models": [asdict(model) for model in models],
         "defaultModel": inpaint.LAMA_ID,
@@ -132,7 +135,7 @@ def patch_plan(request: PatchPlanRequest) -> dict:
     box = request.box
     if box.x < 0 or box.y < 0 or box.x + box.w > request.pageWidth or box.y + box.h > request.pageHeight:
         raise HTTPException(status_code=422, detail="selection lies outside the page")
-    context = max(config.DEFAULT_TILE_CONTEXT, math.ceil(max(box.w, box.h) * padding))
+    context = max(config.crop_context(request.model), math.ceil(max(box.w, box.h) * padding))
     left, top, right, bottom = expand_bounds(
         (box.x, box.y, box.x + box.w, box.y + box.h),
         request.pageWidth, request.pageHeight, context,
@@ -153,7 +156,7 @@ def patch_plan(request: PatchPlanRequest) -> dict:
 
 @router.post("/remove")
 def patch_remove(request: PatchRemoveRequest) -> PatchResult:
-    """Inpaint a rectangular selection through the shared models; return its raw pixels."""
+    """Inpaint a selection through the shared models; return its raw bounding-box pixels."""
     if request.cropWidth * request.cropHeight > MAX_CROP_PIXELS:
         raise HTTPException(status_code=422, detail="crop exceeds the 24 MP limit; select a smaller region")
     inner = request.inner
@@ -174,7 +177,19 @@ def patch_remove(request: PatchRemoveRequest) -> PatchResult:
     image = Image.frombytes(mode, (request.cropWidth, request.cropHeight), data)
     pixels = np.asarray(image.convert("RGB"))
     mask = np.zeros((request.cropHeight, request.cropWidth), dtype=np.uint8)
-    mask[inner.y:inner.y + inner.h, inner.x:inner.x + inner.w] = 255
+    if request.mask is None:
+        mask[inner.y:inner.y + inner.h, inner.x:inner.x + inner.w] = 255
+    else:
+        try:
+            mask_bytes = base64.b64decode(request.mask, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"cannot decode selection mask: {exc}") from exc
+        if len(mask_bytes) != inner.w * inner.h:
+            raise HTTPException(status_code=422, detail="selection mask byte count differs from the inner box")
+        selected = np.frombuffer(mask_bytes, dtype=np.uint8).reshape(inner.h, inner.w)
+        if not (selected >= 127).any():
+            raise HTTPException(status_code=422, detail="selection mask is empty")
+        mask[inner.y:inner.y + inner.h, inner.x:inner.x + inner.w] = selected
     prompt = ""
     if request.model in (inpaint.ROREM_ID, inpaint.FLUX2_ID, inpaint.FLUX3_ID):
         default = {
@@ -186,6 +201,7 @@ def patch_remove(request: PatchRemoveRequest) -> PatchResult:
     options: dict[str, object] = {
         "seed": request.seed, "flatFill": request.flatFill,
         "timeout": MODEL_TIMEOUT, "tileSize": request.tileSize,
+        "upsamplePrompt": request.model == "flux3" and request.upsamplePrompt,
     }
     if prompt:
         options["prompt"] = prompt

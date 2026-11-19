@@ -29,6 +29,9 @@ type Props = {
   useSample: boolean
   fillMode: 'color' | InpaintModelId
   fillSeed: number
+  fillPrompt: string
+  fillUpsamplePrompt: boolean
+  fillFlatFill: boolean
   fillBusy: boolean
   models: InpaintModelOption[]
   busy: boolean
@@ -41,6 +44,9 @@ type Props = {
   onUseSample: (value: boolean) => void
   onFillMode: (value: 'color' | InpaintModelId) => void
   onFillSeed: (value: number) => void
+  onFillPrompt: (value: string) => void
+  onFillUpsamplePrompt: (value: boolean) => void
+  onFillFlatFill: (value: boolean) => void
   onFill: () => void
   onDeselect: () => void
   onRasterOpacity: (value: number) => void
@@ -167,6 +173,31 @@ export function Embed3Sidebar(props: Props) {
 
         {fillIsModel ? (
           <>
+            {model?.generative && (
+              <label className="mt-2 block text-[10px] text-ink-400">
+                {props.fillMode === 'flux3' ? 'Finished scene (empty uses default)' : 'Prompt (empty uses default)'}
+                <textarea
+                  aria-label="Model fill prompt"
+                  rows={3}
+                  maxLength={4000}
+                  value={props.fillPrompt}
+                  onChange={(event) => props.onFillPrompt(event.target.value)}
+                  className={`${fieldBase} mt-1 w-full`}
+                />
+              </label>
+            )}
+            {props.fillMode === 'flux3' && (
+              <label className="mt-2 flex items-center gap-2 text-[10px] text-ink-400">
+                <input type="checkbox" checked={props.fillUpsamplePrompt}
+                  onChange={(event) => props.onFillUpsamplePrompt(event.target.checked)} />
+                Expand scene prompt locally (slower; extra model download)
+              </label>
+            )}
+            <label className="mt-2 flex items-center gap-2 text-[10px] text-ink-400">
+              <input type="checkbox" checked={props.fillFlatFill}
+                onChange={(event) => props.onFillFlatFill(event.target.checked)} />
+              Fast solid fill for uniform areas
+            </label>
             {model?.generative && (
               <label className="mt-1 flex items-center gap-2">
                 <span className="w-16 text-[10px] text-ink-400">Seed</span>

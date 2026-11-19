@@ -18,10 +18,18 @@ PUP_RUNTIME_VERSION = "b12531"
 
 DEFAULT_TILE_SIZE = 512
 DEFAULT_TILE_CONTEXT = 128
+FLUX3_CONTEXT = 160
+FLUX3_RESOLUTION = 1024
+FLUX3_RECIPE_VERSION = 2
+FLUX3_LORA_STRENGTH = 1.5
 DEFAULT_FLUX_PROMPT = "Remove the text and reconstruct the artwork and background."
 DEFAULT_FLUX3_PROMPT = (
-    "Remove all text and lettering. Preserve the surrounding artwork, composition, colors, "
-    "line work, speech-bubble shape and background as faithfully as possible."
+    "A clean manga illustration with continuous original line work and background, "
+    "empty speech bubbles, and no text or lettering."
+)
+FLUX3_INSTRUCTION = (
+    "Outpaint the image: replace the solid gray areas with a seamless continuation "
+    "of the scene, keeping the existing picture unchanged."
 )
 DEFAULT_ROREM_PROMPT = (
     "clean manga illustration, crisp black line art, flat colors, seamless original background, "
@@ -66,6 +74,10 @@ def device() -> str:
 
 def inpaint_dir() -> Path:
     return model_dir() / "inpaint"
+
+
+def crop_context(model: str) -> int:
+    return FLUX3_CONTEXT if model == "flux3" else DEFAULT_TILE_CONTEXT
 
 
 def sd_cli_path() -> Path | None:

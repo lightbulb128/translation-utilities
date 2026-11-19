@@ -37,11 +37,13 @@ def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def _model_stamp(model: str) -> list:
+def _model_stamp(model: str, upsample_prompt: bool = False) -> list:
     files = {
         "lama": (LAMA,), "aot": (AOT,), "rorem": ROREM_FILES,
-        "flux2": FLUX2_FILES, "flux3": (*FLUX3_FILES, *FLUX3_PUP_FILES),
+        "flux2": FLUX2_FILES, "flux3": FLUX3_FILES,
     }[model]
+    if model == "flux3" and upsample_prompt:
+        files = (*files, *FLUX3_PUP_FILES)
     stamps = []
     for file in files:
         path = file.local_path()
@@ -52,6 +54,12 @@ def _model_stamp(model: str) -> list:
         stat = runtime.stat()
         stamps.append([SD_CLI_VERSION, str(runtime), stat.st_mtime_ns, stat.st_size])
     if model == "flux3":
+        stamps.append([
+            "anypaint", inpaint_config.FLUX3_RECIPE_VERSION,
+            inpaint_config.FLUX3_CONTEXT, inpaint_config.FLUX3_RESOLUTION,
+            inpaint_config.FLUX3_LORA_STRENGTH,
+        ])
+    if model == "flux3" and upsample_prompt:
         from ..inpaint.upsample import UPSAMPLE_VERSION
 
         stamps.append(["upsampling", UPSAMPLE_VERSION, inpaint_config.PUP_RUNTIME_VERSION])
@@ -161,6 +169,7 @@ class ImportReview:
     def options(choice: Embed3ImportChoice, mode: str) -> dict:
         return generate.inpaint_options(
             mode, seed=choice.seed, prompt=choice.prompt or "", flat_fill=choice.flatFill,
+            upsample_prompt=choice.upsamplePrompt,
         )
 
     def cleanup(
@@ -196,7 +205,7 @@ class ImportReview:
             return mask_fill, Embed3CleanupState(id=entry.id, status="ready", warnings=warnings), mask_fill
         options = self.options(choice, mode)
         # Hash exact inference pixels, not just a filename or page counter.
-        context = inpaint_config.DEFAULT_TILE_CONTEXT
+        context = inpaint_config.crop_context(mode)
         x, y = max(0, selection.x - context), max(0, selection.y - context)
         right = min(pixels.shape[1], selection.x + selection.w + context)
         bottom = min(pixels.shape[0], selection.y + selection.h + context)
@@ -208,7 +217,7 @@ class ImportReview:
         ]
 
         def cache_path():
-            key = _digest([signature, _model_stamp(mode)])
+            key = _digest([signature, _model_stamp(mode, options["upsamplePrompt"])])
             return key, self.store.import_asset_path(key, "json")
 
         key, target = cache_path()

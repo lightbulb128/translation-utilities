@@ -160,7 +160,7 @@ def test_health_carries_lazy_model_options_and_defaults(client: TestClient, monk
     monkeypatch.setattr(patch_api.inpaint, "get_model", lambda *args: pytest.fail("health must not load a model"))
     body = client.get("/api/patch/health").json()
     assert body["ok"] is True
-    assert body["engine"] == "local-inpaint" and body["protocolVersion"] == 3
+    assert body["engine"] == "local-inpaint" and body["protocolVersion"] == 4
     assert body["defaultModel"] == "lama" and body["padding"] == 0
     assert {model["id"] for model in body["models"]} == {"lama", "aot", "rorem", "flux2", "flux3"}
     assert body["models"][2]["detail"] == "runtime missing"

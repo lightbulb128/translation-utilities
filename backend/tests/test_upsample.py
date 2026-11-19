@@ -182,7 +182,7 @@ def test_upsampling_failure_always_cleans_up(runtime, failure):
 
 def test_flux3_never_generates_after_upsampling_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(sd_cpp, "ensure_sd_cli", lambda: tmp_path / "sd-cli.exe")
-    monkeypatch.setattr(sd_cpp, "ensure_files", lambda _: [tmp_path / name for name in ("model", "vae", "encoder")])
+    monkeypatch.setattr(sd_cpp, "ensure_files", lambda _: [tmp_path / name for name in ("model", "vae", "encoder", "lora")])
 
     def fail(*args):
         raise RuntimeError("no memory")
@@ -192,6 +192,7 @@ def test_flux3_never_generates_after_upsampling_failure(monkeypatch, tmp_path):
     with pytest.raises(sd_cpp.InpaintRuntimeError, match="upsampling failed: no memory"):
         sd_cpp.SdCppModel("flux3").run(
             np.zeros((64, 64, 3), dtype=np.uint8), np.ones((64, 64), dtype=np.uint8) * 255,
+            {"upsamplePrompt": True},
         )
 
 
@@ -242,45 +243,53 @@ def test_prefetch_upsampler_failure_is_not_success(monkeypatch):
 
     monkeypatch.setattr(download, "ensure_pup_runtime", fail)
     with pytest.raises(RuntimeError, match="upsampler download failed"):
-        download.download(("flux3",))
+        download.download(("flux3",), upsample_prompt=True)
+
+
+def test_prefetch_does_not_download_optional_upsampler_by_default(monkeypatch):
+    calls = []
+    monkeypatch.setattr(download, "ensure_sd_cli", lambda: Path("sd-cli.exe"))
+    monkeypatch.setattr(download, "ensure_files", lambda files: calls.extend(files) or [])
+    monkeypatch.setattr(download, "ensure_pup_runtime", lambda: pytest.fail("upsampler is optional"))
+    download.download(("flux3",))
+    assert calls == list(download.FLUX3_FILES)
 
 
 def test_review_cache_stamps_include_upsampler_assets_and_runtime(monkeypatch, tmp_path):
     from app.embed3.review import _model_stamp
 
     monkeypatch.setenv("VISION_MODEL_DIR", str(tmp_path))
-    before = _model_stamp("flux3")
+    before = _model_stamp("flux3", True)
+    without_upsampling = _model_stamp("flux3")
     flux2 = _model_stamp("flux2")
     file = download.FLUX3_PUP_FILES[0].local_path()
     file.parent.mkdir(parents=True)
     file.write_bytes(b"weights")
-    assert _model_stamp("flux3") != before
-    before = _model_stamp("flux3")
+    assert _model_stamp("flux3", True) != before
+    assert _model_stamp("flux3") == without_upsampling
+    before = _model_stamp("flux3", True)
     monkeypatch.setattr(upsample, "UPSAMPLE_VERSION", upsample.UPSAMPLE_VERSION + 1)
-    assert _model_stamp("flux3") != before
-    before = _model_stamp("flux3")
+    assert _model_stamp("flux3", True) != before
+    before = _model_stamp("flux3", True)
     runtime = tmp_path / "runtime.exe"
     runtime.write_bytes(b"runtime")
     monkeypatch.setattr(download.config, "pup_cli_path", lambda: runtime)
-    assert _model_stamp("flux3") != before
+    assert _model_stamp("flux3", True) != before
+    assert _model_stamp("flux3") == without_upsampling
     assert _model_stamp("flux2") == flux2
 
 
-def test_flux3_status_requires_upsampler_but_other_models_do_not(monkeypatch, tmp_path):
+def test_flux3_status_does_not_require_optional_upsampler(monkeypatch, tmp_path):
     from app.inpaint import registry
 
     monkeypatch.setenv("VISION_MODEL_DIR", str(tmp_path))
     monkeypatch.setattr(registry, "_has_modules", lambda *args: True)
     monkeypatch.setattr(registry, "_runtime_detail", lambda: None)
     monkeypatch.setattr(download.config, "sd_cli_path", lambda: tmp_path / "sd-cli.exe")
-    for file in (*download.FLUX3_FILES, *download.FLUX3_PUP_FILES):
+    for file in download.FLUX3_FILES:
         path = file.local_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
     options = {item.id: item for item in registry.model_options()}
     assert options["flux2"].available
-    assert not options["flux3"].available and not options["flux3"].downloaded
-    assert "upsampler" in options["flux3"].detail
-    monkeypatch.setattr(download.config, "pup_cli_path", lambda: tmp_path / "llama-server.exe")
-    flux3 = next(item for item in registry.model_options() if item.id == "flux3")
-    assert flux3.available and flux3.downloaded
+    assert options["flux3"].available and options["flux3"].downloaded

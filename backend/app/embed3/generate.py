@@ -16,6 +16,7 @@ generation_lock = threading.Lock()
 
 def inpaint_options(
     model: str, *, seed: int = 0, prompt: str = "", flat_fill: bool = True,
+    upsample_prompt: bool = False,
 ) -> dict:
     """Effective options for one region; defaults match the import review."""
     return {
@@ -28,4 +29,5 @@ def inpaint_options(
             "flux3": inpaint_config.DEFAULT_FLUX3_PROMPT,
         }.get(model, inpaint_config.DEFAULT_ROREM_PROMPT),
         "negativePrompt": inpaint_config.DEFAULT_ROREM_NEGATIVE if model == "rorem" else "",
+        "upsamplePrompt": model == "flux3" and upsample_prompt,
     }

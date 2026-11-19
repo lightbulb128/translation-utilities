@@ -856,7 +856,8 @@ class Embed3Store:
 
     def inpaint_fill(
         self, page_id: str, selection: list[Embed3SelectionOp], model: str, *,
-        seed: int = 0, prompt: str = "", flat_fill: bool = True, job=None,
+        seed: int = 0, prompt: str = "", flat_fill: bool = True,
+        upsample_prompt: bool = False, job=None,
     ) -> dict:
         """Fill the selection with a local model and store an immutable patch."""
         if model not in inpaint_registry.MODEL_IDS:
@@ -876,13 +877,14 @@ class Embed3Store:
         cols = np.flatnonzero(mask.any(axis=0))
         x0, y0 = int(cols[0]), int(rows[0])
         x1, y1 = int(cols[-1]) + 1, int(rows[-1]) + 1
-        context = inpaint_config.DEFAULT_TILE_CONTEXT
+        context = inpaint_config.crop_context(model)
         left, top = max(0, x0 - context), max(0, y0 - context)
         right, bottom = min(page.width, x1 + context), min(page.height, y1 + context)
         crop = np.ascontiguousarray(pixels[top:bottom, left:right])
         crop_mask = mask[top:bottom, left:right]
         options = generate.inpaint_options(
             model, seed=seed, prompt=prompt, flat_fill=flat_fill,
+            upsample_prompt=upsample_prompt,
         )
         if job is not None:
             job.check_cancelled()

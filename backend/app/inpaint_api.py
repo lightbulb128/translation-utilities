@@ -32,6 +32,7 @@ class InpaintRemoveRequest(BaseModel):
     image: str
     mask: str
     prompt: str | None = None
+    upsamplePrompt: bool = False
     negativePrompt: str | None = None
     steps: int | None = Field(default=None, ge=1, le=200)
     guidanceScale: float | None = Field(default=None, gt=0.0, le=50.0)
@@ -89,6 +90,7 @@ def inpaint_remove(request: InpaintRemoveRequest) -> dict:
         )
     options = {
         "prompt": request.prompt,
+        "upsamplePrompt": request.upsamplePrompt,
         "negativePrompt": request.negativePrompt,
         "steps": request.steps,
         "guidanceScale": request.guidanceScale,

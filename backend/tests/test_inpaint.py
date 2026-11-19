@@ -237,13 +237,17 @@ def test_flux_command_carries_the_mask_and_reference(
     assert np.all(result[mask < 127] == source[mask < 127])
 
 
+@pytest.mark.parametrize("expand_prompt", [False, True])
 def test_flux3_command_uses_flux3_assets_and_edit_settings(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, expand_prompt: bool,
 ) -> None:
     from app.inpaint import sd_cpp
     from app.inpaint import upsample
 
+    expanded = []
+
     def expand(image, prompt, timeout):
+        expanded.append(prompt)
         assert prompt == "remove lettering"
         assert np.array_equal(image, _image())
         return "Expanded image-conditioned edit caption"
@@ -275,19 +279,29 @@ def test_flux3_command_uses_flux3_assets_and_edit_settings(
     monkeypatch.setattr(sd_cpp.subprocess, "run", fake_run)
     source = _image()
     mask = _mask([(8, 8, 24, 24)])
-    result = sd_cpp.SdCppModel("flux3").run(source, mask, {"prompt": "remove lettering"})
+    result = sd_cpp.SdCppModel("flux3").run(
+        source, mask, {"prompt": "remove lettering", "upsamplePrompt": expand_prompt},
+    )
 
     command = seen["command"]
     assert command[command.index("--diffusion-model") + 1] == str(sd_cpp.FLUX3_FILES[0].local_path())
     assert command[command.index("--vae") + 1] == str(sd_cpp.FLUX3_FILES[1].local_path())
     assert command[command.index("--llm") + 1] == str(sd_cpp.FLUX3_FILES[2].local_path())
-    assert "--init-img" in command and "--mask" in command and "--ref-image" in command
-    assert command[command.index("--scheduler") + 1] == "discrete"
+    assert "--init-img" not in command and "--mask" not in command and "--ref-image" in command
+    assert command[command.index("--scheduler") + 1] == "simple"
     assert command[command.index("--steps") + 1] == "16"
     assert command[command.index("--cfg-scale") + 1] == "1.0"
-    assert command[command.index("--prompt") + 1] == "Expanded image-conditioned edit caption"
+    prompt = command[command.index("--prompt") + 1]
+    assert sd_cpp.config.FLUX3_INSTRUCTION in prompt
+    assert ("Expanded image-conditioned edit caption" if expand_prompt else "remove lettering") in prompt
+    assert len(expanded) == int(expand_prompt)
+    assert f"<lora:{sd_cpp.FLUX3_FILES[3].local_path().stem}:1.5>" in prompt
+    assert command[command.index("--lora-model-dir") + 1] == str(sd_cpp.FLUX3_FILES[3].local_path().parent)
+    assert command[command.index("--lora-apply-mode") + 1] == "at_runtime"
+    assert command[command.index("--vae-format") + 1] == "flux2"
+    assert command[command.index("--flow-shift") + 1] == "6.93"
     assert "--offload-to-cpu" in command
-    assert np.all(result[mask >= 127] == 255)
+    assert result.shape == source.shape
     assert np.all(result[mask < 127] == source[mask < 127])
 
 

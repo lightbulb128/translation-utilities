@@ -522,10 +522,17 @@ export function Embed3ImportPreview({ result, busy, onCancel, onApply }: Props) 
                     </label>
                     {(choice.cleanupMode === 'rorem' || choice.cleanupMode === 'flux2' || choice.cleanupMode === 'flux3') && (
                       <label className="block text-[11px] text-ink-300">
-                        Prompt (empty uses model default)
+                        {choice.cleanupMode === 'flux3' ? 'Finished scene (empty uses default)' : 'Prompt (empty uses model default)'}
                         <textarea aria-label="Cleanup prompt" className={`${controlClass} mt-1`} rows={3}
                           maxLength={4000} value={choice.prompt ?? ''} disabled={busy}
                           onChange={(event) => change(entry.id, { prompt: event.target.value })} />
+                      </label>
+                    )}
+                    {choice.cleanupMode === 'flux3' && (
+                      <label className="flex items-center gap-2 text-[11px] text-ink-300">
+                        <input type="checkbox" checked={choice.upsamplePrompt ?? false} disabled={busy}
+                          onChange={(event) => change(entry.id, { upsamplePrompt: event.target.checked })} />
+                        Expand scene prompt locally (slower; extra model download)
                       </label>
                     )}
                     <label className="flex items-center gap-2 text-[11px] text-ink-300">

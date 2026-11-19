@@ -403,6 +403,7 @@ class Embed3ModelFillRequest(BaseModel):
     seed: int = Field(default=0, ge=0, le=2147483647)
     prompt: str = ""
     flatFill: bool = True
+    upsamplePrompt: bool = False
 
 
 class Embed3ErasePoint(BaseModel):
@@ -493,6 +494,7 @@ class Embed3ImportChoice(BaseModel):
     seed: int = Field(default=0, ge=0, le=2147483647)
     prompt: str = Field(default="", max_length=4000)
     flatFill: bool = True
+    upsamplePrompt: bool = False
 
 
 class Embed3CleanupState(BaseModel):

@@ -54,7 +54,7 @@
           <option id="model-aot" value="aot">AOT Inpainting</option>
           <option id="model-rorem" value="rorem">RORem mixed (generative)</option>
           <option id="model-flux2" value="flux2">FLUX.2 Klein 4B (generative)</option>
-          <option id="model-flux3" value="flux3">FLUX.3 Image Klein (generative)</option>
+          <option id="model-flux3" value="flux3">FLUX.3 Klein INT8 + Outpaint LoRA</option>
         </select>
       </label>
       <p id="model-detail" class="muted small"></p>
@@ -68,7 +68,7 @@
           <option value="1024">1024 px</option>
         </select>
       </label>
-      <p class="muted small">Adds up to 128 px context per side. Larger tiles use more memory.</p>
+      <p id="tile-hint" class="muted small">Adds up to 128 px context per side. Larger tiles use more memory.</p>
 
       <label class="field">
         <span>Source pixels</span>
@@ -90,12 +90,16 @@
       </div>
 
       <label class="field hidden" id="prompt-field">
-        <span>Prompt (empty uses the model default)</span>
+        <span id="prompt-label">Prompt (empty uses the model default)</span>
         <textarea id="prompt" rows="3" maxlength="4000" spellcheck="false"></textarea>
       </label>
       <label class="field hidden" id="seed-field">
         <span>Seed</span>
         <input id="seed" type="number" min="0" max="2147483647" step="1" value="0" />
+      </label>
+      <label class="check-field hidden" id="upsample-field">
+        <input id="upsample-prompt" type="checkbox" />
+        <span>Expand scene prompt locally (slower; extra model download)</span>
       </label>
       <label class="check-field">
         <input id="flat-fill" type="checkbox" checked />

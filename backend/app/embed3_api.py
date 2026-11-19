@@ -303,6 +303,7 @@ def create_router(get_workspace: Callable[[], Workspace], jobs: Jobs) -> APIRout
                 page_id, list(chosen), request.model,
                 seed=request.seed, prompt=request.prompt,
                 flat_fill=request.flatFill, job=job,
+                upsample_prompt=request.upsamplePrompt,
             )
 
         return jobs.submit("embed3-fill", work).snapshot()

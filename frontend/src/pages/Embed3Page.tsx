@@ -121,6 +121,9 @@ export function Embed3Page() {
   const [useSample, setUseSample] = useState(true)
   const [fillMode, setFillMode] = useState<'color' | InpaintModelId>('color')
   const [fillSeed, setFillSeed] = useState(0)
+  const [fillPrompt, setFillPrompt] = useState('')
+  const [fillUpsamplePrompt, setFillUpsamplePrompt] = useState(false)
+  const [fillFlatFill, setFillFlatFill] = useState(true)
   const [inpaintModels, setInpaintModels] = useState<InpaintModelOption[]>([])
   const [selectionPreview, setSelectionPreview] = useState<Embed3SelectionPreview | null>(null)
   const [selectionBusy, setSelectionBusy] = useState(false)
@@ -651,6 +654,9 @@ export function Embed3Page() {
           selection,
           preserveSelection: Boolean(temporary),
           seed: fillSeed,
+          prompt: fillPrompt,
+          upsamplePrompt: fillMode === 'flux3' && fillUpsamplePrompt,
+          flatFill: fillFlatFill,
         }))
         if (finished?.status !== 'done') return
         const saved = await enqueue(() => api.embed3Page(pageId))
@@ -700,6 +706,9 @@ export function Embed3Page() {
     fillColor,
     fillMode,
     fillSeed,
+    fillPrompt,
+    fillUpsamplePrompt,
+    fillFlatFill,
     historyFor,
     notify,
     previewSelection,
@@ -1546,6 +1555,9 @@ export function Embed3Page() {
             useSample={useSample}
             fillMode={fillMode}
             fillSeed={fillSeed}
+            fillPrompt={fillPrompt}
+            fillUpsamplePrompt={fillUpsamplePrompt}
+            fillFlatFill={fillFlatFill}
             fillBusy={Boolean(job && ['queued', 'running'].includes(job.status))}
             models={inpaintModels}
             busy={saving || Boolean(renderingId) || renderingAll || importing}
@@ -1558,6 +1570,9 @@ export function Embed3Page() {
             onUseSample={setUseSample}
             onFillMode={setFillMode}
             onFillSeed={setFillSeed}
+            onFillPrompt={setFillPrompt}
+            onFillUpsamplePrompt={setFillUpsamplePrompt}
+            onFillFlatFill={setFillFlatFill}
             onFill={() => void fillSelection()}
             onDeselect={deselect}
             onRasterOpacity={changeRasterOpacity}

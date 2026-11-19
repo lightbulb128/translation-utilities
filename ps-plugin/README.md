@@ -2,7 +2,7 @@
 
 Select a region on any layer, run the panel, confirm the settings, and the
 local inpainting model returns **a new pixel layer covering the selection**. The
-model regenerates the selection's bounding box, but for non-rectangular
+model returns the selection's bounding box, but for non-rectangular
 selections only the pixels inside the selected shape are pasted: a circular
 lasso leaves a circular patch, and the pixels around it stay untouched. LaMa is
 selected by default; AOT, RORem, FLUX.2 and FLUX.3 Image Klein are also
@@ -34,8 +34,9 @@ Embed v3.
 ## Setup
 
 1. Install the local-model dependencies if needed; `.\run.ps1 download_models`
-   prefetches all five model bundles and the generative runtime. FLUX.3's VAE
-   requires accepting the gated Hugging Face model license. See the root
+   prefetches all five model bundles and the generative runtime (not the optional
+   prompt upsampler). FLUX.3 requires accepting the gated
+   `black-forest-labs/flux-3-image-klein-comfy` Hugging Face model license. See the root
    [README](../README.md#local-text-removal-models-mask-filling) for model details.
 2. Start the sidecar — keep the window open while you work:
    ```powershell
@@ -57,8 +58,8 @@ Photoshop restarted.
 The manifest/plugin ID and panel entrypoint stay unchanged, so installing replaces
 the existing panel. The menu label changes to **Local Text Removal**.
 Restart the sidecar (or the main backend) too: the new panel requires
-`engine: "local-inpaint"` / protocol 3 and refuses older sidecars (including
-protocol 2, which cannot honor the tile-size choice). Restart the sidecar after updating.
+`engine: "local-inpaint"` / protocol 4 and refuses older sidecars, which cannot
+honor the FLUX.3 mask/upsampling options. Restart the sidecar after updating.
 The startup script detects old servers on its port and asks you to stop them.
 Connection/source/padding/feather settings migrate; model selection starts at LaMa
 and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
@@ -75,19 +76,23 @@ and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
    | Option | Meaning |
    | --- | --- |
    | Inpainting model | LaMa Manga (default), AOT, RORem mixed, FLUX.2 Klein 4B or FLUX.3 Image Klein; unavailable choices are disabled with a reason |
-   | Tile core size | 256, 512 (default), 768 or 1024 px; remembered for all models; up to 128 px of context is added per side, so a full 1024 px core can feed 1280 x 1280 pixels to FLUX |
+   | Tile core size | 256, 512 (default), 768 or 1024 px with up to 128 px context per side; disabled for FLUX.3, which uses one crop at about 1 MP with 160 px context |
    | Source pixels | `Document composite` (what you see, the usual choice) or `Active layer only` |
-   | Context padding % | margin is the larger of 128 px and this percentage of the selection's longest edge; defaults to `0`; clipped at page edges |
+   | Context padding % | margin is the larger of 128 px (160 for FLUX.3) and this percentage of the selection's longest edge; defaults to `0`; clipped at page edges |
    | Feather px | fades the pasted edge inward by this many pixels (along the selection outline, or the patch border for a full rectangle); 0 = hard edge |
    | Prompt / seed | RORem and both FLUX models; empty prompt uses that model's default, seed 0 by default; change the seed for another variation |
+   | Expand scene prompt locally | FLUX.3 only, off by default; downloads/uses the optional prompt upsampler |
    | Fast solid fill for uniform areas | shared flat-color prefill, enabled by default; disable to force model processing of flat areas |
 
-   FLUX.3 always runs its local Q4_K_M prompt upsampler on each inference crop
-   and the user/default instruction. It unloads before diffusion starts. Run
-   `.\run.ps1 download_models` to fetch the extra 5.63 GB language model,
-   0.92 GB vision projector, instructions and Windows Vulkan llama.cpp runtime.
-   Upsampling adds per-tile latency; failures stop generation instead of using
-   an unexpanded prompt. FLUX.2/RORem prompts are unchanged.
+   FLUX.3 uses INT8 ConvRot transformer/text encoder weights, the FLUX.2 VAE and
+   the AusBoss outpaint LoRA at 1.5. Describe the **finished scene**, not an edit
+   command. Selected pixels are gray in the reference; the model reconstructs the
+   crop, then only selected pixels are pasted back with colour correction.
+   Its local Q4_K_M prompt upsampler is optional and unloads before diffusion
+   starts. Enabling it downloads an extra 5.63 GB language model, 0.92 GB vision
+   projector, instructions and Windows Vulkan llama.cpp runtime on first use.
+   Failures stop generation instead of silently using an unexpanded prompt.
+   FLUX.2/RORem prompts are unchanged.
 
 4. **Generate patch**. The dialog shows each step (availability → plan → read pixels
    → generate → place). First use may download weights; generative models can
@@ -122,13 +127,14 @@ are remembered per user. Numbering recognizes existing `Comfy patch N` layers.
   writes an alpha channel from it (8/16/32-bit masks supported), so the new layer
   only contains the selected pixels. A `selection.solid` rectangle is opaque by
   definition and skips the mask read; a mask Photoshop refuses to return (or a
-  document without `getSelection`) falls back to the plain rectangle. The model is
-  still masked to the selection's bounding box, so the generated pixels under the
+  document without `getSelection`) falls back to the plain rectangle. FLUX.3
+  receives the readable shape as its inference mask too, preserving holes in its
+  gray reference. Other models still use the selection's bounding box, so the generated pixels under the
   shape were produced without seeing the box's interior; on busy artwork the shape
   edge can therefore show a slight seam. Grow the selection a little beyond the
   text and use a couple of feather pixels to blend.
 - Crop payloads above 8192 px per side or 24 MP are refused before inference.
-  Model processing uses the chosen core size with 128 px context; only the
+  Except for FLUX.3's single 1 MP crop, model processing uses the chosen core size with 128 px context; only the
   selected box is returned and no context pixels are pasted.
   Larger cores need more memory/computation per tile but may use fewer tiles;
   small selections are not enlarged to the chosen maximum. RORem separately
@@ -255,7 +261,7 @@ editing `main.js`:
 ## HTTP contract
 
 `GET /api/patch/health`
-→ `{ engine:"local-inpaint", protocolVersion:3, ok, models, defaultModel:"lama",
+→ `{ engine:"local-inpaint", protocolVersion:4, ok, models, defaultModel:"lama",
 message, padding:0, context:128, prompts:{rorem,flux2,flux3}, timeout, maxSide }`
 
 `models` carries the shared registry's availability/download state and reason.
@@ -264,23 +270,25 @@ Checking health never loads a model or downloads weights.
 `POST /api/patch/mark` — `{ step }` → `{ ok }`; appends one timestamped line to
 `%TEMP%\comfy-patch-trace.log` (the plugin's crash-proof breadcrumb trail).
 
-`POST /api/patch/plan` — `{ box:{x,y,w,h}, pageWidth, pageHeight, padding? }`
+`POST /api/patch/plan` — `{ box:{x,y,w,h}, pageWidth, pageHeight, padding?, model? }`
 → `{ crop:{x,y,w,h}, inner:{x,y,w,h}, padding, context }` (both boxes in document pixels)
 
 `POST /api/patch/remove` — `{ cropWidth, cropHeight, inner:{x,y,w,h}, channels:1|3,
 image:"<base64 raw chunky 8-bit pixels>", model?:"lama"|"aot"|"rorem"|"flux2"|"flux3",
-prompt?, seed?:0, flatFill?:true, tileSize?:256|512|768|1024 }`
+prompt?, seed?:0, flatFill?:true, upsamplePrompt?:false,
+mask?:"<base64 raw 8-bit inner.w * inner.h selection bytes>", tileSize?:256|512|768|1024 }`
 → `{ patch:"<base64 raw pixels>", width, height, channels, seconds, prompt, model, seed }`
 
-`inner` is crop-relative here. The server builds a white mask over that rectangle,
+`inner` is crop-relative here. The server uses the optional shape mask inside that
+rectangle, or a white rectangle if omitted,
 and `tileSize` defaults to 512 for requests that omit it. The server
 inpaints the padded RGB crop, and returns exactly `inner.w × inner.h` pixels,
 converted back to grayscale for `channels:1`. Missing model dependencies return
 503; generative runtime errors return 502; invalid requests return 422.
 
-The selection shape never crosses this contract: the panel clips the returned
-rectangle with the alpha channel it builds from `imaging.getSelection`, so the
-sidecar keeps one rectangular mask rule for the plugin and for Embed v3.
+For FLUX.3 the panel sends its readable, unfeathered selection shape; final paste
+still uses the local alpha channel and optional inward feather. Other models
+retain the rectangular inference mask. Missing masks retain rectangular behavior.
 
 Raw pixels keep both sides simple: no PNG encoder in the UXP sandbox and no
 image decoder in Python beyond `Image.frombytes`.

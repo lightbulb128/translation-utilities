@@ -166,6 +166,25 @@ def plan_tiles(
     return labels, bounded
 
 
+def inpaint_region(
+    image: np.ndarray, mask: np.ndarray, infer: Inference,
+    flat_fill: bool = True, progress_label: str = "Inpainting",
+) -> np.ndarray:
+    """Reconstruct one crop; edit-model reference context must not be tiled away."""
+    if image.shape[:2] != mask.shape[:2]:
+        raise ValueError("image and mask dimensions differ")
+    pending = (mask >= 127).astype(np.uint8)
+    output = image.copy()
+    if flat_fill:
+        output, pending = fill_uniform_components(output, pending)
+    if not pending.any():
+        return output
+    with _TerminalProgress(progress_label, 1) as progress:
+        result = infer(output, pending * 255)
+        progress.advance()
+    return result
+
+
 def inpaint_tiled(
     image: np.ndarray,
     mask: np.ndarray,

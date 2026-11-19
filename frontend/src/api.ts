@@ -250,6 +250,7 @@ export type Embed3ImportChoice = {
   seed?: number
   prompt?: string
   flatFill?: boolean
+  upsamplePrompt?: boolean
 }
 
 export type InpaintModelId = 'lama' | 'aot' | 'rorem' | 'flux2' | 'flux3'
@@ -853,12 +854,13 @@ export const api = {
       seed?: number
       prompt?: string
       flatFill?: boolean
+      upsamplePrompt?: boolean
     },
   ) =>
     request<Job>(`/api/embed3/pages/${encodeURIComponent(pageId)}/fill-model`, {
       method: 'POST',
       body: JSON.stringify({
-        selection: null, preserveSelection: false, seed: 0, prompt: '', flatFill: true,
+        selection: null, preserveSelection: false, seed: 0, prompt: '', flatFill: true, upsamplePrompt: false,
         ...requestBody,
       }),
     }),

@@ -1,8 +1,8 @@
 """RORem mixed and FLUX Klein models through a local stable-diffusion.cpp build.
 
-Koharu drives the same GGUF models through the stable-diffusion.cpp C API. Here
-we run its CLI once per tile, which keeps the Python side free of a compiled
-binding and gives the two generative models the same crop contract as LaMa/AOT.
+RORem/FLUX.2 use GGUF tiles; FLUX.3 uses the workflow's INT8 ConvRot components
+and outpaint LoRA on one reference crop. The CLI keeps Python free of a compiled
+binding; it loads weights per invocation, not persistently.
 """
 
 from __future__ import annotations
@@ -130,51 +130,55 @@ class SdCppModel:
         return result
 
     def _run_flux3(self, executable, files, image, mask, options):
-        from .upsample import upsample
+        from . import flux3
 
+        if options.get("strength") not in (None, 1, 1.0):
+            raise ValueError("FLUX.3 AnyPaint requires full denoising (strength 1)")
+        if options.get("guidanceScale") not in (None, 1, 1.0):
+            raise ValueError("FLUX.3 AnyPaint requires CFG 1")
+        crop = flux3.prepare(image, mask)
+        if crop is None:
+            return image.copy()
         prompt = str(options.get("prompt") or config.DEFAULT_FLUX3_PROMPT).replace("\x00", "")
-        try:
-            expanded = upsample(image, prompt, float(options.get("timeout") or 1800))
-        except (RuntimeError, OSError, ValueError) as exc:
-            raise InpaintRuntimeError(f"FLUX.3 prompt upsampling failed: {exc}") from exc
-        options = {**options, "prompt": expanded}
-        transformer, vae, text_encoder = files
-        height, width = image.shape[:2]
-        model_width = max(64, (width // 16) * 16)
-        model_height = max(64, (height // 16) * 16)
-        resized = cv2.resize(image, (model_width, model_height), interpolation=cv2.INTER_LANCZOS4)
-        resized_mask = cv2.resize(mask, (model_width, model_height), interpolation=cv2.INTER_NEAREST)
-        steps = int(options.get("steps") or 16)
-        strength = float(options.get("strength") or 0.8)
-        if strength < 1.0:
-            effective = steps - math.floor(steps * (1.0 - strength))
-            strength = math.nextafter(effective / steps, 0.0)
+        if options.get("upsamplePrompt", False):
+            from .upsample import upsample
+
+            try:
+                prompt = upsample(crop.source, prompt, float(options.get("timeout") or 1800))
+            except (RuntimeError, OSError, ValueError) as exc:
+                raise InpaintRuntimeError(f"FLUX.3 prompt upsampling failed: {exc}") from exc
+        transformer, vae, text_encoder, lora = files
+        prompt = (
+            f"{config.FLUX3_INSTRUCTION} Scene: {prompt} "
+            f"<lora:{lora.stem}:{config.FLUX3_LORA_STRENGTH}>"
+        )
+        options = {**options, "prompt": prompt}
+        model_height, model_width = crop.reference.shape[:2]
         args = [
             "--diffusion-model", str(transformer),
             "--vae", str(vae),
+            "--vae-format", "flux2",
             "--llm", str(text_encoder),
-            "--init-img", "{image}",
-            "--mask", "{mask}",
+            "--lora-model-dir", str(lora.parent),
+            "--lora-apply-mode", "at_runtime",
             "--ref-image", "{image}",
-            "--prompt", str(options.get("prompt") or config.DEFAULT_FLUX3_PROMPT),
+            "--ref-image-args", "resize_before_vae=0",
+            "--prompt", prompt,
             "--width", str(model_width),
             "--height", str(model_height),
-            "--steps", str(steps),
-            "--cfg-scale", str(float(options.get("guidanceScale") or 1.0)),
-            "--strength", str(strength),
+            "--steps", str(int(options.get("steps") or 16)),
+            "--cfg-scale", "1.0",
             "--sampling-method", "euler",
-            "--scheduler", "discrete",
+            "--scheduler", "simple",
+            "--flow-shift", "6.93",
             "--offload-to-cpu",
             "--seed", str(int(options.get("seed") if options.get("seed") is not None else -1)),
         ]
-        generated = self._execute(executable, args, resized, resized_mask, options)
-        generated = cv2.resize(
-            generated, (image.shape[1], image.shape[0]), interpolation=cv2.INTER_LANCZOS4
+        generated = self._execute(
+            executable, args, crop.reference,
+            np.zeros(crop.reference.shape[:2], dtype=np.uint8), options,
         )
-        result = image.copy()
-        selected = mask >= 127
-        result[selected] = generated[selected]
-        return result
+        return flux3.composite(image, crop, generated)
 
     def _execute(self, executable: Path, args, image, mask, options) -> np.ndarray:
         prompt = str(options.get("prompt") or "").replace("\x00", "")

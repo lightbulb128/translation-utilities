@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-19 (FLUX.3 prompt upsampling and Photoshop tile controls)
+Last updated: 2026-11-19 (FLUX.3 AnyPaint migration and optional prompt upsampling)
 
 ## What this is
 
@@ -85,6 +85,7 @@ backend/app/
                pipeline.py (512 px mask tiling + 128 px context, core-only
                compositing), torch_models.py (LaMa FFC and AOT ports),
                sd_cpp.py (RORem/FLUX.2/FLUX.3 through stable-diffusion.cpp),
+               flux3.py (AnyPaint gray-reference crop + selection-bounded composite),
                download.py (weights and the pinned sd-cli runtime)
   inpaint_api.py  /api/inpaint status, remove and unload routes
   workspace.py pages, project.json state, preview cache
@@ -492,7 +493,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   five models (`lama`, `aot`, `rorem`, `flux2`, `flux3`); `/api/inpaint`, smart-import
   jobs and the Photoshop sidecar call its shared `remove_mask`. Do not duplicate its mask-filling
   implementation in the Photoshop sidecar or Embed v3.
-  `pipeline.inpaint_tiled` packs connected mask components into ≤512 px cores
+  Except for FLUX.3, `pipeline.inpaint_tiled` packs connected mask components into ≤512 px cores
   with a 128 px context ring and writes back only masked pixels in the core.
   Flat components whose surrounding ring is uniform are filled with its median
   colour first (`flatFill`, default on), which keeps white balloons clean and
@@ -533,15 +534,16 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   gets raw patch pixels back. The sidecar calls the shared `inpaint.remove_mask`,
   defaults to LaMa, and supports all five models; there is no ComfyUI fallback or
   `embed.json` dependency. `/health` is lazy and carries `engine: local-inpaint`,
-  protocol 3 and model availability; incompatible servers require a restart.
+  protocol 4 and model availability; incompatible servers require a restart.
   Planning uses the shared 128 px context margin (or larger requested padding)
-  at source resolution. The sidecar still builds a white mask over the whole
-  selection bounding box and returns that rectangle, but the panel reads the
+  at source resolution.   The sidecar returns the selection bounding box, but FLUX.3 also receives the
+  readable selection shape as raw 8-bit bytes (`mask`, inner-box dimensions).
+  Other models keep the rectangular inference mask. The panel reads the
   selection's pixel mask with `imaging.getSelection` and pastes through it as an
   alpha channel (`lib/pixels.js` normalises 8/16/32-bit masks and feathers the
-  shape inward), so only the selected shape lands on the new layer. Keep that
-  split: shaped paste is panel-local, the mask sent to the sidecar stays
-  rectangular, and a rectangle (or an unreadable mask) still pastes opaque.
+  shape inward), so only the selected shape lands on the new layer. FLUX.3 uses
+  the readable unfeathered shape during inference as well; the other models keep
+  rectangular inference. A rectangle (or an unreadable mask) still pastes opaque.
   Generative models expose prompt/seed; uniform-area prefill is toggleable.
   Keep the manifest ID, panel entrypoint and historical trace filename stable
   for existing installs. New layers are `Inpaint patch N` (counting old
@@ -609,17 +611,35 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
-- FLUX.3 always runs BFL's specialized image-conditioned Qwen3.5-9B prompt
-  upsampler (Q4_K_M GGUF + F16 projector) before each actual inference tile.
-  `run.ps1 download_models` includes its weights/instructions and the pinned,
-  checksum-verified Windows Vulkan llama.cpp runtime. The temporary loopback
+- FLUX.3 now replaces the old GGUF recipe with the workflow's
+  distilled INT8 ConvRot transformer, Qwen3-VL INT8 ConvRot encoder, FLUX.2 VAE
+  and AusBoss outpaint LoRA (1.5). Uses one gray-reference crop with 160 px
+  context at about 1 MP, Euler/simple, full denoise and CFG 1, without a sampling
+  mask. Colour correction uses the surrounding ring; compositing stays strictly
+  inside the selection (no outward halo or inward source-lettering blend).
+  Optional `upsamplePrompt` defaults false across editor, import review, API,
+  CLI and Photoshop. Default prefetch excludes upsampler assets/runtime; explicit
+  `--model flux3 --download --upsample-prompt` includes them. Recipe/LoRA and
+  optional-upsample-aware stamps invalidate cleanup results, not accepted patches.
+  Photoshop protocol 4 sends FLUX.3's readable unfeathered shape to inference
+  and disables its irrelevant tile-size control; other models stay unchanged.
+  Validation: 199 focused backend tests pass; final full backend has 390 passing tests
+  and only the known missing-`dev.ps1` launcher failure. Frontend build and
+  oxlint pass (pre-existing warnings); all 41 plugin tests and startup-script
+  syntax pass. Synthetic browser checks confirm the scene prompt, upsampling
+  off/on payloads, flat-prefill switch and FLUX.3-only control visibility in the
+  light theme; no user workspace was changed. Real-model INT8/LoRA quality and
+  hardware performance, ComfyUI parity and live Photoshop operation remain
+  unverified. No model weights were downloaded during this migration.
+
+- Earlier prompt-upsampling infrastructure (now optional for FLUX.3) uses BFL's
+  image-conditioned Qwen3.5-9B Q4_K_M GGUF + F16 projector. Its temporary loopback
   server is authenticated and stopped before diffusion starts; empty/truncated
   captions, timeouts and runtime errors fail explicitly without raw-prompt fallback.
-  FLUX.2/RORem prompt handling and Embed v3 UI/tile settings are unchanged;
-  import cleanup cache stamps include the new assets/runtime/algorithm version.
   Photoshop has a remembered 256/512/768/1024 px **Tile core size** dropdown,
-  default 512, for all models; the sidecar validates/forwards it and protocol 3
-  forces old sidecars to restart. Context remains 128 px per side.
+  default 512, for models other than the new FLUX.3 recipe. Context remains
+  128 px per side for tiled models. The migration above supersedes its original
+  mandatory-upsample behavior and protocol 3.
   Validation: full backend run has 365 passing tests and only the pre-existing
   missing-`dev.ps1` failure; all 39 plugin tests and frontend build pass
   (existing bundle-size warning). Exact 512/1024-core inference dimensions,
@@ -1295,7 +1315,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   reloading RORem/FLUX.2 per 512 px tile, flat-region pre-fill for uniform
   balloons (koharu's text-mask + polygon path), one sd-cli run for a whole mask
   when it fits, and a UI/model selector in the browser. Verify the new FLUX.3
-  Q4_K_M upsampler with real weights on a 5070 Ti (quality, Vulkan latency and
+  INT8 ConvRot + outpaint LoRA and optional Q4_K_M upsampler with real weights on a 5070 Ti (quality, Vulkan latency and
   VRAM), plus the tile-size dropdown in live Photoshop; this environment only
   exposes a 2 GB Quadro P620, so real inference remains unverified.
 - **Perspective correction**: 4-point warp alongside angle+crop. `PageTransform` is
