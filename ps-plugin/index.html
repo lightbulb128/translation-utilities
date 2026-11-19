@@ -60,6 +60,17 @@
       <p id="model-detail" class="muted small"></p>
 
       <label class="field">
+        <span>Tile core size</span>
+        <select id="tile-size">
+          <option value="256">256 px</option>
+          <option value="512" selected>512 px (default)</option>
+          <option value="768">768 px</option>
+          <option value="1024">1024 px</option>
+        </select>
+      </label>
+      <p class="muted small">Adds up to 128 px context per side. Larger tiles use more memory.</p>
+
+      <label class="field">
         <span>Source pixels</span>
         <select id="source">
           <option value="composite">Document composite (what you see)</option>

@@ -81,6 +81,7 @@ def test_remove_returns_raw_patch_pixels(client: TestClient, monkeypatch: pytest
             "model": model,
             "seed": 42,
             "flatFill": False,
+            "tileSize": 768,
         },
     )
     assert response.status_code == 200
@@ -93,12 +94,14 @@ def test_remove_returns_raw_patch_pixels(client: TestClient, monkeypatch: pytest
     assert seen["shape"] == (8, 12, 3)
     assert seen["model"] == model
     assert seen["options"]["seed"] == 42 and seen["options"]["flatFill"] is False
+    assert seen["options"]["tileSize"] == 768
 
 
 def test_remove_keeps_grayscale_documents_grayscale(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_remove(image, mask, model_id, options):
         assert image.shape == (6, 6, 3) and np.all(image == 255)
         assert model_id == "lama" and options["seed"] == 0 and options["flatFill"] is True
+        assert options["tileSize"] == 512
         return np.full_like(image, 200)
 
     monkeypatch.setattr(patch_api.inpaint, "remove_mask", fake_remove)
@@ -157,7 +160,7 @@ def test_health_carries_lazy_model_options_and_defaults(client: TestClient, monk
     monkeypatch.setattr(patch_api.inpaint, "get_model", lambda *args: pytest.fail("health must not load a model"))
     body = client.get("/api/patch/health").json()
     assert body["ok"] is True
-    assert body["engine"] == "local-inpaint" and body["protocolVersion"] == 2
+    assert body["engine"] == "local-inpaint" and body["protocolVersion"] == 3
     assert body["defaultModel"] == "lama" and body["padding"] == 0
     assert {model["id"] for model in body["models"]} == {"lama", "aot", "rorem", "flux2", "flux3"}
     assert body["models"][2]["detail"] == "runtime missing"
@@ -212,6 +215,9 @@ def remove_payload(**overrides) -> dict:
     {"channels": 2},
     {"seed": -1},
     {"seed": 2147483648},
+    {"tileSize": 0},
+    {"tileSize": 513},
+    {"tileSize": 2048},
     {"image": "not-base64!"},
     {"inner": {"x": -1, "y": 0, "w": 2, "h": 2}},
     {"inner": {"x": 2, "y": 0, "w": 4, "h": 4}},

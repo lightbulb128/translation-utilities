@@ -110,6 +110,50 @@ FLUX3_FILES = (
     ),
 )
 
+FLUX3_PUP_FILES = tuple(
+    ModelFile("rekuen/flux-3-image-klein-pup-GGUF", name, label)
+    for name, label in (
+        ("flux-3-image-klein-pup-Q4_K_M.gguf", "FLUX.3 prompt upsampler Q4_K_M"),
+        ("mmproj-flux-3-image-klein-pup-F16.gguf", "FLUX.3 prompt upsampler vision projector"),
+        ("system_prompts.json", "FLUX.3 prompt upsampler instructions"),
+    )
+)
+PUP_RUNTIME_SHA256 = "68bae992c8e92198282ca7f1abd1ae121bffd72d0401f45155f3cf563350bfcd"
+
+
+def ensure_pup_runtime() -> Path:
+    installed = config.pup_cli_path()
+    if installed is not None:
+        return installed
+    if os.name != "nt":
+        raise RuntimeError("the managed FLUX.3 prompt upsampler runtime requires Windows")
+    root = config.inpaint_dir() / "llama-cpp"
+    root.mkdir(parents=True, exist_ok=True)
+    version = config.PUP_RUNTIME_VERSION
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        archive = Path(temp) / "runtime.zip"
+        _download(
+            f"https://github.com/ggml-org/llama.cpp/releases/download/{version}/"
+            f"llama-{version}-bin-win-vulkan-x64.zip",
+            archive,
+        )
+        if _sha256(archive) != PUP_RUNTIME_SHA256:
+            raise RuntimeError("FLUX.3 prompt upsampler runtime checksum mismatch")
+        extracted = Path(temp) / "extracted"
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(extracted)
+        server = next(extracted.rglob("llama-server.exe"), None)
+        if server is None:
+            raise RuntimeError("llama-server.exe is missing from the upsampler runtime")
+        destination = root / version
+        destination.mkdir(exist_ok=True)
+        # Publish the entrypoint last so an interrupted copy is not considered ready.
+        for item in server.parent.iterdir():
+            if item.is_file() and item != server:
+                shutil.copy2(item, destination / item.name)
+        shutil.copy2(server, destination / server.name)
+    return destination / "llama-server.exe"
+
 
 def _huggingface_download(file: ModelFile) -> Path:
     try:
@@ -226,5 +270,6 @@ def download(models: tuple[str, ...] = ("lama", "aot", "rorem", "flux2", "flux3"
         for path in ensure_files(FLUX2_FILES):
             print("FLUX.2 Klein:", path, flush=True)
     if "flux3" in models:
-        for path in ensure_files(FLUX3_FILES):
+        for path in ensure_files((*FLUX3_FILES, *FLUX3_PUP_FILES)):
             print("FLUX.3 Image Klein:", path, flush=True)
+        print("FLUX.3 prompt upsampler runtime:", ensure_pup_runtime(), flush=True)

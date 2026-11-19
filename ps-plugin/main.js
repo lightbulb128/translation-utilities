@@ -24,6 +24,7 @@
   const SETTINGS_KEY = "localPatch.settings.v1";
   const LEGACY_SETTINGS_KEY = "comfyPatch.settings.v3";
   const MODEL_IDS = ["lama", "aot", "rorem", "flux2", "flux3"];
+  const TILE_SIZES = [256, 512, 768, 1024];
   const DEFAULT_SERVER = "http://127.0.0.1:8010";
   const HEALTH_TIMEOUT = 6000;
   const PLAN_TIMEOUT = 20000;
@@ -93,6 +94,7 @@
       prompt: !legacy && typeof stored.prompt === "string" ? stored.prompt : "",
       seed: !legacy && Number.isInteger(stored.seed) && stored.seed >= 0 && stored.seed <= 2147483647 ? stored.seed : 0,
       flatFill: stored.flatFill !== false,
+      tileSize: TILE_SIZES.indexOf(stored.tileSize) >= 0 ? stored.tileSize : 512,
     };
   }
 
@@ -217,7 +219,7 @@
       const base = candidates[i];
       try {
         const body = await request("/api/patch/health", undefined, HEALTH_TIMEOUT, base);
-        if (!body || body.engine !== "local-inpaint" || body.protocolVersion !== 2 || !Array.isArray(body.models)) {
+        if (!body || body.engine !== "local-inpaint" || body.protocolVersion !== 3 || !Array.isArray(body.models)) {
           throw new Error("This is an old or incompatible sidecar. Restart it with ps-plugin\\start-server.ps1.");
         }
         if (base !== current) {
@@ -399,7 +401,7 @@
       const available = state.models.find(function (item) { return item.id === id; });
       $("model-" + id).disabled = !available || !available.available;
     });
-    ["model", "padding", "feather", "source", "flat-fill"].forEach(function (id) {
+    ["model", "padding", "feather", "source", "flat-fill", "tile-size"].forEach(function (id) {
       $(id).disabled = state.busy;
     });
     $("prompt-field").classList.toggle("hidden", !generative);
@@ -462,6 +464,7 @@
     $("prompt").value = settings.prompt;
     $("seed").value = String(settings.seed);
     $("flat-fill").checked = settings.flatFill;
+    $("tile-size").value = String(settings.tileSize);
     updateModelControls();
     setDialogStatus("");
     showDialog($("confirm"));
@@ -473,6 +476,8 @@
     const feather = Math.min(64, Math.max(0, Number($("feather").value) || 0));
     const model = $("model").value;
     if (MODEL_IDS.indexOf(model) < 0) throw new Error("Choose a supported inpainting model.");
+    const tileSize = Number($("tile-size").value);
+    if (TILE_SIZES.indexOf(tileSize) < 0) throw new Error("Choose a supported tile size.");
     const seed = Number($("seed").value);
     if (generativeModel(model) && (!Number.isInteger(seed) || seed < 0 || seed > 2147483647)) {
       throw new Error("Seed must be an integer between 0 and 2147483647.");
@@ -486,6 +491,7 @@
       model: model,
       seed: generativeModel(model) ? seed : 0,
       flatFill: $("flat-fill").checked,
+      tileSize: tileSize,
     };
     saveSettings(settings);
     return settings;
@@ -782,6 +788,7 @@
           prompt: generativeModel(settings.model) ? settings.prompt : "",
           seed: settings.seed,
           flatFill: settings.flatFill,
+          tileSize: settings.tileSize,
         },
         REMOVE_TIMEOUT
       );

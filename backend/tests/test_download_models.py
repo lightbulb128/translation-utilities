@@ -15,6 +15,7 @@ INPAINT_FILES = (
     *inpaint_download.ROREM_FILES,
     *inpaint_download.FLUX2_FILES,
     *inpaint_download.FLUX3_FILES,
+    *inpaint_download.FLUX3_PUP_FILES,
 )
 
 
@@ -55,6 +56,7 @@ def hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
         return path
 
     monkeypatch.setattr(inpaint_download, "ensure_sd_cli", ensure_sd_cli)
+    monkeypatch.setattr(inpaint_download, "ensure_pup_runtime", lambda: tmp_path / "llama-server.exe")
     monkeypatch.setitem(sys.modules, "huggingface_hub", fake)
     return fake
 

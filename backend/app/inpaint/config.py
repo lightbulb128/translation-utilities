@@ -14,6 +14,7 @@ MODEL_DIR_ENV = "VISION_MODEL_DIR"
 SD_CLI_ENV = "INPAINT_SD_CLI"
 DEVICE_ENV = "VISION_DEVICE"
 SD_CLI_VERSION = "master-1104-5dcfa79"
+PUP_RUNTIME_VERSION = "b12531"
 
 DEFAULT_TILE_SIZE = 512
 DEFAULT_TILE_CONTEXT = 128
@@ -30,6 +31,11 @@ DEFAULT_ROREM_NEGATIVE = (
     "text, letters, words, symbols, watermark, signature, blurry, smudged, dirty, gray artifacts, "
     "extra objects, photorealistic"
 )
+
+
+def pup_cli_path() -> Path | None:
+    candidate = inpaint_dir() / "llama-cpp" / PUP_RUNTIME_VERSION / "llama-server.exe"
+    return candidate if candidate.is_file() else None
 
 
 def model_dir() -> Path:

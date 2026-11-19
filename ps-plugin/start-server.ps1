@@ -20,7 +20,7 @@ catch {
     }
 }
 if ($null -ne $health) {
-    if ($health.engine -ne 'local-inpaint' -or $health.protocolVersion -ne 2) {
+    if ($health.engine -ne 'local-inpaint' -or $health.protocolVersion -ne 3) {
         throw "An old or incompatible sidecar is using port $Port. Stop that process, then run this script again."
     }
     Write-Host "Sidecar already running on http://127.0.0.1:$Port"

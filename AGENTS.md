@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-18 (refine-mode selection highlight)
+Last updated: 2026-11-19 (FLUX.3 prompt upsampling and Photoshop tile controls)
 
 ## What this is
 
@@ -533,7 +533,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   gets raw patch pixels back. The sidecar calls the shared `inpaint.remove_mask`,
   defaults to LaMa, and supports all five models; there is no ComfyUI fallback or
   `embed.json` dependency. `/health` is lazy and carries `engine: local-inpaint`,
-  protocol 2 and model availability; incompatible servers require a restart.
+  protocol 3 and model availability; incompatible servers require a restart.
   Planning uses the shared 128 px context margin (or larger requested padding)
   at source resolution. The sidecar still builds a white mask over the whole
   selection bounding box and returns that rectangle, but the panel reads the
@@ -608,6 +608,27 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 ## Status
 
 ### Done
+
+- FLUX.3 always runs BFL's specialized image-conditioned Qwen3.5-9B prompt
+  upsampler (Q4_K_M GGUF + F16 projector) before each actual inference tile.
+  `run.ps1 download_models` includes its weights/instructions and the pinned,
+  checksum-verified Windows Vulkan llama.cpp runtime. The temporary loopback
+  server is authenticated and stopped before diffusion starts; empty/truncated
+  captions, timeouts and runtime errors fail explicitly without raw-prompt fallback.
+  FLUX.2/RORem prompt handling and Embed v3 UI/tile settings are unchanged;
+  import cleanup cache stamps include the new assets/runtime/algorithm version.
+  Photoshop has a remembered 256/512/768/1024 px **Tile core size** dropdown,
+  default 512, for all models; the sidecar validates/forwards it and protocol 3
+  forces old sidecars to restart. Context remains 128 px per side.
+  Validation: full backend run has 365 passing tests and only the pre-existing
+  missing-`dev.ps1` failure; all 39 plugin tests and frontend build pass
+  (existing bundle-size warning). Exact 512/1024-core inference dimensions,
+  failure cleanup, real local HTTP process readiness/authentication/reaping,
+  download failures and cleanup-cache invalidation are covered. Pinned Windows
+  runtime download/checksum/CLI flags and the actual editing-instruction
+  download/schema were verified. Real-model inference/5070 Ti performance
+  and live Photoshop verification remain unverified on this environment's
+  2 GB Quadro P620.
 
 - Translate **Refine translation** marks the selected region's field. The textarea
   takes an accent-500 border, a 2 px accent ring and the `accent-500/10` tint
@@ -1273,7 +1294,10 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 - **Inpainting follow-ups**: a persistent stable-diffusion.cpp server to avoid
   reloading RORem/FLUX.2 per 512 px tile, flat-region pre-fill for uniform
   balloons (koharu's text-mask + polygon path), one sd-cli run for a whole mask
-  when it fits, and a UI/model selector in the browser.
+  when it fits, and a UI/model selector in the browser. Verify the new FLUX.3
+  Q4_K_M upsampler with real weights on a 5070 Ti (quality, Vulkan latency and
+  VRAM), plus the tile-size dropdown in live Photoshop; this environment only
+  exposes a 2 GB Quadro P620, so real inference remains unverified.
 - **Perspective correction**: 4-point warp alongside angle+crop. `PageTransform` is
   versioned via `project.json`; add fields with defaults so saved state still loads.
 - **Undo/redo** in the editor (currently only per-page Reset).

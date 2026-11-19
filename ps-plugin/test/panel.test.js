@@ -142,7 +142,7 @@ function harness(options = {}) {
       let ok = true;
       if (url.endsWith("/health")) {
         result = options.oldSidecar ? { ok: true, prompt: "old workflow" } : {
-          engine: "local-inpaint", protocolVersion: 2, ok: true, models,
+          engine: "local-inpaint", protocolVersion: options.protocolVersion || 3, ok: true, models,
           prompts: { rorem: "default rorem", flux2: "default flux2", flux3: "default flux3" },
         };
       } else if (url.endsWith("/plan")) {
@@ -179,6 +179,7 @@ test("panel defaults to LaMa and sends the shared raw-pixel contract", async () 
   assert.equal(payload.prompt, "");
   assert.equal(payload.seed, 0);
   assert.equal(payload.flatFill, true);
+  assert.equal(payload.tileSize, 512);
   assert.deepEqual(payload.inner, { x: 4, y: 4, w: 4, h: 4 });
   assert.equal(Buffer.from(payload.image, "base64").length, 12 * 12 * 3);
   assert.match(h.elements.get("dialog-status").textContent, /simulated model failure/);
@@ -233,6 +234,41 @@ test("local model settings are restored", async () => {
   assert.equal(h.elements.get("seed").value, "56");
   assert.equal(h.elements.get("prompt").value, "custom");
   assert.equal(h.elements.get("flat-fill").checked, false);
+});
+
+for (const tileSize of [256, 512, 768, 1024]) {
+  test("tile core " + tileSize + " is sent and remembered for every model", async () => {
+    for (const model of ["lama", "aot", "rorem", "flux2", "flux3"]) {
+      const h = harness();
+      await h.panel.show();
+      h.elements.get("model").value = model;
+      h.elements.get("tile-size").value = String(tileSize);
+      await h.elements.get("confirm-button").listeners.click();
+      assert.equal(h.remove().body.tileSize, tileSize);
+      assert.equal(JSON.parse(h.stored.get("localPatch.settings.v1")).tileSize, tileSize);
+      h.elements.get("run-button").listeners.click();
+      assert.equal(h.elements.get("tile-size").value, String(tileSize));
+    }
+  });
+}
+
+test("invalid saved tile sizes migrate to 512 and invalid input cannot read pixels", async () => {
+  const h = harness({ stored: {
+    "localPatch.settings.v1": JSON.stringify({ tileSize: 999 }),
+  } });
+  await h.panel.show();
+  assert.equal(h.elements.get("tile-size").value, "512");
+  h.elements.get("tile-size").value = "999";
+  await h.elements.get("confirm-button").listeners.click();
+  assert.equal(h.reads, 0);
+  assert.match(h.elements.get("dialog-status").textContent, /supported tile size/);
+});
+
+test("protocol 2 sidecars cannot silently ignore the tile size", async () => {
+  const h = harness({ protocolVersion: 2 });
+  await h.panel.show();
+  assert.equal(h.elements.get("confirm-button").disabled, true);
+  assert.match(h.elements.get("log").textContent, /Restart it/);
 });
 
 test("unavailable models are disabled and cannot read Photoshop pixels", async () => {

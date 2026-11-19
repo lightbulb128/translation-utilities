@@ -10,7 +10,7 @@ import numpy as np
 
 from ..inpaint import config as inpaint_config
 from ..inpaint import registry as inpaint
-from ..inpaint.download import AOT, FLUX2_FILES, FLUX3_FILES, LAMA, ROREM_FILES, SD_CLI_VERSION
+from ..inpaint.download import AOT, FLUX2_FILES, FLUX3_FILES, FLUX3_PUP_FILES, LAMA, ROREM_FILES, SD_CLI_VERSION
 from ..jobs import Job
 from ..models import (
     Embed3CleanupState,
@@ -40,7 +40,7 @@ def _digest(value: object) -> str:
 def _model_stamp(model: str) -> list:
     files = {
         "lama": (LAMA,), "aot": (AOT,), "rorem": ROREM_FILES,
-        "flux2": FLUX2_FILES, "flux3": FLUX3_FILES,
+        "flux2": FLUX2_FILES, "flux3": (*FLUX3_FILES, *FLUX3_PUP_FILES),
     }[model]
     stamps = []
     for file in files:
@@ -51,6 +51,14 @@ def _model_stamp(model: str) -> list:
     if runtime:
         stat = runtime.stat()
         stamps.append([SD_CLI_VERSION, str(runtime), stat.st_mtime_ns, stat.st_size])
+    if model == "flux3":
+        from ..inpaint.upsample import UPSAMPLE_VERSION
+
+        stamps.append(["upsampling", UPSAMPLE_VERSION, inpaint_config.PUP_RUNTIME_VERSION])
+        runtime = inpaint_config.pup_cli_path()
+        if runtime:
+            stat = runtime.stat()
+            stamps.append([str(runtime), stat.st_mtime_ns, stat.st_size])
     return stamps
 
 

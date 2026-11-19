@@ -41,6 +41,22 @@ def test_plan_tiles_merges_small_components_and_splits_large_ones() -> None:
     assert all(tile.crop[0] <= tile.core[0] and tile.crop[2] >= tile.core[2] for tile in split)
 
 
+@pytest.mark.parametrize("size,count,input_side", [(512, 4, 768), (1024, 1, 1280)])
+def test_tile_core_size_controls_actual_inference_crops(size, count, input_side):
+    source = _image((1536, 1536))
+    mask = _mask([(256, 256, 1280, 1280)], (1536, 1536))
+    seen = []
+
+    def infer(image, tile_mask):
+        seen.append(image.shape)
+        return np.full_like(image, 255)
+
+    result = pipeline.inpaint_tiled(source, mask, infer, tile_size=size, flat_fill=False)
+    assert seen == [(input_side, input_side, 3)] * count
+    assert np.all(result[mask >= 127] == 255)
+    assert np.array_equal(result[mask < 127], source[mask < 127])
+
+
 def test_inpaint_tiled_only_writes_masked_pixels() -> None:
     source = _image()
     mask = _mask([(8, 8, 24, 24)])
@@ -225,6 +241,14 @@ def test_flux3_command_uses_flux3_assets_and_edit_settings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from app.inpaint import sd_cpp
+    from app.inpaint import upsample
+
+    def expand(image, prompt, timeout):
+        assert prompt == "remove lettering"
+        assert np.array_equal(image, _image())
+        return "Expanded image-conditioned edit caption"
+
+    monkeypatch.setattr(upsample, "upsample", expand)
 
     seen: dict[str, list[str]] = {}
 
@@ -261,7 +285,7 @@ def test_flux3_command_uses_flux3_assets_and_edit_settings(
     assert command[command.index("--scheduler") + 1] == "discrete"
     assert command[command.index("--steps") + 1] == "16"
     assert command[command.index("--cfg-scale") + 1] == "1.0"
-    assert command[command.index("--prompt") + 1] == "remove lettering"
+    assert command[command.index("--prompt") + 1] == "Expanded image-conditioned edit caption"
     assert "--offload-to-cpu" in command
     assert np.all(result[mask >= 127] == 255)
     assert np.all(result[mask < 127] == source[mask < 127])

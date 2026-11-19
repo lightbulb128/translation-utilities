@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from . import config
-from .download import AOT, FLUX2_FILES, FLUX3_FILES, LAMA, ROREM_FILES
+from .download import AOT, FLUX2_FILES, FLUX3_FILES, FLUX3_PUP_FILES, LAMA, ROREM_FILES
 from .pipeline import inpaint_tiled
 
 LAMA_ID = "lama"
@@ -90,13 +90,15 @@ def model_options() -> list[ModelOption]:
         _option(
             FLUX3_ID,
             "FLUX.3 Image Klein (generative)",
-            runtime_ready and _has_modules("huggingface_hub"),
-            runtime_ready and all(item.local_path().is_file() for item in FLUX3_FILES),
+            runtime_ready and config.pup_cli_path() is not None and _has_modules("huggingface_hub"),
+            runtime_ready and config.pup_cli_path() is not None
+            and all(item.local_path().is_file() for item in (*FLUX3_FILES, *FLUX3_PUP_FILES)),
             False,
             _runtime_detail()
+            or (None if config.pup_cli_path() else "run run.ps1 download_models to install the FLUX.3 prompt upsampler")
             or (
                 None
-                if all(item.local_path().is_file() for item in FLUX3_FILES)
+                if all(item.local_path().is_file() for item in (*FLUX3_FILES, *FLUX3_PUP_FILES))
                 else "weights download on first run"
             ),
         ),

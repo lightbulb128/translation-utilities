@@ -20,7 +20,7 @@ import numpy as np
 from . import config
 from .download import FLUX2_FILES, FLUX3_FILES, ROREM_FILES, ensure_files, ensure_sd_cli
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 
 class InpaintRuntimeError(RuntimeError):
@@ -41,11 +41,12 @@ class SdCppModel:
         options = options or {}
         executable = ensure_sd_cli()
         files = ensure_files(self._files())
-        if self.kind == "rorem":
-            return self._run_rorem(executable, files, image, mask, options)
-        if self.kind == "flux3":
-            return self._run_flux3(executable, files, image, mask, options)
-        return self._run_flux2(executable, files, image, mask, options)
+        with _lock:
+            if self.kind == "rorem":
+                return self._run_rorem(executable, files, image, mask, options)
+            if self.kind == "flux3":
+                return self._run_flux3(executable, files, image, mask, options)
+            return self._run_flux2(executable, files, image, mask, options)
 
     def _files(self):
         return {
@@ -129,6 +130,14 @@ class SdCppModel:
         return result
 
     def _run_flux3(self, executable, files, image, mask, options):
+        from .upsample import upsample
+
+        prompt = str(options.get("prompt") or config.DEFAULT_FLUX3_PROMPT).replace("\x00", "")
+        try:
+            expanded = upsample(image, prompt, float(options.get("timeout") or 1800))
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise InpaintRuntimeError(f"FLUX.3 prompt upsampling failed: {exc}") from exc
+        options = {**options, "prompt": expanded}
         transformer, vae, text_encoder = files
         height, width = image.shape[:2]
         model_width = max(64, (width // 16) * 16)

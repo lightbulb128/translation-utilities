@@ -65,6 +65,7 @@ class PatchRemoveRequest(BaseModel):
     prompt: str | None = Field(default=None, max_length=4000)
     seed: int = Field(default=0, ge=0, le=2147483647)
     flatFill: bool = True
+    tileSize: Literal[256, 512, 768, 1024] = 512
 
 
 class PatchResult(BaseModel):
@@ -104,7 +105,7 @@ def patch_health() -> dict:
     ready = any(model.available for model in models)
     return {
         "engine": "local-inpaint",
-        "protocolVersion": 2,
+        "protocolVersion": 3,
         "ok": ready,
         "models": [asdict(model) for model in models],
         "defaultModel": inpaint.LAMA_ID,
@@ -182,7 +183,10 @@ def patch_remove(request: PatchRemoveRequest) -> PatchResult:
             inpaint.FLUX3_ID: config.DEFAULT_FLUX3_PROMPT,
         }[request.model]
         prompt = (request.prompt or "").strip() or default
-    options: dict[str, object] = {"seed": request.seed, "flatFill": request.flatFill, "timeout": MODEL_TIMEOUT}
+    options: dict[str, object] = {
+        "seed": request.seed, "flatFill": request.flatFill,
+        "timeout": MODEL_TIMEOUT, "tileSize": request.tileSize,
+    }
     if prompt:
         options["prompt"] = prompt
 

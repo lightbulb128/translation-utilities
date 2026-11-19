@@ -57,7 +57,8 @@ Photoshop restarted.
 The manifest/plugin ID and panel entrypoint stay unchanged, so installing replaces
 the existing panel. The menu label changes to **Local Text Removal**.
 Restart the sidecar (or the main backend) too: the new panel requires
-`engine: "local-inpaint"` / protocol 2 and refuses an old ComfyUI sidecar.
+`engine: "local-inpaint"` / protocol 3 and refuses older sidecars (including
+protocol 2, which cannot honor the tile-size choice). Restart the sidecar after updating.
 The startup script detects old servers on its port and asks you to stop them.
 Connection/source/padding/feather settings migrate; model selection starts at LaMa
 and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
@@ -74,11 +75,19 @@ and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
    | Option | Meaning |
    | --- | --- |
    | Inpainting model | LaMa Manga (default), AOT, RORem mixed, FLUX.2 Klein 4B or FLUX.3 Image Klein; unavailable choices are disabled with a reason |
+   | Tile core size | 256, 512 (default), 768 or 1024 px; remembered for all models; up to 128 px of context is added per side, so a full 1024 px core can feed 1280 x 1280 pixels to FLUX |
    | Source pixels | `Document composite` (what you see, the usual choice) or `Active layer only` |
    | Context padding % | margin is the larger of 128 px and this percentage of the selection's longest edge; defaults to `0`; clipped at page edges |
    | Feather px | fades the pasted edge inward by this many pixels (along the selection outline, or the patch border for a full rectangle); 0 = hard edge |
    | Prompt / seed | RORem and both FLUX models; empty prompt uses that model's default, seed 0 by default; change the seed for another variation |
    | Fast solid fill for uniform areas | shared flat-color prefill, enabled by default; disable to force model processing of flat areas |
+
+   FLUX.3 always runs its local Q4_K_M prompt upsampler on each inference crop
+   and the user/default instruction. It unloads before diffusion starts. Run
+   `.\run.ps1 download_models` to fetch the extra 5.63 GB language model,
+   0.92 GB vision projector, instructions and Windows Vulkan llama.cpp runtime.
+   Upsampling adds per-tile latency; failures stop generation instead of using
+   an unexpanded prompt. FLUX.2/RORem prompts are unchanged.
 
 4. **Generate patch**. The dialog shows each step (availability → plan → read pixels
    → generate → place). First use may download weights; generative models can
@@ -119,8 +128,11 @@ are remembered per user. Numbering recognizes existing `Comfy patch N` layers.
   edge can therefore show a slight seam. Grow the selection a little beyond the
   text and use a couple of feather pixels to blend.
 - Crop payloads above 8192 px per side or 24 MP are refused before inference.
-  Model processing uses the shared 512 px cores with 128 px context; only the
+  Model processing uses the chosen core size with 128 px context; only the
   selected box is returned and no context pixels are pasted.
+  Larger cores need more memory/computation per tile but may use fewer tiles;
+  small selections are not enlarged to the chosen maximum. RORem separately
+  resizes crops to its model resolution (512 px by default).
 - Keep other GPU-heavy jobs idle while generating. The plugin allows one run at
   a time, but the sidecar does not provide a separate job queue or cancellation.
 - RGB and grayscale pixel transport is preserved. CMYK host behavior and the
@@ -243,7 +255,7 @@ editing `main.js`:
 ## HTTP contract
 
 `GET /api/patch/health`
-→ `{ engine:"local-inpaint", protocolVersion:2, ok, models, defaultModel:"lama",
+→ `{ engine:"local-inpaint", protocolVersion:3, ok, models, defaultModel:"lama",
 message, padding:0, context:128, prompts:{rorem,flux2,flux3}, timeout, maxSide }`
 
 `models` carries the shared registry's availability/download state and reason.
@@ -257,10 +269,11 @@ Checking health never loads a model or downloads weights.
 
 `POST /api/patch/remove` — `{ cropWidth, cropHeight, inner:{x,y,w,h}, channels:1|3,
 image:"<base64 raw chunky 8-bit pixels>", model?:"lama"|"aot"|"rorem"|"flux2"|"flux3",
-prompt?, seed?:0, flatFill?:true }`
+prompt?, seed?:0, flatFill?:true, tileSize?:256|512|768|1024 }`
 → `{ patch:"<base64 raw pixels>", width, height, channels, seconds, prompt, model, seed }`
 
 `inner` is crop-relative here. The server builds a white mask over that rectangle,
+and `tileSize` defaults to 512 for requests that omit it. The server
 inpaints the padded RGB crop, and returns exactly `inner.w × inner.h` pixels,
 converted back to grayscale for `channels:1`. Missing model dependencies return
 503; generative runtime errors return 502; invalid requests return 422.

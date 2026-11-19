@@ -143,6 +143,10 @@ The local models are optional: install them once with
 The download command fetches all three vision/OCR models plus LaMa Manga, AOT
 Inpainting, RORem, FLUX.2 Klein and FLUX.3 Image Klein, including their VAE/text
 encoders and the shared Windows CUDA stable-diffusion.cpp runtime. FLUX.3's
+specialized prompt upsampler is included too: Q4_K_M Qwen3.5-9B fine-tune
+(5.63 GB), F16 vision projector (0.92 GB), editing instructions, and a pinned
+Windows Vulkan llama.cpp runtime. No additional Python inference package is needed.
+FLUX.3's
 autoencoder is gated by Black Forest Labs on Hugging Face; accept its model
 license before downloading. This is a
 multi-GB download; it does not load models into RAM/VRAM or install packages.
@@ -341,7 +345,13 @@ The backend can reconstruct artwork under a mask with five local models:
 Direct models run in Torch; the three generative models run through a pinned
 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) CLI. Both
 paths use the same tiling contract: connected mask regions are packed into 512 px
-cores with a 128 px context ring, and only masked pixels are written back.
+cores by default with a 128 px context ring, and only masked pixels are written back.
+The Photoshop panel offers 256/512/768/1024 px cores (512 default, remembered);
+Embed v3 keeps 512 px. A full 512 px core feeds up to 768 x 768 pixels to FLUX,
+while a 1024 px core feeds up to 1280 x 1280. Small selections are not padded
+to the maximum tile size. Larger tiles can reduce tile count but need more
+memory and computation per tile. RORem still resizes each crop to its separate
+512/1024 model-resolution setting.
 
 ### Install and download
 
@@ -394,6 +404,20 @@ needs the SDXL version marker, VAE, CLIP-L and CLIP-G; FLUX.2 Klein needs the
 `flux2` VAE format, Qwen3 text encoder and `--offload-to-cpu`. FLUX.3 Image
 Klein uses the FLUX.3 transformer, `ae.safetensors`, Qwen3-VL 4B, the `flux2`
 reference-image preset, discrete scheduler, 16 steps and CFG 1.
+
+FLUX.3 always expands the user/default instruction before each actual inference
+tile, using BFL's specialized
+[prompt upsampler](https://huggingface.co/black-forest-labs/flux-3-image-klein-pup)
+in the [Q4_K_M GGUF conversion](https://huggingface.co/rekuen/flux-3-image-klein-pup-GGUF).
+It sees the reference crop, uses the official editing system prompt with thinking
+disabled and greedy decoding, and stops before diffusion loads so the models do
+not occupy VRAM together. The pinned Windows Vulkan runtime uses GPU offloading
+automatically; it is separate from the CUDA diffusion runtime. This adds latency
+per tile, including model loading. Empty/truncated captions, runtime failures and
+timeouts fail the operation explicitly; there is no raw-prompt fallback or off switch.
+Uniform-area prefill still skips inference entirely. FLUX.2 and RORem prompt
+handling is unchanged. Embed v3 needs no new UI/settings; import-cleanup cache
+keys include upsampler assets and runtime/version stamps.
 
 ## Local text removal (Photoshop plugin)
 
