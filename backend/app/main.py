@@ -14,10 +14,13 @@ from fastapi.staticfiles import StaticFiles
 from . import align
 from . import config as app_config
 from . import organize
+from . import workspace_cache
 from .jobs import Jobs
 from .llm import ResponsesProvider, available_models
 from .models import (
     BubbleOCRRequest,
+    ClearWorkspaceCacheRequest,
+    ClearWorkspaceCacheResult,
     ExportRequest,
     GenerateRequest,
     LabelPlusExportRequest,
@@ -45,6 +48,7 @@ from .models import (
     UpdateTranslateWorkContext,
     UpdatePagesRequest,
     WorkspaceOverview,
+    WorkspaceCache,
 )
 from . import labelplus
 from . import overview
@@ -114,6 +118,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Manga Translation Utilities", version="0.1.0", lifespan=_lifespan)
+_cache_activity = workspace_cache.CacheActivity()
+app.add_middleware(workspace_cache.CacheActivityMiddleware, activity=_cache_activity)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -210,6 +216,31 @@ def get_workspace() -> dict:
 @app.get("/api/workspace/overview", response_model=WorkspaceOverview)
 def get_workspace_overview() -> dict:
     return overview.workspace_overview(workspace())
+
+
+@app.get("/api/workspace/cache", response_model=WorkspaceCache)
+def get_workspace_cache() -> WorkspaceCache:
+    summary, _, _ = workspace_cache.inventory(workspace().root)
+    summary.busy = _cache_activity.busy or _jobs.has_active()
+    return summary
+
+
+@app.post("/api/workspace/cache", response_model=ClearWorkspaceCacheResult)
+def clear_workspace_cache(request: ClearWorkspaceCacheRequest) -> ClearWorkspaceCacheResult:
+    try:
+        with _cache_activity.cleanup():
+            ws = workspace()
+            if str(ws.root) != request.root:
+                raise HTTPException(status_code=409, detail="The workspace changed. Refresh cache usage and retry.")
+            if _jobs.has_active():
+                raise HTTPException(status_code=409, detail="A job is active. Wait for it to finish and retry.")
+            deleted, remaining, errors = workspace_cache.clear(ws.root)
+            from .embed3.store import clear_workspace_memory
+
+            clear_workspace_memory(ws.root)
+            return ClearWorkspaceCacheResult(deleted=deleted, remaining=remaining, errors=errors)
+    except workspace_cache.CacheBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/workspace/close")

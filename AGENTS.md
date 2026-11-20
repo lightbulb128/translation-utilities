@@ -14,7 +14,7 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-20 (retired obsolete dev.ps1 launcher test)
+Last updated: 2026-11-20 (home-page workspace cache cleanup)
 
 ## What this is
 
@@ -89,7 +89,7 @@ backend/app/
                flux3.py (AnyPaint gray-reference crop + selection-bounded composite),
                download.py (weights and the pinned sd-cli runtime)
   inpaint_api.py  /api/inpaint status, remove and unload routes
-  workspace.py pages, project.json state, preview cache
+  workspace.py pages, cut/project.json Align & Crop state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
   organize.py  step 6 final/ grayscale, JPEG compression, censor split, batching
   overview.py  index-page input summary (read-only folder counts per phase)
@@ -138,9 +138,10 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
 `embed-v3/<page>.json` (step 5b fills, selection, text) +
 `embed-v3/<page>.png` (step 5b export), `final/original/` (step 6 finished pages),
 `final/compressed|censored|merged/` (step 6 generated output; also step 7 input),
-`project.json` (Step 2 transforms), `.cache/` (JPEG proxies, rendered text and
+`cut/project.json` (Step 2 settings/transforms), `.cache/` (JPEG proxies, rendered text and
 step 7 thumbnails). Step 5b fonts come from the repo-root `.fonts/` tree and its
-caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
+caches live in the repo's `.state/cache/embed-v3/`; workspace-specific page
+caches remain under `<workspace>/.cache/`. Platform credentials live in the repo's
 `.state/upload/`, never inside the workspace.
 
 ## Conventions that are easy to get wrong
@@ -615,6 +616,40 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
+- Home-page cache controls: per-tool bytes/file counts sit beneath the existing
+  input summaries, with a total, refresh and confirmed **Clear cache** beneath
+  the workspace picker. Only explicitly owned workspace cache locations are
+  scanned/deleted; saved documents/assets, shared fonts, models and logins stay
+  untouched. Raw LLM archives and import previews are included and disclosed.
+  Active API/file-response work and queued/running jobs block cleanup; partial
+  failures remain explicit. No controls were added to individual tool pages.
+  Validation: all 451 backend tests (17 new cache cases), frontend production
+  build and scoped oxlint pass; the existing bundle-size warning remains.
+  Tests cover exact counts/bytes, protected data, Windows junctions, partial
+  failures, workspace changes, job/request exclusion and identical text exports
+  after cache regeneration. Synthetic-workspace browser checks cover dark/light
+  layout, cancel, busy/partial-error states, actual 4-file/7.5-KiB deletion and
+  zero cache after reloading the index; crop state and source images survived.
+
+- Align & Crop now saves settings/transforms to `<workspace>/cut/project.json`,
+  including with a custom image export directory. Opening a workspace migrates
+  successfully loaded root-level state without changing its bytes or exported
+  images; an existing `cut/project.json` takes precedence and leaves any legacy
+  copy untouched. New workspaces create `cut/` only on save. Validation: all 434
+  backend tests (6 new persistence/migration cases) and the frontend production
+  build pass (existing bundle-size warning). Tests cover custom export paths,
+  exact-byte migration, precedence, invalid legacy JSON and export preservation.
+
+- Consolidated repository-global font caches and samples into
+  `.state/cache/embed-v3/`, alongside existing state without changing workspace
+  caches or model storage. First font use migrates only the legacy global
+  `fonts/` and `samples/` directories, preserving unrelated workspace data and
+  rejecting destination conflicts before moving files. Validation: all 428
+  backend tests (6 new migration/path tests) and the frontend production build
+  pass (existing bundle-size warning). Local migration removed the old root
+  `.cache/`, retained workspace restoration state, and the font/sample APIs
+  returned the installed faces and a valid PNG from the new cache.
+
 - Removed the obsolete `dev.ps1` help-test case; `run.ps1 dev` replaces the
   deleted compatibility launcher. The supported launcher's cross-directory help
   test and all development-command coverage remain. Validation: all 422 backend
@@ -1052,7 +1087,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `transformers`, `onnxruntime` and `huggingface_hub`; live weight downloads were
   not run.
 - Workspace open (native folder picker + path box), natural page ordering, preview
-  cache warming, `project.json` autosave with atomic rename.
+  cache warming, `cut/project.json` autosave with atomic rename.
 - Workspace restore: the last opened root is written to `.state/workspace.json`
   (gitignored, atomic replace) and dropped when the workspace is closed; the app
   lifespan reopens it at startup, so a page reload or a server restart lands in the
@@ -1345,7 +1380,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   VRAM), plus the tile-size dropdown in live Photoshop; this environment only
   exposes a 2 GB Quadro P620, so real inference remains unverified.
 - **Perspective correction**: 4-point warp alongside angle+crop. `PageTransform` is
-  versioned via `project.json`; add fields with defaults so saved state still loads.
+  versioned via `cut/project.json`; add fields with defaults so saved state still loads.
 - **Undo/redo** in the editor (currently only per-page Reset).
 - **Downstream working scale**: export `cut/` at e.g. 300 DPI while `scan/` stays at
   600 DPI as the archive.

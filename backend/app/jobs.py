@@ -73,15 +73,26 @@ class Jobs:
         self._jobs: dict[str, Job] = {}
         self._order: list[str] = []
         self._lock = threading.Lock()
+        self._pending = 0
+
+    def has_active(self) -> bool:
+        with self._lock:
+            return self._pending > 0
 
     def submit(self, kind: str, work: Callable[[Job], dict | None]) -> Job:
         job = Job(kind)
         with self._lock:
+            self._pending += 1
             self._jobs[job.id] = job
             self._order.append(job.id)
             while len(self._order) > MAX_JOBS:
                 self._jobs.pop(self._order.pop(0), None)
-        self._pool.submit(self._run, job, work)
+        try:
+            self._pool.submit(self._run, job, work)
+        except RuntimeError:
+            with self._lock:
+                self._pending -= 1
+            raise
         return job
 
     def _run(self, job: Job, work: Callable[[Job], dict | None]) -> None:
@@ -102,6 +113,8 @@ class Jobs:
         finally:
             job.updated = time.time()
             job.finished = job.updated
+            with self._lock:
+                self._pending -= 1
 
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)

@@ -41,6 +41,20 @@ export type WorkspaceOverview = {
   phases: Record<string, WorkspacePhaseInfo>
 }
 
+export type CacheUsage = { files: number; bytes: number }
+export type WorkspaceCache = {
+  root: string
+  phases: Record<string, CacheUsage>
+  total: CacheUsage
+  busy: boolean
+  errors: string[]
+}
+export type ClearWorkspaceCacheResult = {
+  deleted: CacheUsage
+  remaining: WorkspaceCache
+  errors: string[]
+}
+
 export type JobStream = {
   chars: number
   tokens: number
@@ -680,6 +694,12 @@ export const api = {
   workspace: () => request<WorkspaceInfo>('/api/workspace'),
 
   workspaceOverview: () => request<WorkspaceOverview>('/api/workspace/overview'),
+  workspaceCache: () => request<WorkspaceCache>('/api/workspace/cache'),
+  clearWorkspaceCache: (root: string) =>
+    request<ClearWorkspaceCacheResult>('/api/workspace/cache', {
+      method: 'POST',
+      body: JSON.stringify({ root }),
+    }),
 
   closeWorkspace: () => request<{ ok: boolean }>('/api/workspace/close', { method: 'POST' }),
 

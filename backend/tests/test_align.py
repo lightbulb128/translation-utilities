@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import cv2
@@ -115,6 +116,7 @@ def test_any_size_keeps_the_detected_crop(workspace: Workspace) -> None:
 def test_export_writes_png_with_dpi_and_refuses_overwrite(workspace: Workspace) -> None:
     job = Job("test")
     align.generate(workspace, GenerateRequest(scope="all"), job)
+    state = workspace.state_path.read_bytes()
 
     result = align.export(workspace, ExportRequest(pageIds=["02"]), job)
     out = Path(result["outDir"]) / "02.png"
@@ -130,6 +132,81 @@ def test_export_writes_png_with_dpi_and_refuses_overwrite(workspace: Workspace) 
 
     align.export(workspace, ExportRequest(pageIds=["02"], overwrite=True), job)
     assert out.is_file()
+    assert workspace.state_path.read_bytes() == state
+
+
+@pytest.mark.parametrize("out_dir", ["cut", "custom-output"])
+def test_align_state_round_trip_under_cut(workspace: Workspace, out_dir: str) -> None:
+    workspace.settings.outDir = out_dir
+    transform = workspace.transform("02").model_copy(deep=True)
+    transform.angle = 1.25
+    transform.crop.x = 12
+    transform.crop.w -= 12
+    transform.scaleX = 0.75
+    transform.status = "adjusted"
+    workspace.set_transform("02", transform)
+
+    workspace.save()
+
+    assert workspace.state_path == workspace.root / "cut" / "project.json"
+    assert workspace.state_path.is_file()
+    assert not (workspace.root / "project.json").exists()
+    assert not workspace.state_path.with_suffix(".json.tmp").exists()
+    restored = Workspace(workspace.root)
+    assert restored.settings == workspace.settings
+    assert restored.transform("02") == transform
+
+
+def test_root_align_state_migrates_without_changing_content(workspace: Workspace) -> None:
+    legacy = workspace.root / "project.json"
+    payload = {
+        "version": 1,
+        "settings": {"scanDir": "scan", "outDir": "custom-output"},
+        "pages": {"02": workspace.transform("02").model_dump()},
+    }
+    payload["pages"]["02"]["angle"] = 2.5
+    content = json.dumps(payload, indent=4).encode()
+    legacy.write_bytes(content)
+    output = workspace.root / "cut" / "existing.png"
+    output.parent.mkdir()
+    output.write_bytes(b"existing output")
+
+    restored = Workspace(workspace.root)
+
+    assert restored.transform("02").angle == 2.5
+    assert restored.settings.outDir == "custom-output"
+    assert restored.state_path.read_bytes() == content
+    assert not legacy.exists()
+    assert output.read_bytes() == b"existing output"
+    assert Workspace(workspace.root).transform("02").angle == 2.5
+
+
+def test_cut_state_takes_precedence_without_removing_legacy_state(workspace: Workspace) -> None:
+    workspace.save()
+    legacy = workspace.root / "project.json"
+    payload = json.loads(workspace.state_path.read_text())
+    payload["pages"]["02"]["angle"] = 9
+    content = json.dumps(payload)
+    legacy.write_text(content)
+
+    restored = Workspace(workspace.root)
+
+    assert restored.transform("02") == workspace.transform("02")
+    assert legacy.read_text() == content
+
+
+def test_invalid_legacy_state_is_not_migrated(workspace: Workspace) -> None:
+    legacy = workspace.root / "project.json"
+    legacy.write_text("invalid json")
+
+    restored = Workspace(workspace.root)
+
+    assert not restored.state_path.exists()
+    assert legacy.read_text() == "invalid json"
+
+
+def test_opening_new_workspace_does_not_create_cut_folder(workspace: Workspace) -> None:
+    assert not workspace.state_path.parent.exists()
 
 
 def test_page_source_version_versions_preview_urls(tmp_path: Path) -> None:

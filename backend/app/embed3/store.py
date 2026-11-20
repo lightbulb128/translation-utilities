@@ -7,7 +7,7 @@ Layout on disk::
     .cache/embed-v3/preview/               flattened raster previews (+ source)
     .cache/embed-v3/selection/             tinted selection overlays
     .cache/embed-v3/text/<key>.png         rendered text blocks
-    .cache/embed-v3/fonts/                 font metadata and ASCII face copies
+    <repo>/.state/cache/embed-v3/fonts/    shared font metadata and ASCII face copies
 """
 
 from __future__ import annotations
@@ -69,6 +69,14 @@ _composite_guard = threading.Lock()
 _selection_cache: dict[tuple[str, str], tuple[str, list[str], np.ndarray]] = {}
 _selection_guard = threading.Lock()
 SELECTION_CACHE_SIZE = 2
+
+
+def clear_workspace_memory(root: Path) -> None:
+    for cache, guard in ((_composite_cache, _composite_guard), (_selection_cache, _selection_guard)):
+        with guard:
+            for key in list(cache):
+                if key[0] == str(root):
+                    del cache[key]
 
 
 class EmptyRawDirectoryError(Exception):

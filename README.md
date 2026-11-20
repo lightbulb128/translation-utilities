@@ -95,6 +95,24 @@ listed in natural filename order. The last opened folder is remembered in
 `.state/workspace.json` (gitignored) and reopened on launch, so reloading the
 browser or restarting the server lands back in the same workspace.
 
+The index page shows cache size and file count below each tool's existing input
+summary. A total and **Clear cache** button sit beneath the workspace picker;
+**Refresh** updates the statistics without generating previews. Cleanup is for
+the current workspace only, and asks for confirmation before removing Align &
+Crop previews, Translate proxies and raw AI response history, Embed v3 preview/
+render/import caches, and Upload thumbnails. Organize has no disposable cache.
+Saved crop settings, annotations, detection masks, raster masks/patches and
+exports stay intact. Shared font caches, models, login state, unknown cache
+folders and other workspaces are never cleared. Cache scans count regular files
+and their logical byte sizes without following symbolic links or junctions.
+Partial failures show the errors and remaining usage rather than reporting
+complete success.
+
+Clear caches after finishing work; raw AI response history is not recoverable,
+and future use may regenerate previews or text renders. Cleanup refuses while
+jobs or other API operations are active; if the button reports work in progress,
+refresh after it finishes. Refresh/reopening the index does not warm previews.
+
 To compare every model profile against a sample page, run the vision benchmark.
 It uses the real detection prompt, each profile's configured image cap/quality,
 and prints latency, token counts and region counts per profile:
@@ -158,6 +176,16 @@ under `.state/`, and theme, prompt overrides and last-used editor/plugin setting
 remain UI preferences. Upload credential environment fallbacks are still supported.
 Never commit `config.json`, serve it to the frontend, or copy it into the plugin.
 Only non-secret server defaults are passed to launchers and the plugin installer.
+
+Repository-local runtime data lives under `.state/`: `workspace.json` remembers
+the last workspace, `upload/` and `browsers/` retain logins, and
+`cache/embed-v3/` holds shared font metadata, ASCII face copies and font samples.
+Only `.state/cache/` is disposable; do not clear all of `.state/` to clear caches.
+On first font use, legacy repository `.cache/embed-v3/fonts/` and `samples/`
+directories move into `.state/cache/embed-v3/`. Existing destination files cause
+an explicit migration error before any files move; resolve those conflicts and
+retry. Other workspace caches, including a workspace opened at the repo root,
+stay in place. Model storage is unchanged.
 
 ### LLM profiles
 
@@ -270,10 +298,10 @@ images are listed as ignored).
   final/compressed/     step 6 JPEG outputs
   final/censored/       step 6 x/xc resolved copies
   final/merged/         step 6 upload-sized batches
-  project.json          per-page transforms, autosaved
+  cut/project.json      Align & Crop settings and per-page transforms, autosaved
   .cache/preview/       downscaled JPEG proxies (regenerated as needed)
   .cache/translate/     step 4 image proxies
-  .cache/embed-v3/      step 5b previews, selection overlays, text and font caches
+  .cache/embed-v3/      step 5b previews, selection overlays and rendered text
   .cache/llm/           raw Responses API results for inspection
   .cache/upload/        step 7 thumbnails for the selection grid
 ```
@@ -281,8 +309,13 @@ images are listed as ignored).
 Platform credentials are **not** stored in the workspace. They live in the repo's
 gitignored `.state/upload/` directory so a copied workspace never carries cookies.
 
-`project.json` is human-readable; deleting it simply resets every page to
-"unprocessed". Images stay plain PNG files, so any step can be run standalone.
+`cut/project.json` is human-readable; deleting it resets Align & Crop settings
+and every page to "unprocessed". This state stays under `cut/` even if the image
+export directory is customized. An existing root-level `project.json` moves here
+when the workspace opens and its state loads successfully. If both files exist,
+the `cut/` copy takes precedence and the root copy is left untouched; remove that
+legacy copy if you no longer want it as a fallback. Images stay plain PNG files,
+so any step can be run standalone.
 
 ## Step 4: Translate (manual annotation and AI assistance)
 
@@ -753,7 +786,7 @@ name order. This needs
 `uharfbuzz` and `freetype-py` (both in `backend/requirements.txt`); `jieba` is also
 required for smart wrapping. `freetype-py`
 cannot open the Chinese font filenames on Windows, so faces are copied to an ASCII
-name under `.cache/embed-v3/fonts/` before loading.
+name under the repo's `.state/cache/embed-v3/fonts/` before loading.
 
 ## Step 6: Organize (final output packaging)
 

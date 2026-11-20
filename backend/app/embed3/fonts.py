@@ -6,7 +6,7 @@ groups them by. Metadata is read with fontTools and cached, because a face can
 be 25 MB and the picker asks for all of them at once.
 
 ``freetype-py`` cannot open non-ASCII paths on Windows (the bundled fonts have
-Chinese names), so each face is copied once into ``.cache/embed-v3/fonts`` under
+Chinese names), so each face is copied once into ``.state/cache/embed-v3/fonts`` under
 its ASCII id; HarfBuzz reads the original bytes directly.
 """
 
@@ -26,7 +26,7 @@ import uharfbuzz as hb
 
 ROOT = Path(__file__).resolve().parents[3]
 FONT_ROOT = ROOT / ".fonts"
-CACHE_ROOT = ROOT / ".cache" / "embed-v3"
+CACHE_ROOT = ROOT / ".state" / "cache" / "embed-v3"
 CACHE_VERSION = 4
 # Faces without usable OS/2 weight data keep their name order after their family's
 # weighted faces; nothing is inferred from the name in that case.
@@ -47,6 +47,38 @@ INTERESTING_FEATURES = (
     "vpal",
 )
 _TIMESTAMP = re.compile(r"\s+\d{6,}$")
+
+
+def migrate_legacy_cache(root: Path = ROOT) -> None:
+    legacy = root / ".cache" / "embed-v3"
+    destination = root / ".state" / "cache" / "embed-v3"
+    moves: list[tuple[Path, Path]] = []
+    emptied: list[Path] = []
+
+    def plan(source: Path, target: Path) -> None:
+        if not target.exists():
+            moves.append((source, target))
+        elif source.is_dir() and target.is_dir():
+            for child in source.iterdir():
+                plan(child, target / child.name)
+            emptied.append(source)
+        else:
+            raise FileExistsError(f"Cannot migrate repository cache: target already exists: {target}")
+
+    # Only these two directories are global; a workspace opened at the repo root
+    # may also have page caches under .cache/embed-v3.
+    for name in ("fonts", "samples"):
+        source = legacy / name
+        if source.exists():
+            plan(source, destination / name)
+    for source, target in moves:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        source.rename(target)
+    for directory in emptied:
+        directory.rmdir()
+    for directory in (legacy, legacy.parent):
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
 
 
 def font_id_for(relative: str) -> str:
@@ -283,6 +315,8 @@ class FontRegistry:
         files = _font_files()
         signature = _signature(files)
         with self._lock:
+            if self.cache_dir == CACHE_ROOT / "fonts":
+                migrate_legacy_cache()
             if self._fonts is not None and not refresh and signature == self._signature:
                 return list(self._fonts)
             cached = None if refresh else self._load_cache(signature)

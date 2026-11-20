@@ -22,7 +22,7 @@ ps-plugin/node_modules/
 # app-generated data inside a workspace
 .cache/
 
-# app-generated state in the checkout (last opened workspace)
+# app-generated state and shared caches in the checkout
 .state/
 
 # editor
