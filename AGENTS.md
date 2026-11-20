@@ -14,8 +14,10 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-20 (FLUX.2/FLUX.3 kept resident in a shared sd-server;
-Translate region list fills the panel until a region is selected)
+Last updated: 2026-11-20 (merged the unified `config.json` settings branch into
+the resident-`sd-server` work; FLUX.2/FLUX.3 kept resident in a shared sd-server;
+Translate region list fills the panel until a region is selected; home-page
+workspace cache cleanup)
 
 ## What this is
 
@@ -42,11 +44,10 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1 install             # backend + frontend + local AI deps; auto CUDA 12.8/CPU
 .\run.ps1 build               # release frontend bundle (tsc -b && vite build) into frontend/dist
 .\run.ps1 run --port 8030      # serve the built UI; rebuilds only when dist is missing
-.\run.ps1 dev --port 5173      # Vite UI; --api-port 8000 controls API + proxy
+.\run.ps1 dev --port 5173      # Vite UI; --api-port overrides server.port for API + proxy
 .\run.ps1 download_models     # prefetch all vision/OCR and five inpainting models
-.\dev.ps1                     # compatibility wrapper for run.ps1 dev
 
-cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # tests (316 collected; known launcher failure below)
+cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # backend regression tests
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
@@ -56,7 +57,8 @@ cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --model lama --image pag
 cd backend;  ..\.venv\Scripts\python.exe -m app.upload.probe --folder final/compressed --limit 1
 ..\.venv\Scripts\python.exe -m playwright install chromium  # only if Chrome/Edge is absent
 ..\.venv\Scripts\python.exe rename_scan.py <folder> [--apply]  # reorder r0001.. scans (dry run by default)
-.\ps-plugin\start-server.ps1                             # plugin sidecar, 127.0.0.1:8010
+.\ps-plugin\start-server.ps1                             # reuse backend or start patch API on server.port (8030)
+cd backend; ..\.venv\Scripts\python.exe -m app.config     # validate private root config.json
 cd ps-plugin; node --test "test/*.test.js"               # pixel helpers + mocked panel contract
 cd frontend; npm run build                                # tsc -b && vite build
 cd frontend; npx oxlint src                               # lint
@@ -71,7 +73,8 @@ Node 22 / npm 10.
 backend/app/
   main.py      FastAPI routes + static SPA fallback (serves ../frontend/dist)
   models.py    pydantic request/response models (the API contract)
-  llm.py       models.json configuration and Responses API provider
+  config.py    validated private config.json, shared paths/device/server defaults
+  llm.py       configured model profiles and Responses API provider
   translate.py vision detection, text translation, OCR and merge policies
   labelplus.py LabelPlus .txt export (relative coordinates, label groups)
   geometry.py  rotation/crop math  Ethe single source of truth for frame sizes
@@ -90,7 +93,7 @@ backend/app/
                flux3.py (AnyPaint gray-reference crop + selection-bounded composite),
                download.py (weights and the pinned sd-cli/sd-server runtime)
   inpaint_api.py  /api/inpaint status, remove and unload routes
-  workspace.py pages, project.json state, preview cache
+  workspace.py pages, cut/project.json Align & Crop state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
   organize.py  step 6 final/ grayscale, JPEG compression, censor split, batching
   overview.py  index-page input summary (read-only folder counts per phase)
@@ -105,10 +108,7 @@ backend/app/
                segmented wrapping and font-metric fitting),
                labelplus.py (unaccepted-text export)
   embed3_api.py   step 5b /api/embed3 routes (router mounted by main.py)
-  embed_config.py legacy embed.json / ComfyUI configuration (not used by the panel)
-  comfy.py     legacy ComfyUI adapter, no longer in the plugin execution path
   patch_api.py Photoshop sidecar: shared inpaint model status, crop plan + raw patch
-  workflows/remove_text.api.json  retained legacy Flux Kontext workflow
   jobs.py      in-process ThreadPoolExecutor job runner (polled by the UI)
 frontend/src/
   App.tsx      route switch (/ and tool pages), sets document.title
@@ -131,7 +131,7 @@ ps-plugin/     Photoshop UXP panel for shared LaMa/AOT/RORem/FLUX.2/FLUX.3 remov
   main.js         selection -> /api/patch/plan -> /api/patch/remove -> new layer
   lib/pixels.js   base64, alpha feathering; unit-tested with node --test
   test/           node --test pixel helpers and mocked panel/API tests (not live UXP)
-  start-server.ps1  runs backend/app/patch_api.py on 127.0.0.1:8010
+  start-server.ps1  reuses main backend or runs patch_api.py on config server.port
   install.ps1     copies the panel to %APPDATA%\Adobe\UXP\Plugins\External (no UDT)
   dist/           packaged .ccx output (gitignored)
 ```
@@ -142,9 +142,10 @@ annotation sidecars), `translate/_work-context.json` (work-wide summary),
 `embed-v3/<page>.json` (step 5b fills, selection, text) +
 `embed-v3/<page>.png` (step 5b export), `final/original/` (step 6 finished pages),
 `final/compressed|censored|merged/` (step 6 generated output; also step 7 input),
-`project.json` (Step 2 transforms), `.cache/` (JPEG proxies, rendered text and
+`cut/project.json` (Step 2 settings/transforms), `.cache/` (JPEG proxies, rendered text and
 step 7 thumbnails). Step 5b fonts come from the repo-root `.fonts/` tree and its
-caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
+caches live in the repo's `.state/cache/embed-v3/`; workspace-specific page
+caches remain under `<workspace>/.cache/`. Platform credentials live in the repo's
 `.state/upload/`, never inside the workspace.
 
 ## Conventions that are easy to get wrong
@@ -176,7 +177,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   expose both **Rewrite all** and **Fill empty** for each scope; detection keeps a
   single action per scope. Detection default is the
   local Koharu RF-DETR layout model; OCR default is Baberu; translation uses
-  `models.json`. The vision LLM stays selectable as `llm` for detection and OCR.
+  `config.json`'s `llm.profiles`. The vision LLM stays selectable as `llm` for detection and OCR.
   Rewrite runs go through a confirm dialog that states how many pages/regions will
   be rewritten; fill-empty runs never prompt. Human-added or edited regions, text
   and locked translations are always preserved (`origin == "human"` / `edited`).
@@ -204,7 +205,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   writes one union 1-bit PNG per class — `translate/masks/<page>.text.png` (text +
   onomatopoeia), `.bubble.png`, `.panel.png` — and records
   `TranslatePageDoc.masks[kind] = {file, width, height}`. They are the detector's
-  working size (`VISION_DETECT_MAX_SIDE`, e.g. 1085×1600 for a 4092×6037 page), not
+  working size (`vision.detectionMaxSide`, e.g. 1085×1600 for a 4092×6037 page), not
   source pixels: upscale + dilate before using them as an inpaint mask, and never
   treat them as a precise glyph cutout. `clear-detection` deletes the files and the
   record. Serve them through `/api/translate/pages/{id}/mask?kind=`, and remember
@@ -224,16 +225,28 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   import torch/onnxruntime at module import time — `registry.py` reports
   availability with `importlib.util.find_spec` and only `_ensure()` imports the
   heavy stack, so `pytest` and the base app work without them. Weights live in
-  `.models/` (gitignored, `VISION_MODEL_DIR` overrides), download on first use, and
-  detection runs at `VISION_DETECT_MAX_SIDE` (default 1600) so instance masks stay
+  `.models/` (gitignored, `localModels.directory` overrides), download on first use, and
+  detection runs at `vision.detectionMaxSide` (default 1600) so instance masks stay
   small. Baberu OCR is CPU-only on purpose: the CUDA onnxruntime provider needs
   cuDNN, and 0.8 s/crop on CPU is enough for a page.
-- Step 4 model settings come from the repo-root `models.json`, keyed by profile
+- **One private configuration input.** `backend/app/config.py` validates the root
+  `config.json` (example: `config.example.json`); missing sections/file use defaults,
+  invalid values and unknown fields raise redacted `ConfigError`s. Never echo raw
+  validation inputs, endpoints or keys. All entry points share this loader; there
+  is no `.env`, `models.json` or ComfyUI configuration fallback. Relative paths
+  resolve against the configuration directory. `localModels.directory` and
+  `.device` are shared by vision/inpainting. `server.port` (8030) is shared by
+  production, development API and Photoshop; `server.devPort` (5173) is the
+  browser UI. CLI flags override defaults. `python -m app.config --server`
+  prints only public server settings for PowerShell/Vite/the plugin installer.
+  Never bundle the private file or copy it to the plugin. Keep UI preferences,
+  upload credentials, browser profiles and workspace documents separate.
+- Step 4 model settings come from `config.json`'s `llm.profiles`, keyed by profile
   id with `model`, `endpoint`, and `api_key` strings. Never log or expose
   endpoints or secret values; status responses may expose only profile ids and
   model names. Requests specify the selected profile id. The JPEG proxy sent to
-  vision detection defaults to 1920 px / quality 80 from the repo-root `.env`
-  (`VISION_MAX_SIDE`, `VISION_JPEG_QUALITY`; loaded once at startup), and an
+  vision detection defaults to 1920 px / quality 80 from `llm.image`
+  (`maxSide`, `quality`; reread for new requests), and an
   optional per-profile `image` block (`maxSide`, `quality`) overrides it. Original
   scans are never uploaded. An optional per-profile `additional_parameters` object
   is copied verbatim into every Responses request (`model`/`input` stay app-owned,
@@ -502,7 +515,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   avoids model seams.
   LaMa/AOT are direct Torch ports whose state-dict names match
   `mayocream/lama-manga` and `mayocream/aot-inpainting`; RORem runs the pinned
-  stable-diffusion.cpp CLI (`INPAINT_SD_CLI` overrides the managed copy).
+  stable-diffusion.cpp CLI (`inpaint.sdCli` overrides the managed copy).
   **FLUX.2/FLUX.3 run on a resident `sd-server` instead** (`sd_server.py`): the
   model is loaded once and stays in GPU memory, and `models/load` is a no-op
   while that exact selection is active, so only a real model change reloads. The
@@ -522,12 +535,6 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `importlib.util.find_spec`), and never load a model just to build
   `/api/inpaint/status`. Weights live in `.models/inpaint/`; the mask is a
   grayscale PNG where white means replace.
-- **Legacy ComfyUI workflow conversion** (not used by the plugin) is widget-order based: a UI graph is mapped to
-  the `/prompt` API shape, `LoadImageOutput` becomes an upload-capable
-  `LoadImage`, and `SaveImage.filename_prefix` is set per job. `ImageStitch`
-  without `image2` is a passthrough. Flux Kontext snaps inputs to ~1 MP
-  buckets, so crops are padded to the nearest bucket aspect before queuing and
-  cropped back afterwards; never resize the model output straight onto the box.
 - **Image URLs must be content-addressed.** Page ids and file paths restart in every
   workspace, and the image routes send `Cache-Control: public, max-age=31536000`, so
   a URL without a content stamp shows the previous workspace's pixels for a year —
@@ -625,6 +632,22 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### Done
 
+- Merged `origin/flux3-rebuild` (unified `config.json` settings, workspace cache
+  cleanup) into the resident-`sd-server` work. Only `AGENTS.md`, `README.md` and
+  `backend/tests/conftest.py` actually conflicted: the suite now guards the real
+  `sd-server` *and* points `config.CONFIG_PATH` at a temp file from one conftest,
+  and the docs keep the resident-server/leejet Q4_K facts while using the new
+  `localModels.directory` / `inpaint.sdCli` keys (the incoming branch's superseded
+  ConvRot FLUX.3 entry was dropped). Everything else auto-merged consistently:
+  `inpaint/config.py` resolves through `app.config`, `download.ensure_sd_server()`
+  sits next to the config-aware `sd_cli_path()`, and no module still references
+  the removed `comfy.py` / `embed_config.py` / workflow JSON. Validation: 466–467
+  backend tests pass; frontend build and oxlint pass (pre-existing warnings) and
+  all 43 Photoshop plugin tests pass. The only failures are the two launcher
+  cases listed under TODO and the documented Windows temp-file-lock flake in
+  `test_real_local_http_process_is_ready_authenticated_and_reaped`; all three
+  also fail on the unmodified parent commits (checked in throwaway worktrees).
+
 - Step 4's Region editor scrolls as one panel until a region is selected. With
   nothing selected the **Text regions** list renders every entry (no five-row
   window) and the inspector itself scrolls; selecting a region collapses the list
@@ -698,6 +721,66 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   the selection in 28 s, and the Photoshop `/api/patch/plan` →
   `/api/patch/remove` handoff returns a patch with no lettering left. Real-page
   quality tuning and live Photoshop operation remain open.
+
+- Home-page cache controls: per-tool bytes/file counts sit beneath the existing
+  input summaries, with a total, refresh and confirmed **Clear cache** beneath
+  the workspace picker. Only explicitly owned workspace cache locations are
+  scanned/deleted; saved documents/assets, shared fonts, models and logins stay
+  untouched. Raw LLM archives and import previews are included and disclosed.
+  Active API/file-response work and queued/running jobs block cleanup; partial
+  failures remain explicit. No controls were added to individual tool pages.
+  Validation: all 451 backend tests (17 new cache cases), frontend production
+  build and scoped oxlint pass; the existing bundle-size warning remains.
+  Tests cover exact counts/bytes, protected data, Windows junctions, partial
+  failures, workspace changes, job/request exclusion and identical text exports
+  after cache regeneration. Synthetic-workspace browser checks cover dark/light
+  layout, cancel, busy/partial-error states, actual 4-file/7.5-KiB deletion and
+  zero cache after reloading the index; crop state and source images survived.
+
+- Align & Crop now saves settings/transforms to `<workspace>/cut/project.json`,
+  including with a custom image export directory. Opening a workspace migrates
+  successfully loaded root-level state without changing its bytes or exported
+  images; an existing `cut/project.json` takes precedence and leaves any legacy
+  copy untouched. New workspaces create `cut/` only on save. Validation: all 434
+  backend tests (6 new persistence/migration cases) and the frontend production
+  build pass (existing bundle-size warning). Tests cover custom export paths,
+  exact-byte migration, precedence, invalid legacy JSON and export preservation.
+
+- Consolidated repository-global font caches and samples into
+  `.state/cache/embed-v3/`, alongside existing state without changing workspace
+  caches or model storage. First font use migrates only the legacy global
+  `fonts/` and `samples/` directories, preserving unrelated workspace data and
+  rejecting destination conflicts before moving files. Validation: all 428
+  backend tests (6 new migration/path tests) and the frontend production build
+  pass (existing bundle-size warning). Local migration removed the old root
+  `.cache/`, retained workspace restoration state, and the font/sample APIs
+  returned the installed faces and a valid PNG from the new cache.
+
+- Removed the obsolete `dev.ps1` help-test case; `run.ps1 dev` replaces the
+  deleted compatibility launcher. The supported launcher's cross-directory help
+  test and all development-command coverage remain. Validation: all 422 backend
+  tests and the frontend production build pass (existing bundle-size warning).
+
+- Unified operator settings in private root `config.json`, documented by
+  `config.example.json`: typed/strict/redacted validation, shared local-model
+  paths/device, local detection and LLM image settings, reloadable LLM profiles
+  with an explicit optional default, runtime path and server defaults. The old
+  environment/model-profile files are retired, and the ComfyUI adapter,
+  configuration loader, bundled workflow and obsolete test are removed.
+  Main backend and standalone Photoshop API share `server.port` (8030);
+  the sidecar launcher reuses an existing compatible main backend. The plugin
+  installer writes only the public configured URL and custom-port permissions,
+  while old default connections follow the new default and custom URLs survive.
+  Vite reads public defaults via the shared loader only in development; builds
+  still require no Python. Local private settings migrated without exposing keys;
+  originals backed up outside the checkout. Validation: 422 backend tests pass
+  after removing the obsolete `dev.ps1` test case. Frontend
+  build, direct Vite development-config resolution, scoped lint, PowerShell
+  syntax, whitespace and all 43 plugin tests pass (existing frontend warnings
+  only). Tests cover strict/redacted validation, defaults/paths/reload, identical
+  patch API routes, configured/CLI ports, sidecar reuse and isolated plugin
+  installation without copying secrets. Live Photoshop verification remains
+  deferred.
 
 - Earlier prompt-upsampling infrastructure (now optional for FLUX.3) uses BFL's
   image-conditioned Qwen3.5-9B Q4_K_M GGUF + F16 projector. Its temporary loopback
@@ -1014,9 +1097,8 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `embed_render.py`, `embed_text.py`, `psd.py`, `font_info.py`,
   `psd_templates/`, the `/api/embed/*` routes, the v1 `Embed*` models, the PSD
   round-trip tests (`psd-tools` left `requirements-dev.txt`) and the six frontend
-  files. `comfy.py` and `embed_config.py` remain as legacy utilities only;
-  `embed_config.load_config()` returns `ComfyConfig` directly, with the PSD/text
-  block dropped. The Photoshop sidecar no longer imports either module.
+  files. The temporary legacy ComfyUI utilities were subsequently removed by
+  the unified-configuration change above.
 - Step 5b text layers carry an **accepted** flag (default false, migrated
   documents included). The selected layer shows a round toggle at its
   bounding-box top-right (✕ while unaccepted, ✓ once accepted); every layer keeps a
@@ -1090,7 +1172,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   `transformers`, `onnxruntime` and `huggingface_hub`; live weight downloads were
   not run.
 - Workspace open (native folder picker + path box), natural page ordering, preview
-  cache warming, `project.json` autosave with atomic rename.
+  cache warming, `cut/project.json` autosave with atomic rename.
 - Workspace restore: the last opened root is written to `.state/workspace.json`
   (gitignored, atomic replace) and dropped when the workspace is closed; the app
   lifespan reopens it at startup, so a page reload or a server restart lands in the
@@ -1150,7 +1232,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   independently runnable for the current page or every page, each with its own
   model selector. Detection uses the local Koharu Layout RF-DETR Seg 2XL model
   (text/onomatopoeia/bubble/panel boxes + masks), OCR uses Baberu (ONNX, CPU) or
-  manga-ocr, translation keeps the `models.json` profiles; the vision LLM stays
+  manga-ocr, translation keeps the configured LLM profiles; the vision LLM stays
   available as a selectable detector and OCR model. `/api/vision/status` reports
   each local model's availability, weight download state and device, and the panel
   disables a model whose packages are missing. Verified on a colour cover and
@@ -1164,17 +1246,17 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   and containing-balloon associations are also persisted on translation entries;
   Step 5b uses these for source-guided layout and conservative solid-fill cleanup.
 - Step 4 benchmarking: `python -m app.bench_vision <image>` runs the production
-  detection request against every `models.json` profile and reports latency,
+  detection request against every configured LLM profile and reports latency,
   tokens, regions and proxy size; `--models/--repeat/--timeout/--json` tune it.
-- Step 4 profile tuning: `models.json` entries may add `additional_parameters`
+- Step 4 profile tuning: `llm.profiles` entries may add `additional_parameters`
   (e.g. `reasoning_effort`, `max_tokens`) that are merged verbatim into every
   Responses request; `model`/`input` stay app-owned, `text` is merged with the
   structured-output format, and `stream: false` forces the buffered path. The AI
   panel's Reload button re-fetches `/api/llm/status`, which re-reads
-  `models.json` on every call (no restart needed).
+  `config.json` on every call (no restart needed).
 - Step 4 detection input: vision requests send a cached JPEG proxy capped at 1920 px
-  long edge and quality 80 by default, configurable in `.env`
-  (`VISION_MAX_SIDE` / `VISION_JPEG_QUALITY`) with a per-profile `models.json`
+  long edge and quality 80 by default, configurable in `llm.image`
+  (`maxSide` / `quality`) with a per-profile
   `image` override; originals are never uploaded, and the proxy cache key includes
   both settings.
 - Step 4 layout: the left panel holds page info, AI actions and work/page context,
@@ -1250,7 +1332,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 - Photoshop plugin (`ps-plugin/`, UXP panel, PS 25+): select a region, choose
   LaMa/AOT/RORem/FLUX.2 and padding/feather settings in a dialog; a local-model
   patch lands on a new `Inpaint patch N` layer over the selection box. It talks to
-  `backend/app/patch_api.py` (`python -m app.patch_api`, port 8010, also mounted
+  `backend/app/patch_api.py` (`python -m app.patch_api`, shared server.port, also mounted
   in the main app) which owns crop planning and shared local-model execution, so the
   panel and the sidecar cannot drift. Pixels travel as base64 raw bytes both ways.
   A *Self-test pixels* button exercises the native path without model inference, and
@@ -1328,9 +1410,13 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
 
 ### TODO
 
-- **Existing launcher test mismatch**: the launcher test and old compatibility
-  documentation still reference the removed `dev.ps1`; reconcile that separately
-  from smart import.
+- **Two launcher tests fail on this machine**: the configured-launcher harness
+  passes its argument array with `& $script @arguments`, so
+  `test_run_uses_configured_port_and_cli_override[override1-9013]` reaches
+  `run.ps1` as the single command `run --port 9013`, and
+  `test_sidecar_uses_same_port_or_reuses_running_main_backend` binds `Port` to an
+  `Object[]`. Both fail on the incoming commit alone (before the merge), so this
+  is harness/Windows PowerShell 5.1 behaviour rather than a product bug.
 - **Step 3 `/clean`**: deliberately out of scope  Ea Photoshop batch action does
   levels, background flattening and speck removal better than a hand-rolled page.
   The index page no longer lists it.
@@ -1390,7 +1476,7 @@ caches live in `.cache/embed-v3/`. Platform credentials live in the repo's
   live Photoshop. Keep FLUX.3 on the `leejet` GGUF: sd.cpp cannot load the ComfyUI
   int8-convrot single file.
 - **Perspective correction**: 4-point warp alongside angle+crop. `PageTransform` is
-  versioned via `project.json`; add fields with defaults so saved state still loads.
+  versioned via `cut/project.json`; add fields with defaults so saved state still loads.
 - **Undo/redo** in the editor (currently only per-page Reset).
 - **Downstream working scale**: export `cut/` at e.g. 300 DPI while `scan/` stays at
   600 DPI as the archive.

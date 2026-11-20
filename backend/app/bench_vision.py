@@ -1,4 +1,4 @@
-"""Benchmark every models.json profile with the Step 4 vision detection request.
+"""Benchmark every config.json LLM profile with the Step 4 vision detection request.
 
 The benchmark mirrors production exactly: the sample image is copied into a temp
 workspace, the per-profile JPEG proxy is built, and ``detect_page`` runs with that
@@ -114,7 +114,7 @@ def _print_row(row: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Benchmark models.json vision profiles.")
+    parser = argparse.ArgumentParser(description="Benchmark config.json vision profiles.")
     parser.add_argument("image", nargs="?", default=DEFAULT_IMAGE, help=f"sample page (default: {DEFAULT_IMAGE})")
     parser.add_argument("--models", help="comma-separated profile ids (default: every profile)")
     parser.add_argument("--repeat", type=int, default=1, help="runs per profile (default: 1)")
@@ -142,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         profiles = every
     if not profiles:
-        parser.error("models.json has no profiles")
+        parser.error("config.json has no LLM profiles")
 
     print(
         f"image: {image_path} | profiles: {len(profiles)} | repeat: {max(1, args.repeat)} | "

@@ -77,6 +77,29 @@ class OpenRequest(BaseModel):
     path: str
 
 
+class CacheUsage(BaseModel):
+    files: int = Field(default=0, ge=0)
+    bytes: int = Field(default=0, ge=0)
+
+
+class WorkspaceCache(BaseModel):
+    root: str
+    phases: dict[str, CacheUsage]
+    total: CacheUsage
+    busy: bool = False
+    errors: list[str] = Field(default_factory=list)
+
+
+class ClearWorkspaceCacheRequest(BaseModel):
+    root: str
+
+
+class ClearWorkspaceCacheResult(BaseModel):
+    deleted: CacheUsage
+    remaining: WorkspaceCache
+    errors: list[str] = Field(default_factory=list)
+
+
 class TranslateBox(BaseModel):
     x: int = Field(ge=0)
     y: int = Field(ge=0)

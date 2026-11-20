@@ -50,7 +50,9 @@ class Page:
 class Workspace:
     def __init__(self, root: Path) -> None:
         self.root = Path(root).resolve()
-        self.state_path = self.root / "project.json"
+        self.state_path = self.root / "cut" / "project.json"
+        if not self.state_path.resolve().is_relative_to(self.root):
+            raise ValueError("Align & Crop state must stay inside the workspace")
         self.cache_dir = self.root / ".cache" / "preview"
         self.pages: list[Page] = []
         self.by_id: dict[str, Page] = {}
@@ -65,10 +67,11 @@ class Workspace:
     # ---------------------------------------------------------------- state
 
     def _load_state(self) -> None:
-        if not self.state_path.is_file():
+        path = self.state_path if self.state_path.exists() else self.root / "project.json"
+        if not path.is_file():
             return
         try:
-            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return
         self.settings = Settings.model_validate(raw.get("settings") or {})
@@ -77,6 +80,9 @@ class Workspace:
                 self._transforms[page_id] = PageTransform.model_validate(value)
             except ValueError:
                 continue
+        if path != self.state_path:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(self.state_path)
 
     def save(self) -> None:
         with self._lock:
@@ -85,6 +91,7 @@ class Workspace:
                 "settings": self.settings.model_dump(),
                 "pages": {pid: t.model_dump() for pid, t in self._transforms.items()},
             }
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         tmp.replace(self.state_path)

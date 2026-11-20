@@ -25,7 +25,7 @@
   const LEGACY_SETTINGS_KEY = "comfyPatch.settings.v3";
   const MODEL_IDS = ["lama", "aot", "rorem", "flux2", "flux3"];
   const TILE_SIZES = [256, 512, 768, 1024];
-  const DEFAULT_SERVER = "http://127.0.0.1:8010";
+  const DEFAULT_SERVER = window.LocalPatchDefaultServer || "http://127.0.0.1:8030";
   const HEALTH_TIMEOUT = 6000;
   const PLAN_TIMEOUT = 20000;
   const REMOVE_TIMEOUT = 1860000;
@@ -85,8 +85,10 @@
     } catch (error) {
       stored = {};
     }
+    const server = typeof stored.server === "string" ? stored.server.trim().replace(/\/+$/, "") : "";
+    const oldDefault = /^http:\/\/(?:127\.0\.0\.1|localhost):8010$/.test(server);
     return {
-      server: typeof stored.server === "string" && stored.server.trim() ? stored.server.trim() : DEFAULT_SERVER,
+      server: server && !oldDefault ? server : DEFAULT_SERVER,
       padding: Number.isFinite(stored.padding) ? stored.padding : null,
       feather: Number.isFinite(stored.feather) ? stored.feather : 0,
       source: stored.source === "layer" ? "layer" : "composite",

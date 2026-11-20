@@ -4,55 +4,27 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Callable, Protocol
 from urllib.parse import urlsplit
 
 import httpx
-from dotenv import load_dotenv
-
-ROOT = Path(__file__).resolve().parents[2]
-MODELS_PATH = ROOT / "models.json"
-ENV_PATH = ROOT / ".env"
-load_dotenv(ENV_PATH)
-
-VISION_MAX_SIDE_ENV = "VISION_MAX_SIDE"
-VISION_QUALITY_ENV = "VISION_JPEG_QUALITY"
-IMAGE_MAX_SIDE_RANGE = (256, 8192)
-IMAGE_QUALITY_RANGE = (40, 95)
-
-
-def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        value = int(raw.strip())
-    except ValueError:
-        raise RuntimeError(f"{name} must be an integer, got {raw!r}") from None
-    if not minimum <= value <= maximum:
-        raise RuntimeError(f"{name} must be between {minimum} and {maximum}, got {value}")
-    return value
-
-
-DEFAULT_IMAGE_MAX_SIDE = _env_int(VISION_MAX_SIDE_ENV, 1920, *IMAGE_MAX_SIDE_RANGE)
-DEFAULT_IMAGE_QUALITY = _env_int(VISION_QUALITY_ENV, 80, *IMAGE_QUALITY_RANGE)
+from . import config as app_config
 
 
 @dataclass(frozen=True)
 class ImageInputConfig:
     """JPEG proxy settings for vision requests (long edge cap and quality)."""
 
-    max_side: int = DEFAULT_IMAGE_MAX_SIDE
-    quality: int = DEFAULT_IMAGE_QUALITY
+    max_side: int = 1920
+    quality: int = 80
 
 
 def default_image_config() -> ImageInputConfig:
-    """The ``.env`` defaults, used when a model profile has no ``image`` block."""
-    return ImageInputConfig(DEFAULT_IMAGE_MAX_SIDE, DEFAULT_IMAGE_QUALITY)
+    """Shared defaults, used when a profile has no image override."""
+    image = app_config.load_config().llm.image
+    return ImageInputConfig(image.maxSide, image.quality)
 
 
 @dataclass(frozen=True)
@@ -102,96 +74,29 @@ class ModelOption:
     model: str
 
 
-@dataclass(frozen=True)
-class _ModelEntry:
-    endpoint: str
-    api_key: str = field(repr=False)
-    model: str
-    image: ImageInputConfig = field(default_factory=default_image_config)
-    additional: dict[str, object] = field(default_factory=dict)
-
-
 def available_models() -> list[ModelOption]:
-    models = _read_models()
+    models = app_config.load_config().llm.profiles
     return [ModelOption(id=model_id, model=entry.model) for model_id, entry in models.items()]
 
 
 def load_config(model_id: str | None = None) -> LLMConfig:
-    models = _read_models()
-    selected_id = model_id if model_id is not None else next(iter(models))
-    entry = models.get(selected_id)
+    config = app_config.load_config().llm
+    selected_id = model_id if model_id is not None else config.default_profile
+    entry = config.profiles.get(selected_id) if selected_id is not None else None
     if entry is None:
-        raise RuntimeError("Selected model is not defined in models.json")
+        raise RuntimeError("Selected model is not defined in config.json llm.profiles")
+    image = entry.image
     return LLMConfig(
         endpoint=entry.endpoint,
-        api_key=entry.api_key,
+        api_key=entry.api_key.get_secret_value(),
         model=entry.model,
-        model_id=selected_id,
-        image=entry.image,
-        additional=entry.additional,
+        model_id=selected_id or "",
+        image=ImageInputConfig(
+            image.maxSide if image and image.maxSide is not None else config.image.maxSide,
+            image.quality if image and image.quality is not None else config.image.quality,
+        ),
+        additional=dict(entry.additional_parameters),
     )
-
-
-def _image_config(value: object, model_id: str) -> ImageInputConfig:
-    defaults = default_image_config()
-    if value is None:
-        return defaults
-    if not isinstance(value, dict):
-        raise RuntimeError(f"models.json profile {model_id!r}: image must be an object")
-    max_side = value.get("maxSide", defaults.max_side)
-    quality = value.get("quality", defaults.quality)
-    low, high = IMAGE_MAX_SIDE_RANGE
-    if not isinstance(max_side, int) or isinstance(max_side, bool) or not low <= max_side <= high:
-        raise RuntimeError(
-            f"models.json profile {model_id!r}: image.maxSide must be an integer between {low} and {high}"
-        )
-    low, high = IMAGE_QUALITY_RANGE
-    if not isinstance(quality, int) or isinstance(quality, bool) or not low <= quality <= high:
-        raise RuntimeError(
-            f"models.json profile {model_id!r}: image.quality must be an integer between {low} and {high}"
-        )
-    return ImageInputConfig(max_side=max_side, quality=quality)
-
-
-def _read_models() -> dict[str, _ModelEntry]:
-    try:
-        data = json.loads(MODELS_PATH.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise RuntimeError("models.json was not found in the repository root") from exc
-    except OSError as exc:
-        raise RuntimeError("models.json could not be read") from exc
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("models.json is not valid JSON") from exc
-    if not isinstance(data, dict) or not data:
-        raise RuntimeError("models.json must contain a non-empty object of model configurations")
-
-    models: dict[str, _ModelEntry] = {}
-    for model_id, values in data.items():
-        if not isinstance(model_id, str) or not model_id.strip() or not isinstance(values, dict):
-            raise RuntimeError("models.json contains an invalid model configuration")
-        model_values = {key: values.get(key) for key in ("model", "endpoint", "api_key")}
-        if any(not isinstance(value, str) or not value.strip() for value in model_values.values()):
-            raise RuntimeError("Each models.json entry must define non-empty model, endpoint, and api_key strings")
-        models[model_id] = _ModelEntry(
-            endpoint=model_values["endpoint"],
-            api_key=model_values["api_key"],
-            model=model_values["model"],
-            image=_image_config(values.get("image"), model_id),
-            additional=_additional_parameters(values.get("additional_parameters"), model_id),
-        )
-    return models
-
-
-def _additional_parameters(value: object, model_id: str) -> dict[str, object]:
-    if value is None:
-        return {}
-    if not isinstance(value, dict):
-        raise RuntimeError(f"models.json profile {model_id!r}: additional_parameters must be an object")
-    if any(not isinstance(key, str) for key in value):
-        raise RuntimeError(
-            f"models.json profile {model_id!r}: additional_parameters keys must be strings"
-        )
-    return dict(value)
 
 
 def image_data_url(image: bytes, media_type: str = "image/jpeg") -> str:
@@ -214,7 +119,7 @@ class ResponsesProvider:
         self.timeout = timeout
         self.attempts = max(1, attempts)
         if not self.config.configured:
-            raise RuntimeError("Selected model configuration is incomplete in models.json")
+            raise RuntimeError("Selected model configuration is incomplete in config.json")
         _validate_endpoint(self.config.endpoint)
 
     def respond(

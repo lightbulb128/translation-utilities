@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "server": {
+    "port": 8030,
+    "devPort": 5173
+  },
+  "localModels": {
+    "directory": ".models",
+    "device": "auto"
+  },
+  "vision": {
+    "detectionMaxSide": 1600
+  },
+  "llm": {
+    "defaultProfile": null,
+    "image": {
+      "maxSide": 1920,
+      "quality": 80
+    },
+    "profiles": {}
+  },
+  "inpaint": {
+    "sdCli": null
+  }
+}

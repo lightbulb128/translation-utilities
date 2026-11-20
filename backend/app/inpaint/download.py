@@ -206,7 +206,7 @@ def ensure_sd_cli() -> Path:
     if os.name != "nt":
         raise RuntimeError(
             "the managed stable-diffusion.cpp runtime is Windows-only; "
-            "set INPAINT_SD_CLI to a local sd-cli binary"
+            "set config.json inpaint.sdCli to a local sd-cli binary"
         )
 
     runtime_root.mkdir(parents=True, exist_ok=True)

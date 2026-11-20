@@ -316,8 +316,7 @@ def test_managed_sd_cli_requires_the_pinned_runtime_version(
     managed = root / "inpaint" / "sd-cpp" / config.SD_CLI_VERSION / "sd-cli.exe"
     managed.parent.mkdir(parents=True)
     managed.touch()
-    monkeypatch.setenv("VISION_MODEL_DIR", str(root))
-    monkeypatch.delenv("INPAINT_SD_CLI", raising=False)
+    monkeypatch.setattr(config, "model_dir", lambda: root)
     monkeypatch.setattr(shutil, "which", lambda _name: None)
 
     assert config.sd_cli_path() is None

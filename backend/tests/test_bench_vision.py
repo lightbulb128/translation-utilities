@@ -13,20 +13,20 @@ def test_bench_vision_rejects_missing_image_and_unknown_profile(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    models = tmp_path / "models.json"
+    models = tmp_path / "config.json"
     models.write_text(
         json.dumps(
-            {
+            {"llm": {"profiles": {
                 "fast": {
                     "model": "vision-model",
                     "endpoint": "https://models.example/v1",
                     "api_key": "hidden",
-                }
+                }}}
             }
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr("app.llm.MODELS_PATH", models)
+    monkeypatch.setattr("app.config.CONFIG_PATH", models)
     image = tmp_path / "sample.png"
     Image.new("RGB", (64, 64), "white").save(image)
 

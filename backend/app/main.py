@@ -12,11 +12,15 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import align
+from . import config as app_config
 from . import organize
+from . import workspace_cache
 from .jobs import Jobs
 from .llm import ResponsesProvider, available_models
 from .models import (
     BubbleOCRRequest,
+    ClearWorkspaceCacheRequest,
+    ClearWorkspaceCacheResult,
     ExportRequest,
     GenerateRequest,
     LabelPlusExportRequest,
@@ -44,6 +48,7 @@ from .models import (
     UpdateTranslateWorkContext,
     UpdatePagesRequest,
     WorkspaceOverview,
+    WorkspaceCache,
 )
 from . import labelplus
 from . import overview
@@ -101,6 +106,7 @@ def _restore_workspace() -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    app_config.load_config()
     _restore_workspace()
     yield
     try:
@@ -112,6 +118,8 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Manga Translation Utilities", version="0.1.0", lifespan=_lifespan)
+_cache_activity = workspace_cache.CacheActivity()
+app.add_middleware(workspace_cache.CacheActivityMiddleware, activity=_cache_activity)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -208,6 +216,31 @@ def get_workspace() -> dict:
 @app.get("/api/workspace/overview", response_model=WorkspaceOverview)
 def get_workspace_overview() -> dict:
     return overview.workspace_overview(workspace())
+
+
+@app.get("/api/workspace/cache", response_model=WorkspaceCache)
+def get_workspace_cache() -> WorkspaceCache:
+    summary, _, _ = workspace_cache.inventory(workspace().root)
+    summary.busy = _cache_activity.busy or _jobs.has_active()
+    return summary
+
+
+@app.post("/api/workspace/cache", response_model=ClearWorkspaceCacheResult)
+def clear_workspace_cache(request: ClearWorkspaceCacheRequest) -> ClearWorkspaceCacheResult:
+    try:
+        with _cache_activity.cleanup():
+            ws = workspace()
+            if str(ws.root) != request.root:
+                raise HTTPException(status_code=409, detail="The workspace changed. Refresh cache usage and retry.")
+            if _jobs.has_active():
+                raise HTTPException(status_code=409, detail="A job is active. Wait for it to finish and retry.")
+            deleted, remaining, errors = workspace_cache.clear(ws.root)
+            from .embed3.store import clear_workspace_memory
+
+            clear_workspace_memory(ws.root)
+            return ClearWorkspaceCacheResult(deleted=deleted, remaining=remaining, errors=errors)
+    except workspace_cache.CacheBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/api/workspace/close")
@@ -383,13 +416,13 @@ def translate_export_labelplus(request: LabelPlusExportRequest) -> dict:
 @app.get("/api/llm/status", response_model=LLMStatus)
 def llm_status() -> dict:
     try:
-        models = available_models()
+        config = app_config.load_config().llm
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
-        "configured": bool(models),
-        "models": [model.__dict__ for model in models],
-        "defaultModelId": models[0].id if models else None,
+        "configured": bool(config.profiles),
+        "models": [{"id": key, "model": entry.model} for key, entry in config.profiles.items()],
+        "defaultModelId": config.default_profile,
     }
 
 
@@ -531,8 +564,8 @@ def _run_ocr(
 def vision_status() -> dict:
     try:
         models = available_models()
-    except RuntimeError:
-        models = []
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return vision_ops.vision_status(bool(models))
 
 
@@ -750,10 +783,11 @@ if DIST.is_dir():
         return FileResponse(DIST / "index.html")
 
 
-def run(host: str = "127.0.0.1", port: int = 8000) -> None:
+def run(host: str = "127.0.0.1", port: int | None = None) -> None:
     import uvicorn
 
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    defaults = app_config.load_config().server
+    uvicorn.run(app, host=host, port=defaults.port if port is None else port, log_level="info")
 
 
 if __name__ == "__main__":

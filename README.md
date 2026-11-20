@@ -72,16 +72,18 @@ Development (auto-reload API + Vite HMR on http://127.0.0.1:5173):
 
 ```powershell
 .\run.ps1 dev
-.\run.ps1 dev --port 1234         # browser UI on 1234, API on 8000
+.\run.ps1 dev --port 1234         # browser UI on 1234, API on server.port (default 8030)
 .\run.ps1 dev --port 1234 --api-port 8002
 ```
 
 Development `--port` controls Vite's browser UI; `--api-port` controls the
-auto-reloading backend and its proxy target. The API defaults to 8000 (8001 when
-the UI uses 8000). Both servers bind only to `127.0.0.1`; occupied ports fail
+auto-reloading backend and its proxy target. The API uses `config.json`'s
+`server.port` (default 8030), the same port as production and Photoshop.
+The UI uses `server.devPort` (default 5173); the two ports must differ.
+Both servers bind only to `127.0.0.1`; occupied ports fail
 instead of silently choosing another port. Ctrl+C stops the development servers.
 PowerShell-style `-Port` / `-ApiPort` also work. Running `.\run.ps1` without a
-command still starts the built app, and `.\dev.ps1` forwards to `.\run.ps1 dev`.
+command still starts the built app.
 Use `.\run.ps1 --help` for usage. Commands work from any current directory.
 The run/dev commands require the root `.venv` and backend dependencies (set up
 with `.\run.ps1 install`); they install frontend dependencies with `npm ci` only
@@ -92,6 +94,24 @@ files directly in the folder); Step 4 reads images only from `raw/`. Pages are
 listed in natural filename order. The last opened folder is remembered in
 `.state/workspace.json` (gitignored) and reopened on launch, so reloading the
 browser or restarting the server lands back in the same workspace.
+
+The index page shows cache size and file count below each tool's existing input
+summary. A total and **Clear cache** button sit beneath the workspace picker;
+**Refresh** updates the statistics without generating previews. Cleanup is for
+the current workspace only, and asks for confirmation before removing Align &
+Crop previews, Translate proxies and raw AI response history, Embed v3 preview/
+render/import caches, and Upload thumbnails. Organize has no disposable cache.
+Saved crop settings, annotations, detection masks, raster masks/patches and
+exports stay intact. Shared font caches, models, login state, unknown cache
+folders and other workspaces are never cleared. Cache scans count regular files
+and their logical byte sizes without following symbolic links or junctions.
+Partial failures show the errors and remaining usage rather than reporting
+complete success.
+
+Clear caches after finishing work; raw AI response history is not recoverable,
+and future use may regenerate previews or text renders. Cleanup refuses while
+jobs or other API operations are active; if the button reports work in progress,
+refresh after it finishes. Refresh/reopening the index does not warm previews.
 
 To compare every model profile against a sample page, run the vision benchmark.
 It uses the real detection prompt, each profile's configured image cap/quality,
@@ -105,15 +125,89 @@ Tune it with `--models profile-a,profile-b`, `--repeat N`, `--timeout SECONDS`
 (default 180, one attempt), `--attempts N`, and `--json results.json`. A missing
 sample image is an error; pass any page image path instead.
 
-Step 4 AI assistance reads model profiles from a repository-root `models.json`.
+## Configuration
+
+All operator-maintained application settings live in the repository-root
+**`config.json`**, which is private and gitignored. Start with
+[`config.example.json`](config.example.json); every section is optional and a
+missing file uses built-in defaults (including an empty LLM profile collection).
+Validate without printing private values:
+
+```powershell
+cd backend; ..\.venv\Scripts\python.exe -m app.config
+```
+
+| Section / field | Default | Meaning |
+| --- | --- | --- |
+| `version` | `1` | Configuration format version |
+| `server.port` | `8030` | Main backend, development API and standalone Photoshop API |
+| `server.devPort` | `5173` | Development browser UI |
+| `localModels.directory` | `.models` | Shared local vision/OCR/inpainting weights and runtimes |
+| `localModels.device` | `auto` | `auto`, `cuda` or `cpu`; CUDA preference retains CPU fallback when unavailable |
+| `vision.detectionMaxSide` | `1600` | Local layout detector long edge, 512–4096 px |
+| `llm.image.maxSide` | `1920` | Outgoing LLM image long edge, 256–8192 px |
+| `llm.image.quality` | `80` | Outgoing LLM JPEG quality, 40–95 |
+| `llm.defaultProfile` | First profile, or none | Explicit default LLM profile ID |
+| `llm.profiles` | `{}` | Responses API profiles, keyed by selectable ID |
+| `inpaint.sdCli` | `null` | Optional stable-diffusion.cpp executable; otherwise managed runtime, then PATH |
+
+Relative paths resolve against `config.json`'s directory, not the working
+directory; `~` is supported. Invalid JSON, unknown fields and invalid values are
+errors, never silent defaults. Configuration errors omit input values so they
+cannot echo API keys. CLI port flags override configured defaults. All Python
+entry points use the same loader; direct `npm run dev` also reads public server
+defaults through it, while frontend builds still need only Node.js.
+Restart services after changing ports, model directories, executable paths or
+device preferences. LLM profiles and image defaults are reread for new requests;
+the AI panel's **Reload** refreshes its profile list.
+
+The retired `.env` and `models.json` are no longer read; the obsolete ComfyUI
+configuration, adapter and bundled workflow have been removed. To migrate another
+checkout, move the entire model-profile object into `llm.profiles`, and map
+`VISION_MAX_SIDE` / `VISION_JPEG_QUALITY` to `llm.image.maxSide` / `.quality`,
+`VISION_MODEL_DIR` / `VISION_DEVICE` to `localModels.directory` / `.device`,
+`VISION_DETECT_MAX_SIDE` to `vision.detectionMaxSide`, and `INPAINT_SD_CLI` to
+`inpaint.sdCli`. Validate before removing the old files. These legacy environment
+variables no longer override application settings.
+
+Do not put workspace documents or automatically saved state in this file:
+workspace data stays in its project folder, login cookies/browser profiles stay
+under `.state/`, and theme, prompt overrides and last-used editor/plugin settings
+remain UI preferences. Upload credential environment fallbacks are still supported.
+Never commit `config.json`, serve it to the frontend, or copy it into the plugin.
+Only non-secret server defaults are passed to launchers and the plugin installer.
+
+Repository-local runtime data lives under `.state/`: `workspace.json` remembers
+the last workspace, `upload/` and `browsers/` retain logins, and
+`cache/embed-v3/` holds shared font metadata, ASCII face copies and font samples.
+Only `.state/cache/` is disposable; do not clear all of `.state/` to clear caches.
+On first font use, legacy repository `.cache/embed-v3/fonts/` and `samples/`
+directories move into `.state/cache/embed-v3/`. Existing destination files cause
+an explicit migration error before any files move; resolve those conflicts and
+retry. Other workspace caches, including a workspace opened at the repo root,
+stay in place. Model storage is unchanged.
+
+### LLM profiles
+
+Step 4 reads profiles from `config.json`'s `llm.profiles`.
 Each entry is keyed by a selectable profile name and contains `model`, `endpoint`,
 and `api_key` strings. The endpoint may be the API base URL or the full
 `/responses` URL. The AI panel lists the profile name and model identifier; select
 which profile to use for translation, the optional vision fallbacks, and
-connection tests. The **Reload** button re-reads `models.json` without restarting
-the server (the file is read on every status request), so newly added or renamed
-profiles appear immediately. Keep `models.json` private; it is gitignored, and the
-API never returns endpoints or keys.
+connection tests. For example, add this under `llm.profiles`:
+
+```json
+{
+  "primary": {
+    "model": "your-model",
+    "endpoint": "https://provider.example/v1",
+    "api_key": "YOUR_API_KEY"
+  }
+}
+```
+
+The API never returns endpoints or keys. No LLM profiles are required for
+local-model and non-AI operations.
 
 ### Local bubble detection and OCR
 
@@ -124,7 +218,7 @@ page:
    (1152)](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152)
    finds text, onomatopoeia, bubbles and panels, then the app derives the
    inside/outside-bubble type from the bubble masks and builds reading order from
-   the panel layout. A vision LLM (`models.json`) stays selectable as an
+   the panel layout. A configured vision LLM stays selectable as an
    alternative detector.
 2. **OCR** — reads each detected crop with a local model:
    [Baberu OCR](https://huggingface.co/genshiai-daichi/baberu-ocr) (115 M, ONNX,
@@ -151,25 +245,20 @@ require accepting the license on
 the ungated `leejet/flux-3-image-klein-GGUF` Q4_K conversion. This is a
 multi-GB download; it does not load models into RAM/VRAM or install packages.
 Re-running reuses downloaded files.
-It uses the same `.models/` paths and Hugging Face cache as inference; the optional
-`VISION_MODEL_DIR` override is read from the environment or repo-root `.env`.
+It uses the same `localModels.directory` and Hugging Face cache as inference.
 If you skip it, weights still download on first use. Everything else keeps
-working without local models. `.env` also tunes `VISION_DEVICE` (`auto`/`cuda`/`cpu`),
-`VISION_MODEL_DIR`, and `VISION_DETECT_MAX_SIDE` (layout input long edge).
+working without local models.
 
-An entry in `models.json` may also include an optional `additional_parameters` object whose keys
+A profile in `llm.profiles` may also include an optional `additional_parameters` object whose keys
 are copied verbatim into every Responses API request for that profile, e.g.
 `"additional_parameters": {"reasoning_effort": "low", "max_tokens": 4096}`.
 `model` and `input` are set by the app and cannot be replaced; a `text` object is
 merged so the structured-output `format` survives; `"stream": false` disables SSE
 for that profile. Values are not interpreted or transformed.
 
-The JPEG proxy sent to vision detection is configured in the repository-root
-`.env` (see `.env.example`): `VISION_MAX_SIDE` caps the long edge (256–8192 px,
-never upscaled) and `VISION_JPEG_QUALITY` sets JPEG quality (40–95); the defaults
-are 1920 and 80. `.env` is gitignored and read at startup, so restart after
-editing. A model profile may override the pair with an optional
-`"image": {"maxSide": ..., "quality": ...}` object in `models.json`.
+The JPEG proxy sent to vision detection uses `llm.image` defaults (1920 px /
+quality 80, never upscaled). A profile may override either setting with an optional
+`"image": {"maxSide": ..., "quality": ...}` object.
 Full-resolution scans are never uploaded — detection reads the bounded proxy from
 `.cache/translate/preview/`.
 
@@ -210,10 +299,10 @@ images are listed as ignored).
   final/compressed/     step 6 JPEG outputs
   final/censored/       step 6 x/xc resolved copies
   final/merged/         step 6 upload-sized batches
-  project.json          per-page transforms, autosaved
+  cut/project.json      Align & Crop settings and per-page transforms, autosaved
   .cache/preview/       downscaled JPEG proxies (regenerated as needed)
   .cache/translate/     step 4 image proxies
-  .cache/embed-v3/      step 5b previews, selection overlays, text and font caches
+  .cache/embed-v3/      step 5b previews, selection overlays and rendered text
   .cache/llm/           raw Responses API results for inspection
   .cache/upload/        step 7 thumbnails for the selection grid
 ```
@@ -221,8 +310,13 @@ images are listed as ignored).
 Platform credentials are **not** stored in the workspace. They live in the repo's
 gitignored `.state/upload/` directory so a copied workspace never carries cookies.
 
-`project.json` is human-readable; deleting it simply resets every page to
-"unprocessed". Images stay plain PNG files, so any step can be run standalone.
+`cut/project.json` is human-readable; deleting it resets Align & Crop settings
+and every page to "unprocessed". This state stays under `cut/` even if the image
+export directory is customized. An existing root-level `project.json` moves here
+when the workspace opens and its state loads successfully. If both files exist,
+the `cut/` copy takes precedence and the root copy is left untouched; remove that
+legacy copy if you no longer want it as a fallback. Images stay plain PNG files,
+so any step can be run standalone.
 
 ## Step 4: Translate (manual annotation and AI assistance)
 
@@ -373,7 +467,7 @@ cd backend
 ..\.venv\Scripts\python.exe -m app.inpaint --model flux3 --download --upsample-prompt  # optional extra models/runtime
 ```
 
-Model files live under `.models/inpaint/` (`VISION_MODEL_DIR` retargets the
+Model files live under `.models/inpaint/` (`localModels.directory` retargets the
 tree). FLUX.3 uses the
 [`leejet/flux-3-image-klein-GGUF`](https://huggingface.co/leejet/flux-3-image-klein-GGUF)
 conversion of the transformer (`flux3-image-klein-Q4_K.gguf`; the ComfyUI
@@ -389,8 +483,8 @@ before downloading. The older GGUF files from the retired recipe and the unused
 manually; existing saved raster patches remain valid.
 The managed stable-diffusion.cpp runtime is a
 Windows CUDA 12 build in a versioned subdirectory of `.models/inpaint/sd-cpp/`;
-set `INPAINT_SD_CLI` to a local `sd-cli` binary on other platforms.
-`VISION_DEVICE=cpu` forces CPU for the Torch models.
+set `inpaint.sdCli` to a local `sd-cli` binary on other platforms.
+`localModels.device: "cpu"` forces CPU for the Torch models.
 
 Keep FLUX model swapping explicit: the resident server is shared, so switching to
 the other FLUX model unloads the first one, and `POST /api/inpaint/unload` with
@@ -473,9 +567,12 @@ covering the selection. The model still works on the selection's bounding box (a
 written, so a circular or lasso selection leaves a matching patch instead of a
 rectangle. The `Inpaint patch N` layer lands directly above the layer it was run
 from and the rest of the layer stack keeps its visibility. The sidecar
-(`.\ps-plugin\start-server.ps1`, `127.0.0.1:8010`) uses the same
-`inpaint.remove_mask` pipeline as Embed v3, with no ComfyUI, workflow or
-`embed.json` dependency. It plans a source-resolution crop with at least 128 px
+(`.\ps-plugin\start-server.ps1`) uses `server.port` (default `127.0.0.1:8030`)
+and reuses the main backend when it is already running. Otherwise it starts the
+standalone Photoshop API, with the same `inpaint.remove_mask` pipeline as Embed v3.
+The standalone service owns only the patch API: stop it before starting the full
+app on the same port, or just start the full app first and use it for both tools.
+It plans a source-resolution crop with at least 128 px
 of context, masks only the selection box, and returns only its raw patch pixels.
 Padding, feathering, composite/active-layer input, optional uniform-area prefill,
 and generative prompt/seed controls are available.
@@ -484,8 +581,11 @@ The panel is now **Plugins → Local Text Removal**. Re-run
 `.\ps-plugin\install.ps1`, restart Photoshop, and restart the sidecar (or main
 backend). Old sidecars are rejected instead of silently using the old ComfyUI
 workflow. Existing plugin identity, connection and pixel settings are retained;
-old ComfyUI prompts are not migrated. `comfy.py`, `embed_config.py` and the
-bundled workflow remain legacy utilities, not the plugin's execution path.
+old ComfyUI prompts are not migrated. The obsolete ComfyUI adapter, configuration
+loader and bundled workflow have been removed. The installer copies only the
+configured public server URL and adds its port to the installed UXP permissions;
+reinstall after changing `server.port`. The previous default URL on port 8010
+automatically follows the new default, while other saved connection URLs remain.
 Setup and limits: [ps-plugin/README.md](ps-plugin/README.md).
 
 ## Step 5b: Embed v3 (selection cleanup and cached text)
@@ -706,7 +806,7 @@ name order. This needs
 `uharfbuzz` and `freetype-py` (both in `backend/requirements.txt`); `jieba` is also
 required for smart wrapping. `freetype-py`
 cannot open the Chinese font filenames on Windows, so faces are copied to an ASCII
-name under `.cache/embed-v3/fonts/` before loading.
+name under the repo's `.state/cache/embed-v3/fonts/` before loading.
 
 ## Step 6: Organize (final output packaging)
 

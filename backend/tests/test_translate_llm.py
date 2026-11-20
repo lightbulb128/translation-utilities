@@ -416,24 +416,24 @@ def test_additional_parameters_must_be_an_object(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    config_path = tmp_path / "models.json"
+    config_path = tmp_path / "config.json"
     base = {
         "model": "vision-model",
         "endpoint": "https://models.example/v1",
         "api_key": "hidden",
     }
     config_path.write_text(
-        json.dumps({"ok": {**base, "additional_parameters": {"reasoning_effort": "low"}}}),
+        json.dumps({"llm": {"profiles": {"ok": {**base, "additional_parameters": {"reasoning_effort": "low"}}}}}),
         encoding="utf-8",
     )
-    monkeypatch.setattr("app.llm.MODELS_PATH", config_path)
+    monkeypatch.setattr("app.config.CONFIG_PATH", config_path)
     assert load_config("ok").additional == {"reasoning_effort": "low"}
 
     config_path.write_text(
-        json.dumps({"bad": {**base, "additional_parameters": "nope"}}),
+        json.dumps({"llm": {"profiles": {"bad": {**base, "additional_parameters": "nope"}}}}),
         encoding="utf-8",
     )
-    with pytest.raises(RuntimeError, match="additional_parameters must be an object"):
+    with pytest.raises(RuntimeError, match="additional_parameters"):
         load_config("bad")
 
 
@@ -1112,24 +1112,24 @@ def test_clear_translation_empties_text_and_unlocks_regions(tmp_path: Path) -> N
     assert [bubble.text for bubble in saved.bubbles] == ["一", "二"]
 
 
-def test_llm_status_rereads_models_json_on_every_call(
+def test_llm_status_rereads_config_json_on_every_call(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    config_path = tmp_path / "models.json"
+    config_path = tmp_path / "config.json"
     base = {
         "model": "vision-model",
         "endpoint": "https://models.example/v1",
         "api_key": "hidden",
     }
-    monkeypatch.setattr("app.llm.MODELS_PATH", config_path)
+    monkeypatch.setattr("app.config.CONFIG_PATH", config_path)
     from app.main import llm_status
 
-    config_path.write_text(json.dumps({"first": base}), encoding="utf-8")
+    config_path.write_text(json.dumps({"llm": {"profiles": {"first": base}}}), encoding="utf-8")
     assert [model["id"] for model in llm_status()["models"]] == ["first"]
 
     config_path.write_text(
-        json.dumps({"first": base, "second": {**base, "model": "another-model"}}),
+        json.dumps({"llm": {"profiles": {"first": base, "second": {**base, "model": "another-model"}}}}),
         encoding="utf-8",
     )
     status = llm_status()
@@ -1141,7 +1141,7 @@ def test_image_input_settings_are_optional_and_validated(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    config_path = tmp_path / "models.json"
+    config_path = tmp_path / "config.json"
     base = {
         "model": "vision-model",
         "endpoint": "https://models.example/v1",
@@ -1149,47 +1149,30 @@ def test_image_input_settings_are_optional_and_validated(
     }
     config_path.write_text(
         json.dumps(
-            {
+            {"llm": {"profiles": {
                 "capped": {**base, "image": {"maxSide": 1536, "quality": 70}},
                 "default": base,
-            }
+            }}}
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr("app.llm.MODELS_PATH", config_path)
+    monkeypatch.setattr("app.config.CONFIG_PATH", config_path)
 
     assert load_config("capped").image == ImageInputConfig(max_side=1536, quality=70)
     assert load_config("default").image == ImageInputConfig()
 
-    monkeypatch.setattr("app.llm.DEFAULT_IMAGE_MAX_SIDE", 1600)
-    monkeypatch.setattr("app.llm.DEFAULT_IMAGE_QUALITY", 75)
+    config_path.write_text(json.dumps({"llm": {
+        "image": {"maxSide": 1600, "quality": 75}, "profiles": {"default": base},
+    }}), encoding="utf-8")
     assert load_config("default").image == ImageInputConfig(max_side=1600, quality=75)
 
-    config_path.write_text(json.dumps({"bad": {**base, "image": {"quality": 10}}}), encoding="utf-8")
+    config_path.write_text(json.dumps({"llm": {"profiles": {"bad": {**base, "image": {"quality": 10}}}}}), encoding="utf-8")
     with pytest.raises(RuntimeError, match="image.quality"):
         load_config("bad")
 
-    config_path.write_text(json.dumps({"bad": {**base, "image": {"maxSide": 64}}}), encoding="utf-8")
+    config_path.write_text(json.dumps({"llm": {"profiles": {"bad": {**base, "image": {"maxSide": 64}}}}}), encoding="utf-8")
     with pytest.raises(RuntimeError, match="image.maxSide"):
         load_config("bad")
-
-
-def test_env_image_settings_are_parsed_and_validated(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.llm import _env_int
-
-    monkeypatch.delenv("VISION_MAX_SIDE", raising=False)
-    assert _env_int("VISION_MAX_SIDE", 1920, 256, 8192) == 1920
-
-    monkeypatch.setenv("VISION_MAX_SIDE", "  1600 ")
-    assert _env_int("VISION_MAX_SIDE", 1920, 256, 8192) == 1600
-
-    monkeypatch.setenv("VISION_MAX_SIDE", "huge")
-    with pytest.raises(RuntimeError, match="VISION_MAX_SIDE"):
-        _env_int("VISION_MAX_SIDE", 1920, 256, 8192)
-
-    monkeypatch.setenv("VISION_JPEG_QUALITY", "99")
-    with pytest.raises(RuntimeError, match="between 40 and 95"):
-        _env_int("VISION_JPEG_QUALITY", 80, 40, 95)
 
 
 def test_page_info_reports_stale_prompt_versions(tmp_path: Path) -> None:
@@ -1219,10 +1202,10 @@ def test_model_catalog_and_status_never_return_api_keys(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    config_path = tmp_path / "models.json"
+    config_path = tmp_path / "config.json"
     config_path.write_text(
         json.dumps(
-            {
+            {"llm": {"profiles": {
                 "first": {
                     "model": "test-model",
                     "endpoint": "https://models.example/v1",
@@ -1233,11 +1216,11 @@ def test_model_catalog_and_status_never_return_api_keys(
                     "endpoint": "https://models.example/v1",
                     "api_key": "also-secret",
                 },
-            }
+            }}}
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr("app.llm.MODELS_PATH", config_path)
+    monkeypatch.setattr("app.config.CONFIG_PATH", config_path)
     from app.main import llm_status
 
     status = llm_status()

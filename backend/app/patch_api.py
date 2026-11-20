@@ -5,7 +5,7 @@ rectangle (``/plan``), then the pixels for it (``/remove``). Requests carry raw
 pixels and no workspace, so the plugin works on any open document without a
 gallery folder.
 
-Run the sidecar on its own with ``python -m app.patch_api`` (127.0.0.1:8010);
+Run the sidecar on its own with ``python -m app.patch_api`` (127.0.0.1:8030 by default);
 the full app in ``main.py`` mounts the same router on its own port.
 """
 
@@ -17,6 +17,7 @@ import binascii
 import math
 import tempfile
 import time
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
@@ -32,6 +33,7 @@ from .inpaint import registry as inpaint
 from .inpaint import config
 from .inpaint.pipeline import expand_bounds
 from .inpaint.sd_cpp import InpaintRuntimeError
+from . import config as app_config
 
 # Guardrails for what a single plugin request may push through the model.
 MAX_CROP_SIDE = 8192
@@ -238,7 +240,12 @@ def create_app():
     """The plugin-only sidecar: this router and nothing else."""
     from fastapi import FastAPI
 
-    sidecar = FastAPI(title="Local text removal for Photoshop", version="0.2.0")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        app_config.load_config()
+        yield
+
+    sidecar = FastAPI(title="Local text removal for Photoshop", version="0.2.0", lifespan=lifespan)
     sidecar.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
@@ -252,19 +259,20 @@ def create_app():
 app = create_app()
 
 
-def run(host: str = "127.0.0.1", port: int = 8010) -> None:
+def run(host: str = "127.0.0.1", port: int | None = None) -> None:
     import uvicorn
 
     try:
         TRACE_PATH.write_text("", encoding="utf-8")
     except OSError:
         pass
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    defaults = app_config.load_config().server
+    uvicorn.run(app, host=host, port=defaults.port if port is None else port, log_level="info")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Local inpainting sidecar for the Photoshop plugin")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8010)
+    parser.add_argument("--port", type=int)
     args = parser.parse_args()
     run(args.host, args.port)
