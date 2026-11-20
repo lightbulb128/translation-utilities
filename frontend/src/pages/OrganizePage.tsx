@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   Combine,
+  Droplets,
   FileArchive,
   FolderOpen,
   Loader2,
@@ -18,10 +19,13 @@ import {
   type Job,
   type OrganizeFolderInfo,
   type OrganizeGrayScan,
+  type OrganizeCompressSource,
   type OrganizeInfo,
   type OrganizeMergePlan,
+  type OrganizeMergeSource,
   type OrganizeRunResult,
   type OrganizeSplitPlan,
+  type OrganizeSplitSource,
 } from '../api'
 import { ConfirmAction } from '../components/ConfirmAction'
 import { JobBar } from '../components/JobBar'
@@ -33,6 +37,7 @@ import { useStore } from '../store'
 
 type ConfirmState =
   | { kind: 'gray'; names: string[]; ratio: number; sample: number }
+  | { kind: 'transparency' }
   | { kind: 'compress' }
   | { kind: 'split' }
   | { kind: 'merge' }
@@ -48,8 +53,21 @@ const primary =
   'flex items-center gap-1.5 rounded-md bg-accent-500 px-3 py-1.5 text-[11px] font-semibold text-on-accent transition hover:bg-accent-400 disabled:opacity-40'
 const secondary =
   'flex items-center gap-1.5 rounded-md border border-ink-700 px-3 py-1.5 text-[11px] text-ink-300 transition hover:border-ink-500 hover:text-ink-0 disabled:opacity-40'
-const numberInput =
-  'w-20 rounded-md border border-ink-700 bg-ink-850 px-2 py-1 font-mono text-[12px] text-ink-0 outline-none focus:border-accent-500'
+const fieldLabel = 'text-[10px] uppercase tracking-wide text-ink-500'
+const fieldHint = 'text-[10px] normal-case tracking-normal text-ink-600'
+const control =
+  'h-8 rounded-md border border-ink-700 bg-ink-850 px-2 text-[12px] text-ink-0 outline-none focus:border-accent-500'
+const numberInput = `${control} w-20 font-mono`
+
+const COMPRESS_FOLDERS: OrganizeCompressSource[] = ['original', 'transparency']
+// Priority order: the first folder with images becomes the default.
+const SPLIT_FOLDERS: OrganizeSplitSource[] = ['compressed', 'original', 'transparency']
+const MERGE_FOLDERS: OrganizeMergeSource[] = [
+  'censored',
+  'compressed',
+  'original',
+  'transparency',
+]
 
 export function OrganizePage() {
   const runJob = useStore((state) => state.runJob)
@@ -62,11 +80,22 @@ export function OrganizePage() {
   const [error, setError] = useState<string | null>(null)
   const [quality, setQuality] = useState(95)
   const [maxKb, setMaxKb] = useState(3000)
+  const [downscaleFactor, setDownscaleFactor] = useState(1)
+  const [outputFormat, setOutputFormat] = useState<'jpg' | 'png'>('jpg')
+  const [compressSource, setCompressSource] =
+    useState<OrganizeCompressSource>('original')
+  const [transTolerance, setTransTolerance] = useState(10)
+  const [transTarget, setTransTarget] = useState<'white' | 'black'>('white')
+  const [transparencyFirst, setTransparencyFirst] = useState(false)
+  const [splitSource, setSplitSource] =
+    useState<OrganizeSplitSource>('compressed')
+  const [mergeSource, setMergeSource] = useState<OrganizeMergeSource>('censored')
   const [target, setTarget] = useState(18)
   const [mergeQuality, setMergeQuality] = useState(95)
+  const [mergeOutputFormat, setMergeOutputFormat] = useState<'jpg' | 'png'>('jpg')
   const [mergeCap, setMergeCap] = useState(true)
   const [mergeMaxMb, setMergeMaxMb] = useState(10)
-  const [grayRatioPct, setGrayRatioPct] = useState(95)
+  const [grayRatioPct, setGrayRatioPct] = useState(98)
   const [graySample, setGraySample] = useState(3)
   const [gray, setGray] = useState<OrganizeGrayScan | null>(null)
   const [grayBusy, setGrayBusy] = useState(false)
@@ -77,29 +106,30 @@ export function OrganizePage() {
   const [confirm, setConfirm] = useState<ConfirmState | null>(null)
   const [lastRun, setLastRun] = useState<string | null>(null)
 
+  const countOf = (name: OrganizeMergeSource) => (info ? info[name].count : 0)
+  const compressOptions = COMPRESS_FOLDERS.filter((name) => countOf(name) > 0)
+  const splitOptions = SPLIT_FOLDERS.filter((name) => countOf(name) > 0)
+  const mergeOptions = MERGE_FOLDERS.filter((name) => countOf(name) > 0)
+  const activeCompress: OrganizeCompressSource | undefined =
+    compressOptions.includes(compressSource) ? compressSource : compressOptions[0]
+  const activeSplit: OrganizeSplitSource | undefined = splitOptions.includes(splitSource)
+    ? splitSource
+    : splitOptions[0]
+  const activeMerge: OrganizeMergeSource | undefined = mergeOptions.includes(mergeSource)
+    ? mergeSource
+    : mergeOptions[0]
+
   const refresh = useCallback(async () => {
     setError(null)
     setPlanBusy(true)
     try {
-      const next = await api.organizeInfo()
-      setInfo(next)
-      if (next.original.exists) {
-        const [splitPlan, mergePlan] = await Promise.allSettled([
-          api.organizeSplitPlan(),
-          api.organizeMergePlan(target),
-        ])
-        setSplit(splitPlan.status === 'fulfilled' ? splitPlan.value : null)
-        setMerge(mergePlan.status === 'fulfilled' ? mergePlan.value : null)
-      } else {
-        setSplit(null)
-        setMerge(null)
-      }
+      setInfo(await api.organizeInfo())
     } catch (err) {
       setError((err as Error).message)
     } finally {
       setPlanBusy(false)
     }
-  }, [target])
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -109,15 +139,6 @@ export function OrganizePage() {
         const next = await api.organizeInfo()
         if (!alive) return
         setInfo(next)
-        if (next.original.exists) {
-          const [splitPlan, mergePlan] = await Promise.allSettled([
-            api.organizeSplitPlan(),
-            api.organizeMergePlan(18),
-          ])
-          if (!alive) return
-          setSplit(splitPlan.status === 'fulfilled' ? splitPlan.value : null)
-          setMerge(mergePlan.status === 'fulfilled' ? mergePlan.value : null)
-        }
       } catch (err) {
         if (alive) {
           setInfo(null)
@@ -135,17 +156,28 @@ export function OrganizePage() {
   }, [])
 
   useEffect(() => {
-    if (!info?.original.exists) return
+    if (!info || !activeSplit) return
+    const timer = window.setTimeout(() => {
+      api
+        .organizeSplitPlan(activeSplit)
+        .then((plan) => setSplit(plan))
+        .catch(() => setSplit(null))
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [activeSplit, info])
+
+  useEffect(() => {
+    if (!info || !activeMerge) return
     const timer = window.setTimeout(() => {
       setPlanBusy(true)
       api
-        .organizeMergePlan(target)
+        .organizeMergePlan(target, mergeOutputFormat, activeMerge)
         .then((plan) => setMerge(plan))
         .catch(() => setMerge(null))
         .finally(() => setPlanBusy(false))
     }, 250)
     return () => window.clearTimeout(timer)
-  }, [target, info?.original.exists])
+  }, [activeMerge, info, mergeOutputFormat, target])
 
   const scanGray = useCallback(async () => {
     setError(null)
@@ -195,9 +227,32 @@ export function OrganizePage() {
     [refresh, runJob],
   )
 
-  const runCompress = useCallback(async () => {
+  const runTransparency = useCallback(async () => {
     const result = await run(() =>
-      api.organizeCompress({ quality, maxKb, overwrite: true }),
+      api.organizeTransparency({
+        tolerance: transTolerance,
+        target: transTarget,
+        overwrite: true,
+      }),
+    )
+    if (result?.status === 'done') {
+      const data = result.result as { errors?: string[] } | null
+      if (data?.errors?.length) notify('error', data.errors[0])
+      notify('info', result.message || 'Transparency finished')
+    }
+  }, [notify, run, transTarget, transTolerance])
+
+  const runCompress = useCallback(async () => {
+    if (!activeCompress) return
+    const result = await run(() =>
+      api.organizeCompress({
+        source: activeCompress,
+        quality,
+        maxKb,
+        downscaleFactor,
+        outputFormat,
+        overwrite: true,
+      }),
     )
     if (result?.status === 'done') {
       const data = result.result as { warnings?: string[]; errors?: string[] } | null
@@ -205,23 +260,27 @@ export function OrganizePage() {
       if (data?.warnings?.length) notify('error', data.warnings[0])
       notify('info', result.message || 'Compression finished')
     }
-  }, [maxKb, notify, quality, run])
+  }, [activeCompress, downscaleFactor, maxKb, notify, outputFormat, quality, run])
 
   const runSplit = useCallback(async () => {
-    const result = await run(() => api.organizeSplit(true))
+    if (!activeSplit) return
+    const result = await run(() => api.organizeSplit(true, activeSplit))
     if (result?.status === 'done') {
       const data = result.result as { skipped?: boolean; reason?: string } | null
       if (data?.skipped) notify('info', data.reason || 'Split skipped')
       else notify('info', result.message || 'Split finished')
     }
-  }, [notify, run])
+  }, [activeSplit, notify, run])
 
   const runMerge = useCallback(async () => {
+    if (!activeMerge) return
     const result = await run(() =>
       api.organizeMerge({
+        source: activeMerge,
         target,
         quality: mergeQuality,
         maxKb: mergeCap ? mergeMaxMb * 1024 : 0,
+        outputFormat: mergeOutputFormat,
         overwrite: true,
       }),
     )
@@ -230,7 +289,16 @@ export function OrganizePage() {
       if (warnings.length) notify('error', warnings[0])
       notify('info', result.message || 'Merge finished')
     }
-  }, [mergeCap, mergeMaxMb, mergeQuality, notify, run, target])
+  }, [
+    activeMerge,
+    mergeCap,
+    mergeMaxMb,
+    mergeOutputFormat,
+    mergeQuality,
+    notify,
+    run,
+    target,
+  ])
 
   const runPipeline = useCallback(
     async (grayNames: string[], grayRatio: number, graySample: number) => {
@@ -239,11 +307,20 @@ export function OrganizePage() {
           grayNames,
           grayRatio,
           graySample,
+          transparency: transparencyFirst,
+          transparencyTolerance: transTolerance,
+          transparencyTarget: transTarget,
+          compressSource: activeCompress ?? 'original',
+          splitSource: activeSplit ?? null,
+          mergeSource: activeMerge ?? null,
           quality,
           maxKb,
+          downscaleFactor,
+          outputFormat,
           target,
           mergeQuality,
           mergeMaxKb: mergeCap ? mergeMaxMb * 1024 : 0,
+          mergeOutputFormat,
           overwrite: true,
         }),
       )
@@ -261,7 +338,25 @@ export function OrganizePage() {
       if (data?.gray?.converted?.length) setGray(null)
       setLastRun(result.message || null)
     },
-    [maxKb, mergeCap, mergeMaxMb, mergeQuality, notify, quality, run, target],
+    [
+      activeCompress,
+      activeMerge,
+      activeSplit,
+      downscaleFactor,
+      maxKb,
+      mergeCap,
+      mergeMaxMb,
+      mergeOutputFormat,
+      mergeQuality,
+      notify,
+      outputFormat,
+      quality,
+      run,
+      target,
+      transTarget,
+      transTolerance,
+      transparencyFirst,
+    ],
   )
 
   const pickFolder = useCallback(async () => {
@@ -299,6 +394,12 @@ export function OrganizePage() {
     [refresh],
   )
 
+  const requestTransparency = useCallback(() => {
+    if (!info) return
+    if (info.transparency.count > 0) setConfirm({ kind: 'transparency' })
+    else void runTransparency()
+  }, [info, runTransparency])
+
   const requestCompress = useCallback(() => {
     if (!info) return
     if (info.compressed.count > 0) setConfirm({ kind: 'compress' })
@@ -306,16 +407,16 @@ export function OrganizePage() {
   }, [info, runCompress])
 
   const requestSplit = useCallback(() => {
-    if (!split?.canRun) return
+    if (!activeSplit || !split?.canRun) return
     if (split.existing > 0) setConfirm({ kind: 'split' })
     else void runSplit()
-  }, [runSplit, split])
+  }, [activeSplit, runSplit, split])
 
   const requestMerge = useCallback(() => {
-    if (!merge?.feasible) return
+    if (!activeMerge || !merge?.feasible) return
     if (merge.existing > 0) setConfirm({ kind: 'merge' })
     else void runMerge()
-  }, [merge, runMerge])
+  }, [activeMerge, merge, runMerge])
 
   const requestRunAll = useCallback(async () => {
     if (!info?.original.exists || info.original.count === 0) return
@@ -325,9 +426,12 @@ export function OrganizePage() {
       if (!scan) return
       grayNames = scan.candidates.map((candidate) => candidate.name)
     }
-    const replace = [info.compressed, info.censored, info.merged].some(
-      (folder) => folder.count > 0,
-    )
+    const replace = [
+      ...(transparencyFirst ? [info.transparency] : []),
+      info.compressed,
+      info.censored,
+      info.merged,
+    ].some((folder) => folder.count > 0)
     if (grayNames.length === 0 && !replace) {
       await runPipeline(grayNames, grayRatioPct / 100, graySample)
       return
@@ -339,12 +443,28 @@ export function OrganizePage() {
       graySample,
       replace,
     })
-  }, [convertGray, grayRatioPct, graySample, info, runPipeline, scanGray])
+  }, [
+    convertGray,
+    grayRatioPct,
+    graySample,
+    info,
+    runPipeline,
+    scanGray,
+    transparencyFirst,
+  ])
 
   const jobRunning = Boolean(job && (job.status === 'queued' || job.status === 'running'))
   const disabled = jobRunning || planBusy || opening || grayBusy
   const empty = !info?.original.exists || info.original.count === 0
-  const mergeStale = Boolean(merge && merge.target !== target)
+  const mergeStale = Boolean(
+    merge &&
+      (merge.target !== target ||
+        merge.outputFormat !== mergeOutputFormat ||
+        (activeMerge !== undefined && merge.inputKind !== activeMerge)),
+  )
+  const splitStale = Boolean(
+    split && activeSplit !== undefined && split.inputKind !== activeSplit,
+  )
 
   if (booting) {
     return (
@@ -435,7 +555,7 @@ export function OrganizePage() {
               <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
                 {empty
                   ? 'Put finished translated pages in final/original/, then refresh.'
-                  : `Quality ${quality} · compressed max ${maxKb > 0 ? `${maxKb} KB` : 'none'} · merged ${mergeCap ? `${mergeMaxMb} MB max` : 'uncapped'} · target ${target}`}
+                  : `${outputFormat.toUpperCase()} ${outputFormat === 'jpg' ? `q${quality}` : pngQualityHint(quality)} · scale ${downscaleFactor} · transparency ${transparencyFirst ? `${transTarget} ±${transTolerance}` : 'off'} · compressed max ${maxKb > 0 ? `${maxKb} KB` : 'none'} · merge ${mergeOutputFormat.toUpperCase()} ${mergeOutputFormat === 'jpg' ? `q${mergeQuality}` : pngQualityHint(mergeQuality)} · ${mergeCap ? `${mergeMaxMb} MB max` : 'uncapped'} · target ${target}`}
               </p>
             </div>
             <label className="flex items-center gap-1.5 text-[11px] text-ink-400">
@@ -446,6 +566,15 @@ export function OrganizePage() {
                 className="accent-accent-500"
               />
               Convert gray first
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-ink-400">
+              <input
+                type="checkbox"
+                checked={transparencyFirst}
+                onChange={(event) => setTransparencyFirst(event.target.checked)}
+                className="accent-accent-500"
+              />
+              Transparency first
             </label>
             <button
               type="button"
@@ -485,7 +614,7 @@ export function OrganizePage() {
               icon={ScanSearch}
               step={1}
               title="Grayscale check"
-              description="Find RGB/RGBA pages whose pixels are effectively gray, then overwrite them as true grayscale."
+              description="Find effectively gray pages and overwrite them as grayscale."
               action={
                 <div className="ml-auto flex items-center gap-2">
                   <button
@@ -523,7 +652,7 @@ export function OrganizePage() {
               }
             >
               <FolderLine folder={info.original} />
-              <div className="mt-3 flex flex-wrap items-end gap-3">
+              <div className="mt-3 flex flex-wrap items-start gap-3">
                 <NumberField
                   label="Gray ratio (%)"
                   value={grayRatioPct}
@@ -534,7 +663,7 @@ export function OrganizePage() {
                     setGray(null)
                   }}
                 />
-                <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-ink-500">
+                <label className={`flex flex-col gap-1 ${fieldLabel}`}>
                   <span>Sample</span>
                   <select
                     value={graySample}
@@ -542,17 +671,13 @@ export function OrganizePage() {
                       setGraySample(Number(event.target.value))
                       setGray(null)
                     }}
-                    className="w-28 rounded-md border border-ink-700 bg-ink-850 px-2 py-1 text-[12px] text-ink-0 outline-none focus:border-accent-500"
+                    className={`${control} w-28`}
                   >
                     <option value={1}>All pixels</option>
                     <option value={3}>1 in 3×3</option>
                     <option value={5}>1 in 5×5</option>
                   </select>
                 </label>
-                <p className="pb-1 text-[10px] text-ink-500">
-                  Share of sampled pixels that must be gray; per-channel tolerance{' '}
-                  {gray?.threshold ?? 10}.
-                </p>
               </div>
               {gray ? (
                 <div className="mt-3 space-y-2">
@@ -598,15 +723,59 @@ export function OrganizePage() {
             </StepCard>
 
             <StepCard
-              icon={FileArchive}
+              icon={Droplets}
               step={2}
+              title="Transparency"
+              description="Make target-colour pixels transparent; writes PNG to final/transparency/."
+              action={
+                <button
+                  type="button"
+                  onClick={requestTransparency}
+                  disabled={disabled || empty}
+                  className={`${primary} ml-auto`}
+                >
+                  <Droplets size={12} />
+                  Make transparent
+                </button>
+              }
+            >
+              <FolderLine folder={info.transparency} />
+              <div className="mt-3 flex flex-wrap items-start gap-3">
+                <NumberField
+                  label="Tolerance"
+                  value={transTolerance}
+                  min={0}
+                  max={255}
+                  onChange={setTransTolerance}
+                  hint="max channel distance"
+                />
+                <label className={`flex flex-col gap-1 ${fieldLabel}`}>
+                  <span>Target</span>
+                  <select
+                    value={transTarget}
+                    onChange={(event) => {
+                      const next = event.target.value
+                      if (next === 'white' || next === 'black') setTransTarget(next)
+                    }}
+                    className={`${control} w-28`}
+                  >
+                    <option value="white">White</option>
+                    <option value="black">Black</option>
+                  </select>
+                </label>
+              </div>
+            </StepCard>
+
+            <StepCard
+              icon={FileArchive}
+              step={3}
               title="Compress"
-              description="Write every page in final/original/ to final/compressed/ as a JPEG."
+              description="Resize and write the selected pages to final/compressed/."
               action={
                 <button
                   type="button"
                   onClick={requestCompress}
-                  disabled={disabled || empty}
+                  disabled={disabled || !activeCompress}
                   className={`${primary} ml-auto`}
                 >
                   <FileArchive size={12} />
@@ -616,12 +785,20 @@ export function OrganizePage() {
             >
               <FolderLine folder={info.compressed} />
               <div className="mt-3 flex flex-wrap items-start gap-3">
+                <SourcePicker
+                  label="Input"
+                  value={activeCompress}
+                  folders={compressOptions}
+                  counts={(name) => countOf(name)}
+                  onChange={setCompressSource}
+                />
                 <NumberField
                   label="Quality"
                   value={quality}
                   min={1}
                   max={100}
                   onChange={setQuality}
+                  hint={outputFormat === 'png' ? pngQualityHint(quality) : undefined}
                 />
                 <NumberField
                   label="Max size (KB)"
@@ -631,22 +808,43 @@ export function OrganizePage() {
                   onChange={setMaxKb}
                   hint="0 = no size cap"
                 />
-                <p className="pt-4 text-[10px] text-ink-500">
-                  Quality is lowered in steps of 5 until the file fits the cap.
-                </p>
+                <DecimalField
+                  key={downscaleFactor}
+                  label="Pixel-area scale"
+                  value={downscaleFactor}
+                  min={0.01}
+                  max={1}
+                  step={0.01}
+                  onChange={setDownscaleFactor}
+                  hint="0.5 = half the pixels"
+                />
+                <label className={`flex flex-col gap-1 ${fieldLabel}`}>
+                  <span>Output type</span>
+                  <select
+                    value={outputFormat}
+                    onChange={(event) => {
+                      const next = event.target.value
+                      if (next === 'jpg' || next === 'png') setOutputFormat(next)
+                    }}
+                    className={`${control} w-24`}
+                  >
+                    <option value="jpg">JPG</option>
+                    <option value="png">PNG</option>
+                  </select>
+                </label>
               </div>
             </StepCard>
 
             <StepCard
               icon={Scissors}
-              step={3}
+              step={4}
               title="Split censored pages"
-              description="Use final/compressed/ when it exists, otherwise final/original/. Each x/xc pair keeps xc and drops x."
+              description="Each x/xc pair keeps xc and drops x."
               action={
                 <button
                   type="button"
                   onClick={requestSplit}
-                  disabled={disabled || !split?.canRun}
+                  disabled={disabled || !split?.canRun || splitStale}
                   className={`${primary} ml-auto`}
                 >
                   <Scissors size={12} />
@@ -654,9 +852,18 @@ export function OrganizePage() {
                 </button>
               }
             >
-              {split ? (
+              {activeSplit && split ? (
                 <div className="space-y-2">
                   <FolderLine folder={info.censored} />
+                  <div className="flex flex-wrap items-start gap-3">
+                    <SourcePicker
+                      label="Input"
+                      value={activeSplit}
+                      folders={splitOptions}
+                      counts={countOf}
+                      onChange={setSplitSource}
+                    />
+                  </div>
                   <p className="text-[11px] text-ink-400">
                     Input: <span className="font-mono">{shortPath(split.inputDir)}</span> ·{' '}
                     {split.total} image(s) ·{' '}
@@ -669,6 +876,9 @@ export function OrganizePage() {
                     >
                       {split.pairs.length} pair(s)
                     </span>
+                    {splitStale ? (
+                      <span className="ml-2 text-ink-500">refreshing plan…</span>
+                    ) : null}
                   </p>
                   {split.pairs.length > 0 ? (
                     <ul className="space-y-0.5 font-mono text-[10px] text-ink-400">
@@ -704,9 +914,9 @@ export function OrganizePage() {
 
             <StepCard
               icon={Combine}
-              step={4}
+              step={5}
               title="Merge for upload"
-              description="Keep 01/01a and every x-y spread, then merge the remaining runs into the requested number of pages."
+              description="Keep 01/01a and spreads, merge the rest into the target page count."
               action={
                 <button
                   type="button"
@@ -719,10 +929,17 @@ export function OrganizePage() {
                 </button>
               }
             >
-              {merge ? (
+              {activeMerge && merge ? (
                 <div className="space-y-2">
                   <FolderLine folder={info.merged} />
-                  <div className="flex flex-wrap items-end gap-3">
+                  <SourcePicker
+                    label="Input"
+                    value={activeMerge}
+                    folders={mergeOptions}
+                    counts={countOf}
+                    onChange={setMergeSource}
+                  />
+                  <div className="flex flex-wrap items-start gap-3">
                     <NumberField
                       label="Target"
                       value={target}
@@ -736,15 +953,39 @@ export function OrganizePage() {
                       min={1}
                       max={100}
                       onChange={setMergeQuality}
+                      hint={
+                        mergeOutputFormat === 'png'
+                          ? pngQualityHint(mergeQuality)
+                          : undefined
+                      }
                     />
-                    <label className="flex items-center gap-1.5 pb-1 text-[11px] text-ink-400">
-                      <input
-                        type="checkbox"
-                        checked={mergeCap}
-                        onChange={(event) => setMergeCap(event.target.checked)}
-                        className="accent-accent-500"
-                      />
-                      Limit merged size
+                    <label className={`flex flex-col gap-1 ${fieldLabel}`}>
+                      <span>Output type</span>
+                      <select
+                        value={mergeOutputFormat}
+                        onChange={(event) => {
+                          const next = event.target.value
+                          if (next === 'jpg' || next === 'png') {
+                            setMergeOutputFormat(next)
+                          }
+                        }}
+                        className={`${control} w-24`}
+                      >
+                        <option value="jpg">JPG</option>
+                        <option value="png">PNG</option>
+                      </select>
+                    </label>
+                    <label className={`flex flex-col gap-1 ${fieldLabel}`}>
+                      <span>&nbsp;</span>
+                      <span className="flex h-8 items-center gap-1.5 text-[11px] normal-case tracking-normal text-ink-300">
+                        <input
+                          type="checkbox"
+                          checked={mergeCap}
+                          onChange={(event) => setMergeCap(event.target.checked)}
+                          className="accent-accent-500"
+                        />
+                        Limit merged size
+                      </span>
                     </label>
                     <NumberField
                       label="Max size (MB)"
@@ -752,22 +993,20 @@ export function OrganizePage() {
                       min={1}
                       max={200}
                       onChange={setMergeMaxMb}
-                      hint="10 MB default · quality drops to fit"
+                      hint="10 MB default"
                       disabled={!mergeCap}
                     />
-                    <p className="pb-1 text-[11px] text-ink-400">
-                      Input: <span className="font-mono">{shortPath(merge.inputDir)}</span> ·{' '}
-                      {merge.total} image(s) · keeps {merge.fixedCount} ·{' '}
-                      {merge.feasible
-                        ? `merges ${merge.singleCount} into ${merge.batchCount} batch(es)`
-                        : `${merge.runs.length} mergeable run(s)`}
-                      {mergeStale ? (
-                        <span className="ml-2 text-ink-500">
-                          refreshing for target {target}…
-                        </span>
-                      ) : null}
-                    </p>
                   </div>
+                  <p className="text-[11px] text-ink-400">
+                    Input: <span className="font-mono">{shortPath(merge.inputDir)}</span> ·{' '}
+                    {merge.total} image(s) · keeps {merge.fixedCount} ·{' '}
+                    {merge.feasible
+                      ? `merges ${merge.singleCount} into ${merge.batchCount} batch(es)`
+                      : `${merge.runs.length} mergeable run(s)`}
+                    {mergeStale ? (
+                      <span className="ml-2 text-ink-500">refreshing plan…</span>
+                    ) : null}
+                  </p>
                   {merge.feasible ? (
                     <p className="text-[11px] text-ink-400">
                       Output: {merge.outputCount} image(s) in final/merged/ (target{' '}
@@ -824,11 +1063,20 @@ export function OrganizePage() {
           info={info}
           target={target}
           convertGray={convertGray}
+          outputFormat={outputFormat}
+          mergeOutputFormat={mergeOutputFormat}
+          transTolerance={transTolerance}
+          transTarget={transTarget}
+          transparencyFirst={transparencyFirst}
+          compressSource={activeCompress}
+          splitSource={activeSplit}
+          mergeSource={activeMerge}
           onCancel={() => setConfirm(null)}
           onConfirm={() => {
             const state = confirm
             setConfirm(null)
             if (state.kind === 'gray') void applyGray(state.names, state.ratio, state.sample)
+            else if (state.kind === 'transparency') void runTransparency()
             else if (state.kind === 'compress') void runCompress()
             else if (state.kind === 'split') void runSplit()
             else if (state.kind === 'merge') void runMerge()
@@ -905,7 +1153,7 @@ function NumberField({
   disabled?: boolean
 }) {
   return (
-    <label className="flex flex-col gap-1 text-[10px] uppercase tracking-wide text-ink-500">
+    <label className={`flex flex-col gap-1 ${fieldLabel}`}>
       <span>{label}</span>
       <input
         type="number"
@@ -920,7 +1168,98 @@ function NumberField({
         }}
         className={`${numberInput} disabled:opacity-40`}
       />
-      {hint ? <span className="normal-case tracking-normal text-ink-600">{hint}</span> : null}
+      {hint ? <span className={fieldHint}>{hint}</span> : null}
+    </label>
+  )
+}
+
+function SourcePicker<T extends string>({
+  label,
+  value,
+  folders,
+  counts,
+  onChange,
+}: {
+  label: string
+  value: T | undefined
+  folders: T[]
+  counts: (name: T) => number
+  onChange: (value: T) => void
+}) {
+  return (
+    <label className={`flex flex-col gap-1 ${fieldLabel}`}>
+      <span>{label}</span>
+      <select
+        value={value ?? ''}
+        onChange={(event) => onChange(event.target.value as T)}
+        disabled={folders.length === 0}
+        className={`${control} w-48 disabled:opacity-50`}
+      >
+        {folders.length === 0 ? <option value="">missing</option> : null}
+        {folders.map((name) => (
+          <option key={name} value={name}>
+            {name} · {counts(name)} image(s)
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+function DecimalField({
+  label,
+  value,
+  min,
+  max,
+  step,
+  onChange,
+  hint,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  onChange: (value: number) => void
+  hint?: string
+}) {
+  const [draft, setDraft] = useState(String(value))
+
+  const commit = () => {
+    const parsed = Number(draft)
+    if (!Number.isFinite(parsed) || draft.trim() === '') {
+      setDraft(String(value))
+      return
+    }
+    const next = Math.max(min, Math.min(max, parsed))
+    onChange(next)
+    setDraft(String(next))
+  }
+
+  return (
+    <label className={`flex flex-col gap-1 ${fieldLabel}`}>
+      <span>{label}</span>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        step={step}
+        value={draft}
+        title={hint}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            commit()
+            event.currentTarget.blur()
+          } else if (event.key === 'Escape') {
+            setDraft(String(value))
+            event.currentTarget.blur()
+          }
+        }}
+        className={numberInput}
+      />
+      {hint ? <span className={fieldHint}>{hint}</span> : null}
     </label>
   )
 }
@@ -948,6 +1287,14 @@ function ConfirmDialog({
   info,
   target,
   convertGray,
+  outputFormat,
+  mergeOutputFormat,
+  transTolerance,
+  transTarget,
+  transparencyFirst,
+  compressSource,
+  splitSource,
+  mergeSource,
   onCancel,
   onConfirm,
 }: {
@@ -955,6 +1302,14 @@ function ConfirmDialog({
   info: OrganizeInfo
   target: number
   convertGray: boolean
+  outputFormat: 'jpg' | 'png'
+  mergeOutputFormat: 'jpg' | 'png'
+  transTolerance: number
+  transTarget: 'white' | 'black'
+  transparencyFirst: boolean
+  compressSource: OrganizeCompressSource | undefined
+  splitSource: OrganizeSplitSource | undefined
+  mergeSource: OrganizeMergeSource | undefined
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -984,6 +1339,24 @@ function ConfirmDialog({
     )
   }
 
+  if (state.kind === 'transparency') {
+    return (
+      <ConfirmAction
+        title="Replace transparent images?"
+        confirmLabel="Replace and make transparent"
+        onCancel={onCancel}
+        onConfirm={onConfirm}
+        message={
+          <>
+            <code>final/transparency/</code> already contains {info.transparency.count}{' '}
+            image(s). They will be replaced with PNGs whose {transTarget} pixels within{' '}
+            {transTolerance} become transparent.
+          </>
+        }
+      />
+    )
+  }
+
   if (state.kind === 'compress') {
     return (
       <ConfirmAction
@@ -994,7 +1367,7 @@ function ConfirmDialog({
         message={
           <>
             <code>final/compressed/</code> already contains {info.compressed.count} image(s).
-            They will be replaced with fresh JPEGs.
+            They will be replaced with fresh {outputFormat.toUpperCase()} images.
           </>
         }
       />
@@ -1028,16 +1401,19 @@ function ConfirmDialog({
         message={
           <>
             <code>final/merged/</code> already contains {info.merged.count} image(s).
-            They will be replaced by this run.
+            They will be replaced with {mergeOutputFormat.toUpperCase()} images.
           </>
         }
       />
     )
   }
 
-  const folders = [info.compressed, info.censored, info.merged].filter(
-    (folder) => folder.count > 0,
-  )
+  const folders = [
+    ...(transparencyFirst ? [info.transparency] : []),
+    info.compressed,
+    info.censored,
+    info.merged,
+  ].filter((folder) => folder.count > 0)
   return (
     <ConfirmAction
       title="Run all steps?"
@@ -1062,18 +1438,46 @@ function ConfirmDialog({
               .
             </span>
           ) : null}
+          {transparencyFirst ? (
+            <span className="block">
+              Transparency runs first: {transTarget} pixels within {transTolerance} become
+              alpha 0 in final/transparency/.
+            </span>
+          ) : null}
+          <span className="block text-ink-500">
+            Inputs: compress {compressSource ?? 'missing'} · split{' '}
+            {splitSource ?? 'missing'} · merge {mergeSource ?? 'missing'}. Compressed
+            pages are {outputFormat.toUpperCase()}; merged pages are{' '}
+            {mergeOutputFormat.toUpperCase()}.
+          </span>
           <span className="block">
-            Compress at the selected quality and size cap, then split and merge to a target
-            of {target} image(s).
+            Compress at the selected pixel-area scale and output type, then split and merge
+            to a target of {target} image(s).
           </span>
           <span className="block text-ink-500">
-            Merged JPEGs use their own quality and optional size cap. Merge is skipped if the
-            target cannot fit the kept pages and runs.
+            Merge is skipped if the target cannot fit the kept pages and runs.
           </span>
         </span>
       }
     />
   )
+}
+
+function pngColours(quality: number): number | null {
+  if (quality >= 100) return null
+  const levels = Math.max(2, Math.round(2 ** (1 + (7 * quality) / 100)))
+  return levels ** 3
+}
+
+function formatColours(count: number) {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M colours`
+  if (count >= 1_000) return `${Math.round(count / 1_000)}k colours`
+  return `${count} colours`
+}
+
+function pngQualityHint(quality: number) {
+  const colours = pngColours(quality)
+  return colours === null ? 'lossless' : formatColours(colours)
 }
 
 function shortPath(path: string) {

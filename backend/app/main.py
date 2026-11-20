@@ -5,6 +5,7 @@ import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,6 +38,7 @@ from .models import (
     OrganizeRunRequest,
     OrganizeSplitPlan,
     OrganizeSplitRequest,
+    OrganizeTransparencyRequest,
     PageTransform,
     Settings,
     TranslateDetectRequest,
@@ -617,7 +619,7 @@ def organize_info() -> dict:
 
 @app.get("/api/organize/grayscale", response_model=OrganizeGrayScan)
 def organize_grayscale(
-    ratio: float = Query(0.95, ge=0.0, le=1.0),
+    ratio: float = Query(0.98, ge=0.0, le=1.0),
     sample: int = Query(1, ge=1, le=16),
 ) -> dict:
     try:
@@ -639,26 +641,55 @@ def organize_grayscale_apply(request: OrganizeGrayApplyRequest) -> dict:
         raise _organize_error(exc) from exc
 
 
-@app.post("/api/organize/compress")
-def organize_compress(request: OrganizeCompressRequest) -> dict:
+@app.post("/api/organize/transparency")
+def organize_transparency(request: OrganizeTransparencyRequest) -> dict:
     root = workspace().root
     try:
         organize.ensure_original(root)
     except (OSError, ValueError) as exc:
         raise _organize_error(exc) from exc
     job = _jobs.submit(
+        "organize-transparency",
+        lambda current: organize.make_transparent(
+            root,
+            request.tolerance,
+            request.target,
+            request.overwrite,
+            current,
+        ),
+    )
+    return job.snapshot()
+
+
+@app.post("/api/organize/compress")
+def organize_compress(request: OrganizeCompressRequest) -> dict:
+    root = workspace().root
+    try:
+        organize.ensure_source(root, request.source, organize.COMPRESS_SOURCES)
+    except (OSError, ValueError) as exc:
+        raise _organize_error(exc) from exc
+    job = _jobs.submit(
         "organize-compress",
         lambda current: organize.compress(
-            root, request.quality, request.maxKb, request.overwrite, current
+            root,
+            request.quality,
+            request.maxKb,
+            request.overwrite,
+            current,
+            request.downscaleFactor,
+            request.outputFormat,
+            request.source,
         ),
     )
     return job.snapshot()
 
 
 @app.get("/api/organize/split", response_model=OrganizeSplitPlan)
-def organize_split_plan() -> dict:
+def organize_split_plan(
+    source: Optional[Literal["original", "transparency", "compressed"]] = None,
+) -> dict:
     try:
-        return organize.split_plan(workspace().root)
+        return organize.split_plan(workspace().root, source)
     except (OSError, ValueError) as exc:
         raise _organize_error(exc) from exc
 
@@ -667,7 +698,7 @@ def organize_split_plan() -> dict:
 def organize_split(request: OrganizeSplitRequest) -> dict:
     root = workspace().root
     try:
-        plan = organize.split_plan(root)
+        plan = organize.split_plan(root, request.source)
     except (OSError, ValueError) as exc:
         raise _organize_error(exc) from exc
     if plan["problems"]:
@@ -678,15 +709,26 @@ def organize_split(request: OrganizeSplitRequest) -> dict:
             detail=f"final/censored/ already contains {plan['existing']} file(s); confirm replace",
         )
     job = _jobs.submit(
-        "organize-split", lambda current: organize.split(root, request.overwrite, current)
+        "organize-split",
+        lambda current: organize.split(
+            root, request.overwrite, current, request.source
+        ),
     )
     return job.snapshot()
 
 
 @app.get("/api/organize/merge", response_model=OrganizeMergePlan)
-def organize_merge_plan(target: int = Query(18, ge=1, le=500)) -> dict:
+def organize_merge_plan(
+    target: int = Query(18, ge=1, le=500),
+    outputFormat: Literal["jpg", "png"] = "jpg",
+    source: Optional[
+        Literal["original", "transparency", "compressed", "censored"]
+    ] = None,
+) -> dict:
     try:
-        return organize.merge_plan(workspace().root, target)
+        return organize.merge_plan(
+            workspace().root, target, outputFormat, source
+        )
     except (OSError, ValueError) as exc:
         raise _organize_error(exc) from exc
 
@@ -695,7 +737,9 @@ def organize_merge_plan(target: int = Query(18, ge=1, le=500)) -> dict:
 def organize_merge(request: OrganizeMergeRequest) -> dict:
     root = workspace().root
     try:
-        plan = organize.merge_plan(root, request.target)
+        plan = organize.merge_plan(
+            root, request.target, request.outputFormat, request.source
+        )
     except (OSError, ValueError) as exc:
         raise _organize_error(exc) from exc
     if plan["problems"]:
@@ -716,6 +760,8 @@ def organize_merge(request: OrganizeMergeRequest) -> dict:
             request.maxKb,
             request.overwrite,
             current,
+            request.outputFormat,
+            request.source,
         ),
     )
     return job.snapshot()
@@ -735,11 +781,20 @@ def organize_run(request: OrganizeRunRequest) -> dict:
             gray_names=request.grayNames,
             gray_ratio=request.grayRatio,
             gray_sample=request.graySample,
+            transparency=request.transparency,
+            transparency_tolerance=request.transparencyTolerance,
+            transparency_target=request.transparencyTarget,
+            compress_source=request.compressSource,
+            split_source=request.splitSource,
+            merge_source=request.mergeSource,
             quality=request.quality,
             max_kb=request.maxKb,
+            downscale_factor=request.downscaleFactor,
+            output_format=request.outputFormat,
             target=request.target,
             merge_quality=request.mergeQuality,
             merge_max_kb=request.mergeMaxKb,
+            merge_output_format=request.mergeOutputFormat,
             overwrite=request.overwrite,
             job=current,
         ),

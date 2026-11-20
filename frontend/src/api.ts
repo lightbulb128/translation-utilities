@@ -409,6 +409,7 @@ export type OrganizeInfo = {
   root: string
   finalDir: string
   original: OrganizeFolderInfo
+  transparency: OrganizeFolderInfo
   compressed: OrganizeFolderInfo
   censored: OrganizeFolderInfo
   merged: OrganizeFolderInfo
@@ -455,7 +456,7 @@ export type OrganizeSplitPair = {
 
 export type OrganizeSplitPlan = {
   inputDir: string
-  inputKind: 'compressed' | 'original'
+  inputKind: 'compressed' | 'original' | 'transparency'
   outputDir: string
   total: number
   pairs: OrganizeSplitPair[]
@@ -486,8 +487,9 @@ export type OrganizeMergeRun = {
 
 export type OrganizeMergePlan = {
   inputDir: string
-  inputKind: 'censored' | 'compressed' | 'original'
+  inputKind: 'censored' | 'compressed' | 'original' | 'transparency'
   outputDir: string
+  outputFormat: 'jpg' | 'png'
   target: number
   total: number
   fixed: OrganizeMergeFixed[]
@@ -504,23 +506,50 @@ export type OrganizeMergePlan = {
   existing: number
 }
 
+export type OrganizeCompressSource = 'original' | 'transparency'
+export type OrganizeSplitSource = OrganizeCompressSource | 'compressed'
+export type OrganizeMergeSource = OrganizeSplitSource | 'censored'
+
+export type OrganizeTransparencyOptions = {
+  tolerance: number
+  target: 'white' | 'black'
+  overwrite: boolean
+}
+
 export type OrganizeCompressOptions = {
+  source: OrganizeCompressSource
   quality: number
   maxKb: number
+  downscaleFactor: number
+  outputFormat: 'jpg' | 'png'
   overwrite: boolean
 }
 
 export type OrganizeMergeOptions = {
+  source: OrganizeMergeSource | null
   target: number
   quality: number
   maxKb: number
+  outputFormat: 'jpg' | 'png'
   overwrite: boolean
 }
 
-export type OrganizeRunOptions = OrganizeMergeOptions & {
+export type OrganizeRunOptions = Omit<
+  OrganizeMergeOptions,
+  'outputFormat' | 'source'
+> & {
   grayNames: string[]
   grayRatio: number
   graySample: number
+  transparency: boolean
+  transparencyTolerance: number
+  transparencyTarget: 'white' | 'black'
+  compressSource: OrganizeCompressSource
+  splitSource: OrganizeSplitSource | null
+  mergeSource: OrganizeMergeSource | null
+  downscaleFactor: number
+  outputFormat: 'jpg' | 'png'
+  mergeOutputFormat: 'jpg' | 'png'
   mergeQuality: number
   mergeMaxKb: number
 }
@@ -961,15 +990,21 @@ export const api = {
 
   organizeInfo: () => request<OrganizeInfo>('/api/organize/info'),
 
-  organizeGray: (ratio = 0.95, sample = 3) =>
+  organizeGray: (ratio = 0.98, sample = 3) =>
     request<OrganizeGrayScan>(
       `/api/organize/grayscale?ratio=${ratio}&sample=${sample}`,
     ),
 
-  organizeGrayApply: (names: string[], ratio = 0.95, sample = 3) =>
+  organizeGrayApply: (names: string[], ratio = 0.98, sample = 3) =>
     request<OrganizeGrayApply>('/api/organize/grayscale/apply', {
       method: 'POST',
       body: JSON.stringify({ names, ratio, sample }),
+    }),
+
+  organizeTransparency: (options: OrganizeTransparencyOptions) =>
+    request<Job>('/api/organize/transparency', {
+      method: 'POST',
+      body: JSON.stringify(options),
     }),
 
   organizeCompress: (options: OrganizeCompressOptions) =>
@@ -978,16 +1013,26 @@ export const api = {
       body: JSON.stringify(options),
     }),
 
-  organizeSplitPlan: () => request<OrganizeSplitPlan>('/api/organize/split'),
+  organizeSplitPlan: (source?: OrganizeSplitSource | null) =>
+    request<OrganizeSplitPlan>(
+      `/api/organize/split${source ? `?source=${source}` : ''}`,
+    ),
 
-  organizeSplit: (overwrite = false) =>
+  organizeSplit: (overwrite = false, source?: OrganizeSplitSource | null) =>
     request<Job>('/api/organize/split', {
       method: 'POST',
-      body: JSON.stringify({ overwrite }),
+      body: JSON.stringify({ overwrite, source: source ?? null }),
     }),
 
-  organizeMergePlan: (target: number) =>
-    request<OrganizeMergePlan>(`/api/organize/merge?target=${target}`),
+  organizeMergePlan: (
+    target: number,
+    outputFormat: 'jpg' | 'png' = 'jpg',
+    source?: OrganizeMergeSource | null,
+  ) =>
+    request<OrganizeMergePlan>(
+      `/api/organize/merge?target=${target}&outputFormat=${outputFormat}` +
+        (source ? `&source=${source}` : ''),
+    ),
 
   organizeMerge: (options: OrganizeMergeOptions) =>
     request<Job>('/api/organize/merge', {

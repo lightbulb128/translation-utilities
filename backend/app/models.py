@@ -607,6 +607,7 @@ class OrganizeInfo(BaseModel):
     root: str
     finalDir: str
     original: OrganizeFolderInfo
+    transparency: OrganizeFolderInfo
     compressed: OrganizeFolderInfo
     censored: OrganizeFolderInfo
     merged: OrganizeFolderInfo
@@ -623,7 +624,7 @@ class OrganizeGrayImage(BaseModel):
 class OrganizeGrayScan(BaseModel):
     dir: str
     total: int
-    ratio: float = 0.95
+    ratio: float = 0.98
     sample: int = 1
     threshold: int = 10
     candidates: list[OrganizeGrayImage] = Field(default_factory=list)
@@ -632,7 +633,7 @@ class OrganizeGrayScan(BaseModel):
 
 class OrganizeGrayApplyRequest(BaseModel):
     names: list[str] = Field(min_length=1)
-    ratio: float = Field(default=0.95, ge=0.0, le=1.0)
+    ratio: float = Field(default=0.98, ge=0.0, le=1.0)
     sample: int = Field(default=1, ge=1, le=16)
 
 
@@ -647,13 +648,28 @@ class OrganizeGrayApply(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+class OrganizeTransparencyRequest(BaseModel):
+    tolerance: int = Field(default=10, ge=0, le=255)
+    target: Literal["white", "black"] = "white"
+    overwrite: bool = False
+
+
 class OrganizeCompressRequest(BaseModel):
+    source: Literal["original", "transparency"] = "original"
     quality: int = Field(default=95, ge=1, le=100)
     maxKb: int = Field(default=3000, ge=0, le=200000)
+    downscaleFactor: float = Field(
+        default=1,
+        gt=0,
+        le=1,
+        description="pixel-area scale applied to each compressed page",
+    )
+    outputFormat: Literal["jpg", "png"] = "jpg"
     overwrite: bool = False
 
 
 class OrganizeSplitRequest(BaseModel):
+    source: Optional[Literal["original", "transparency", "compressed"]] = None
     overwrite: bool = False
 
 
@@ -672,7 +688,7 @@ class OrganizeSplitPair(BaseModel):
 
 class OrganizeSplitPlan(BaseModel):
     inputDir: str
-    inputKind: Literal["compressed", "original"]
+    inputKind: Literal["compressed", "original", "transparency"]
     outputDir: str
     total: int
     pairs: list[OrganizeSplitPair] = Field(default_factory=list)
@@ -703,8 +719,9 @@ class OrganizeMergeRun(BaseModel):
 
 class OrganizeMergePlan(BaseModel):
     inputDir: str
-    inputKind: Literal["censored", "compressed", "original"]
+    inputKind: Literal["censored", "compressed", "original", "transparency"]
     outputDir: str
+    outputFormat: Literal["jpg", "png"] = "jpg"
     target: int
     total: int
     fixed: list[OrganizeMergeFixed] = Field(default_factory=list)
@@ -722,21 +739,35 @@ class OrganizeMergePlan(BaseModel):
 
 
 class OrganizeMergeRequest(BaseModel):
+    source: Optional[
+        Literal["original", "transparency", "compressed", "censored"]
+    ] = None
     target: int = Field(default=18, ge=1, le=500)
     quality: int = Field(default=95, ge=1, le=100)
     maxKb: int = Field(
         default=10240,
         ge=0,
         le=204800,
-        description="optional size cap for merged JPEGs; 0 disables the cap",
+        description="optional size cap for merged images; 0 disables the cap",
     )
+    outputFormat: Literal["jpg", "png"] = "jpg"
     overwrite: bool = False
 
 
 class OrganizeRunRequest(BaseModel):
     grayNames: list[str] = Field(default_factory=list)
-    grayRatio: float = Field(default=0.95, ge=0.0, le=1.0)
+    grayRatio: float = Field(default=0.98, ge=0.0, le=1.0)
     graySample: int = Field(default=1, ge=1, le=16)
+    transparency: bool = False
+    transparencyTolerance: int = Field(default=10, ge=0, le=255)
+    transparencyTarget: Literal["white", "black"] = "white"
+    compressSource: Optional[Literal["original", "transparency"]] = None
+    splitSource: Optional[
+        Literal["original", "transparency", "compressed"]
+    ] = None
+    mergeSource: Optional[
+        Literal["original", "transparency", "compressed", "censored"]
+    ] = None
     quality: int = Field(default=95, ge=1, le=100)
     maxKb: int = Field(
         default=3000,
@@ -744,14 +775,22 @@ class OrganizeRunRequest(BaseModel):
         le=200000,
         description="size cap for compressed pages; 0 disables the cap",
     )
+    downscaleFactor: float = Field(
+        default=1,
+        gt=0,
+        le=1,
+        description="pixel-area scale applied to each compressed page",
+    )
+    outputFormat: Literal["jpg", "png"] = "jpg"
     target: int = Field(default=18, ge=1, le=500)
     mergeQuality: int = Field(default=95, ge=1, le=100)
     mergeMaxKb: int = Field(
         default=10240,
         ge=0,
         le=204800,
-        description="optional size cap for merged JPEGs; 0 disables the cap",
+        description="optional size cap for merged images; 0 disables the cap",
     )
+    mergeOutputFormat: Literal["jpg", "png"] = "jpg"
     overwrite: bool = False
 
 

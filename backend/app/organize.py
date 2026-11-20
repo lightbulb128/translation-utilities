@@ -3,7 +3,7 @@
 Everything in this module operates below ``<workspace>/final/``:
 
 * ``original/``     finished translated pages (the only input)
-* ``compressed/``   JPEG outputs
+* ``compressed/``   resized JPG or PNG outputs
 * ``censored/``     ``x``/``xc`` pairs resolved in favour of ``xc``
 * ``merged/``       page batches sized for an upload target
 """
@@ -26,16 +26,27 @@ from .jobs import Job
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff"}
 FINAL_DIR = "final"
 ORIGINAL_DIR = "original"
+TRANSPARENCY_DIR = "transparency"
 COMPRESSED_DIR = "compressed"
 CENSORED_DIR = "censored"
 MERGED_DIR = "merged"
+
+COMPRESS_SOURCES = (ORIGINAL_DIR, TRANSPARENCY_DIR)
+SPLIT_SOURCES = (ORIGINAL_DIR, TRANSPARENCY_DIR, COMPRESSED_DIR)
+MERGE_SOURCES = (ORIGINAL_DIR, TRANSPARENCY_DIR, COMPRESSED_DIR, CENSORED_DIR)
+DEFAULT_TRANSPARENCY_TOLERANCE = 10
 
 DEFAULT_QUALITY = 95
 DEFAULT_MAX_KB = 3000
 DEFAULT_MERGE_MAX_KB = 10240
 DEFAULT_TARGET = 18
 GRAY_THRESHOLD = 10
-GRAY_RATIO = 0.95
+GRAY_RATIO = 0.98
+# PNG is lossless, so its "quality" chooses colour levels per channel: 100 keeps
+# all 256 levels, lower values step down smoothly; the size cap halves them.
+PNG_MAX_LEVELS = 256
+PNG_MIN_LEVELS = 2
+PNG_PALETTE_LIMIT = 256
 # Longest first: "18censored" must not be treated as "18c" + "ensored".
 CENSOR_SUFFIXES = ("censored", "censor", "cen", "c")
 
@@ -60,6 +71,10 @@ def final_dir(root: Path) -> Path:
 
 def original_dir(root: Path) -> Path:
     return final_dir(root) / ORIGINAL_DIR
+
+
+def transparency_dir(root: Path) -> Path:
+    return final_dir(root) / TRANSPARENCY_DIR
 
 
 def compressed_dir(root: Path) -> Path:
@@ -89,6 +104,17 @@ def ensure_original(root: Path) -> Path:
     path = original_dir(root)
     if not path.is_dir():
         raise ValueError(f"{FINAL_DIR}/{ORIGINAL_DIR}/ does not exist in this workspace")
+    return path
+
+
+def ensure_source(root: Path, name: str, allowed: tuple[str, ...]) -> Path:
+    """Return one of the allowed ``final/<name>/`` input folders."""
+    if name not in allowed:
+        choices = ", ".join(f"final/{item}/" for item in allowed)
+        raise ValueError(f"input folder must be one of {choices}")
+    path = final_dir(root) / name
+    if not path.is_dir() or not list_images(path):
+        raise ValueError(f"final/{name}/ has no supported images")
     return path
 
 
@@ -152,6 +178,40 @@ def _load_flat(path: Path) -> tuple[Image.Image, Optional[tuple[float, float]], 
     if flat is not image:
         image.close()
     return flat, dpi, mode
+
+
+def _load_for_compression(
+    path: Path, output_format: str
+) -> tuple[Image.Image, Optional[tuple[float, float]]]:
+    with Image.open(path) as source:
+        dpi = _dpi(source.info.get("dpi"))
+        image = ImageOps.exif_transpose(source)
+        image.load()
+        if image is source:
+            image = source.copy()
+
+    has_alpha = "A" in image.getbands() or "transparency" in image.info
+    if output_format == "png":
+        mode = "RGBA" if has_alpha else ("L" if image.mode == "L" else "RGB")
+        converted = image.convert(mode)
+    else:
+        converted = _flatten(image)
+    if converted is not image:
+        image.close()
+    return converted, dpi
+
+
+def _resize_area(image: Image.Image, scale: float) -> Image.Image:
+    if scale == 1:
+        return image
+    dimension_scale = scale**0.5
+    size = (
+        max(1, round(image.width * dimension_scale)),
+        max(1, round(image.height * dimension_scale)),
+    )
+    if size == image.size:
+        return image
+    return image.resize(size, Image.Resampling.LANCZOS)
 
 
 def _gray_ratio(
@@ -360,22 +420,175 @@ def _save_jpeg_capped(
     return current, size, (max_kb <= 0 or size <= max_kb * 1024)
 
 
+def png_levels(quality: int) -> Optional[int]:
+    """Colour levels per channel, or ``None`` for full colour.
+
+    100 keeps all 256 levels. Below that the level count falls smoothly and
+    exponentially, so 95 is still close to lossless instead of collapsing to a
+    256-colour palette.
+    """
+    quality = max(1, min(100, quality))
+    if quality >= 100:
+        return None
+    return max(PNG_MIN_LEVELS, round(2 ** (1 + 7 * quality / 100)))
+
+
+def png_colours(quality: int) -> Optional[int]:
+    levels = png_levels(quality)
+    return None if levels is None else levels**3
+
+
+def _palette_frame(image: Image.Image, colours: int) -> Image.Image:
+    if "A" in image.getbands():
+        alpha = image.getchannel("A")
+        try:
+            if alpha.getextrema() != (255, 255):
+                # A palette entry carries one alpha value, so transparent pages
+                # keep an exact alpha channel and quantise the colour planes.
+                rgb = image.convert("RGB").quantize(
+                    colors=colours, method=Image.Quantize.FASTOCTREE
+                ).convert("RGB")
+                try:
+                    return Image.merge("RGBA", (*rgb.split(), alpha))
+                finally:
+                    rgb.close()
+        finally:
+            alpha.close()
+    return image.quantize(colors=colours, method=Image.Quantize.FASTOCTREE)
+
+
+def _quantise_levels(image: Image.Image, levels: int) -> Image.Image:
+    """Snap each channel to a uniform grid, keeping any alpha exact."""
+    step = 255 / (levels - 1)
+    values = np.array(image)
+    if image.mode == "L":
+        return Image.fromarray(
+            (np.rint(values / step) * step).astype(np.uint8), "L"
+        )
+    values[..., :3] = (np.rint(values[..., :3] / step) * step).astype(np.uint8)
+    return Image.fromarray(values, image.mode)
+
+
+def _png_candidates(
+    image: Image.Image, levels: Optional[int]
+) -> list[tuple[Image.Image, Optional[int]]]:
+    """Frames to try for one quality step, with the level count each used.
+
+    A palette is smaller for flat opaque art but can be much larger than a
+    uniform colour grid on noisy or transparent pages, so both are offered and
+    the encoder keeps the smaller. Near-lossless levels also compete with the
+    untouched image so a quality step never grows the file.
+    """
+    if levels is None or levels >= PNG_MAX_LEVELS:
+        return [(image, None)]
+    candidates: list[tuple[Image.Image, Optional[int]]] = [
+        (_quantise_levels(image, levels), levels)
+    ]
+    if levels**3 <= PNG_PALETTE_LIMIT:
+        candidates.append((_palette_frame(image, levels**3), levels))
+    if levels >= 128:
+        candidates.append((image, None))
+    return candidates
+
+
+def _save_png(
+    image: Image.Image,
+    target: Path,
+    quality: int,
+    max_kb: int,
+    dpi: Optional[tuple[float, float]],
+) -> tuple[Optional[int], int, bool]:
+    """Save a PNG, stepping colour levels down until the size cap is met.
+
+    Returns the level count used (``None`` for full colour), the byte size and
+    whether the size cap was met.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + ".tmp")
+    levels = png_levels(quality)
+    size = 0
+    used: Optional[int] = levels
+
+    def encode(frame: Image.Image) -> int:
+        kwargs: dict[str, object] = {"format": "PNG", "optimize": True}
+        if dpi:
+            kwargs["dpi"] = dpi
+        frame.save(tmp, **kwargs)
+        return tmp.stat().st_size
+
+    try:
+        while True:
+            candidates = _png_candidates(image, levels)
+            try:
+                best_size = 0
+                best_frame: Optional[Image.Image] = None
+                best_used: Optional[int] = levels
+                for frame, frame_levels in candidates:
+                    frame_size = encode(frame)
+                    if best_frame is None or frame_size < best_size:
+                        best_size, best_frame, best_used = (
+                            frame_size,
+                            frame,
+                            frame_levels,
+                        )
+                assert best_frame is not None
+                size, used = best_size, best_used
+                encode(best_frame)
+            finally:
+                for frame, _ in candidates:
+                    if frame is not image:
+                        frame.close()
+            if max_kb <= 0 or size <= max_kb * 1024:
+                break
+            if levels is None:
+                levels = PNG_MAX_LEVELS
+            elif levels > PNG_MIN_LEVELS:
+                levels = max(PNG_MIN_LEVELS, levels // 2)
+            else:
+                break
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return used, size, (max_kb <= 0 or size <= max_kb * 1024)
+
+
+def _format_colours(count: int) -> str:
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M colours"
+    if count >= 1_000:
+        return f"{round(count / 1_000)}k colours"
+    return f"{count} colours"
+
+
+def _size_detail(output_format: str, used: Optional[int]) -> str:
+    if output_format == "jpg":
+        return f"at quality {used}"
+    if used is None:
+        return "at full colour"
+    return f"at {_format_colours(used**3)}"
+
+
 def compress(
     root: Path,
     quality: int = DEFAULT_QUALITY,
     max_kb: int = DEFAULT_MAX_KB,
     overwrite: bool = False,
     job: Optional[Job] = None,
+    downscale_factor: float = 1,
+    output_format: str = "jpg",
+    source: str = ORIGINAL_DIR,
 ) -> dict:
     with _lock:
-        directory = ensure_original(root)
+        if not 0 < downscale_factor <= 1:
+            raise ValueError("downscale factor must be greater than 0 and at most 1")
+        if output_format not in ("jpg", "png"):
+            raise ValueError("output format must be jpg or png")
+        directory = ensure_source(root, source, COMPRESS_SOURCES)
         files = list_images(directory)
-        if not files:
-            raise ValueError(f"{FINAL_DIR}/{ORIGINAL_DIR}/ has no supported images")
 
         targets: dict[str, Path] = {}
         for path in files:
-            name = f"{path.stem}.jpg"
+            name = f"{path.stem}.{output_format}"
             key = name.lower()
             if key in targets:
                 raise ValueError(f"{targets[key].name} and {path.name} both map to {name}")
@@ -388,18 +601,30 @@ def compress(
         errors: list[str] = []
         total_bytes = 0
         for index, path in enumerate(files, start=1):
-            target = output / f"{path.stem}.jpg"
+            target = output / f"{path.stem}.{output_format}"
             try:
-                image, dpi, _ = _load_flat(path)
+                image, dpi = _load_for_compression(path, output_format)
+                resized = image
                 try:
-                    used, size, within = _save_jpeg_capped(image, target, quality, max_kb, dpi)
+                    resized = _resize_area(image, downscale_factor)
+                    if output_format == "jpg":
+                        used, size, within = _save_jpeg_capped(
+                            resized, target, quality, max_kb, dpi
+                        )
+                    else:
+                        used, size, within = _save_png(
+                            resized, target, quality, max_kb, dpi
+                        )
                 finally:
+                    if resized is not image:
+                        resized.close()
                     image.close()
                 written.append(target.name)
                 total_bytes += size
                 if not within:
                     warnings.append(
-                        f"{path.name}: still {size // 1024} KB at quality {used} "
+                        f"{path.name}: still {size // 1024} KB "
+                        f"{_size_detail(output_format, used)} "
                         f"(max {max_kb} KB)"
                     )
             except (OSError, ValueError, UnidentifiedImageError) as exc:
@@ -410,17 +635,142 @@ def compress(
         if not written:
             raise ValueError("no images could be compressed")
         if job is not None:
-            job.message = f"wrote {len(written)} JPEG(s) to final/{COMPRESSED_DIR}/"
+            job.message = (
+                f"wrote {len(written)} {output_format.upper()} image(s) "
+                f"to final/{COMPRESSED_DIR}/"
+            )
         return {
             "sourceDir": str(directory),
+            "inputKind": source,
             "outputDir": str(output),
             "quality": quality,
             "maxKb": max_kb,
+            "downscaleFactor": downscale_factor,
+            "outputFormat": output_format,
             "files": written,
             "warnings": warnings,
             "errors": errors,
             "bytes": total_bytes,
-            "message": f"wrote {len(written)} JPEG(s) to final/{COMPRESSED_DIR}/",
+            "message": (
+                f"wrote {len(written)} {output_format.upper()} image(s) "
+                f"to final/{COMPRESSED_DIR}/"
+            ),
+        }
+
+
+# -------------------------------------------------------------- transparency
+
+
+def _load_transparency_source(
+    path: Path,
+) -> tuple[Image.Image, Optional[tuple[float, float]]]:
+    """Load upright; grayscale stays ``L`` so the PNG can be ``LA``."""
+    with Image.open(path) as source:
+        dpi = _dpi(source.info.get("dpi"))
+        image = ImageOps.exif_transpose(source)
+        image.load()
+        if image is source:
+            image = source.copy()
+        mode = image.mode
+    if mode == "L":
+        return image, dpi
+    rgba = image.convert("RGBA")
+    image.close()
+    return rgba, dpi
+
+
+def _apply_transparency(
+    image: Image.Image, tolerance: int, target: str
+) -> tuple[Image.Image, int]:
+    fill = 255 if target == "white" else 0
+    if image.mode == "L":
+        values = np.array(image)
+        mask = values >= 255 - tolerance if target == "white" else values <= tolerance
+        rgb = np.where(mask, fill, values).astype(np.uint8)
+        alpha = np.where(mask, 0, 255).astype(np.uint8)
+        frame = Image.merge(
+            "LA", (Image.fromarray(rgb, "L"), Image.fromarray(alpha, "L"))
+        )
+        return frame, int(mask.sum())
+    values = np.array(image)
+    rgb = values[..., :3]
+    mask = (
+        np.all(rgb >= 255 - tolerance, axis=-1)
+        if target == "white"
+        else np.all(rgb <= tolerance, axis=-1)
+    )
+    values[mask, :3] = fill
+    values[mask, 3] = 0
+    return Image.fromarray(values, "RGBA"), int(mask.sum())
+
+
+def make_transparent(
+    root: Path,
+    tolerance: int = DEFAULT_TRANSPARENCY_TOLERANCE,
+    target: str = "white",
+    overwrite: bool = False,
+    job: Optional[Job] = None,
+) -> dict:
+    """Make near-target pixels fully transparent, writing PNGs."""
+    tolerance = max(0, min(255, int(tolerance)))
+    if target not in ("white", "black"):
+        raise ValueError("target colour must be white or black")
+    with _lock:
+        directory = ensure_original(root)
+        files = list_images(directory)
+        if not files:
+            raise ValueError(f"{FINAL_DIR}/{ORIGINAL_DIR}/ has no supported images")
+
+        targets: dict[str, Path] = {}
+        for path in files:
+            name = f"{path.stem}.png"
+            key = name.lower()
+            if key in targets:
+                raise ValueError(f"{targets[key].name} and {path.name} both map to {name}")
+            targets[key] = path
+
+        output = transparency_dir(root)
+        _prepare_dir(output, overwrite)
+        written: list[str] = []
+        errors: list[str] = []
+        total_bytes = 0
+        cleared = 0
+        for index, path in enumerate(files, start=1):
+            target_path = output / f"{path.stem}.png"
+            try:
+                image, dpi = _load_transparency_source(path)
+                try:
+                    frame, count = _apply_transparency(image, tolerance, target)
+                    try:
+                        _, size, _ = _save_png(frame, target_path, 100, 0, dpi)
+                    finally:
+                        if frame is not image:
+                            frame.close()
+                finally:
+                    image.close()
+                written.append(target_path.name)
+                total_bytes += size
+                cleared += count
+            except (OSError, ValueError, UnidentifiedImageError) as exc:
+                errors.append(f"{path.name}: {type(exc).__name__}: {exc}")
+            if job is not None:
+                job.progress(index, len(files), path.name)
+
+        if not written:
+            raise ValueError("no images could be made transparent")
+        message = f"wrote {len(written)} PNG(s) to final/{TRANSPARENCY_DIR}/"
+        if job is not None:
+            job.message = message
+        return {
+            "sourceDir": str(directory),
+            "outputDir": str(output),
+            "tolerance": tolerance,
+            "target": target,
+            "files": written,
+            "errors": errors,
+            "bytes": total_bytes,
+            "transparentPixels": cleared,
+            "message": message,
         }
 
 
@@ -552,10 +902,14 @@ def _choose_split_input(root: Path) -> tuple[Path, str]:
     )
 
 
-def split_plan(root: Path) -> dict:
+def split_plan(root: Path, source: Optional[str] = None) -> dict:
     with _lock:
-        source, kind = _choose_split_input(root)
-        selected, pairs, problems, warnings = _resolve_pages(source)
+        if source is None:
+            directory, kind = _choose_split_input(root)
+        else:
+            directory = ensure_source(root, source, SPLIT_SOURCES)
+            kind = source
+        selected, pairs, problems, warnings = _resolve_pages(directory)
         pair_by_censored = {pair["censored"]: pair for pair in pairs}
         items = []
         for page in selected:
@@ -575,12 +929,12 @@ def split_plan(root: Path) -> dict:
             reason = "Resolve the conflicts first: " + "; ".join(problems[:4])
         elif not pairs:
             reason = (
-                f"No <number>/<number>c pairs in {source.name}/; nothing to split."
+                f"No <number>/<number>c pairs in {directory.name}/; nothing to split."
             )
         else:
             reason = ""
         return {
-            "inputDir": str(source),
+            "inputDir": str(directory),
             "inputKind": kind,
             "outputDir": str(output),
             "total": len(selected),
@@ -594,9 +948,14 @@ def split_plan(root: Path) -> dict:
         }
 
 
-def split(root: Path, overwrite: bool = False, job: Optional[Job] = None) -> dict:
+def split(
+    root: Path,
+    overwrite: bool = False,
+    job: Optional[Job] = None,
+    source: Optional[str] = None,
+) -> dict:
     with _lock:
-        plan = split_plan(root)
+        plan = split_plan(root, source)
         if plan["problems"]:
             raise ValueError("; ".join(plan["problems"]))
         if not plan["pairs"]:
@@ -653,7 +1012,11 @@ class MergePlan:
         return [batch for run in self.runs for batch in run.batches]
 
 
-def _choose_merge_input(root: Path) -> tuple[Path, str]:
+def _choose_merge_input(
+    root: Path, source: Optional[str] = None
+) -> tuple[Path, str]:
+    if source is not None:
+        return ensure_source(root, source, MERGE_SOURCES), source
     censored = censored_dir(root)
     if censored.is_dir() and list_images(censored):
         # A censored folder left over from an earlier run must not shadow the
@@ -779,19 +1142,25 @@ def _split_batches(run: list[PageFile], count: int) -> list[list[PageFile]]:
     return batches
 
 
-def _fixed_output(page: PageFile) -> str:
-    return f"{page.logical}.jpg"
+def _fixed_output(page: PageFile, output_format: str) -> str:
+    return f"{page.logical}.{output_format}"
 
 
-def _batch_output(batch: list[PageFile]) -> str:
+def _batch_output(batch: list[PageFile], output_format: str) -> str:
     first = batch[0].logical
     last = batch[-1].logical
-    return f"{first}.jpg" if first == last else f"{first}-{last}.jpg"
+    return (
+        f"{first}.{output_format}"
+        if first == last
+        else f"{first}-{last}.{output_format}"
+    )
 
 
-def _build_merge_plan(root: Path, target: int) -> MergePlan:
-    source, kind = _choose_merge_input(root)
-    selected, pairs, problems, warnings = _resolve_pages(source)
+def _build_merge_plan(
+    root: Path, target: int, output_format: str, source: Optional[str] = None
+) -> MergePlan:
+    directory, kind = _choose_merge_input(root, source)
+    selected, pairs, problems, warnings = _resolve_pages(directory)
     problems = list(problems) + _find_overlaps(selected)
     fixed, runs = _split_fixed_and_runs(selected)
     total = len(selected)
@@ -821,8 +1190,12 @@ def _build_merge_plan(root: Path, target: int) -> MergePlan:
             run_plan.batches = _split_batches(run_plan.pages, count)
         feasible = True
 
-    outputs = [_fixed_output(page) for page in fixed]
-    outputs += [_batch_output(batch) for run in run_plans for batch in run.batches]
+    outputs = [_fixed_output(page, output_format) for page in fixed]
+    outputs += [
+        _batch_output(batch, output_format)
+        for run in run_plans
+        for batch in run.batches
+    ]
     outputs_problems = _find_collisions(outputs)
     if outputs_problems:
         problems = problems + outputs_problems
@@ -830,7 +1203,7 @@ def _build_merge_plan(root: Path, target: int) -> MergePlan:
         reason = "Resolve the conflicts first: " + "; ".join(problems[:4])
 
     return MergePlan(
-        source=source,
+        source=directory,
         input_kind=kind,
         target=target,
         selected=selected,
@@ -843,9 +1216,13 @@ def _build_merge_plan(root: Path, target: int) -> MergePlan:
     )
 
 
-def _serialize_merge_plan(root: Path, plan: MergePlan) -> dict:
+def _serialize_merge_plan(root: Path, plan: MergePlan, output_format: str) -> dict:
     fixed = [
-        {"source": page.source, "logical": page.logical, "output": _fixed_output(page)}
+        {
+            "source": page.source,
+            "logical": page.logical,
+            "output": _fixed_output(page, output_format),
+        }
         for page in plan.fixed
     ]
     runs = [
@@ -855,7 +1232,7 @@ def _serialize_merge_plan(root: Path, plan: MergePlan) -> dict:
                 {
                     "pages": [page.logical for page in batch],
                     "sources": [page.source for page in batch],
-                    "output": _batch_output(batch),
+                    "output": _batch_output(batch, output_format),
                 }
                 for batch in run.batches
             ],
@@ -864,13 +1241,14 @@ def _serialize_merge_plan(root: Path, plan: MergePlan) -> dict:
     ]
     batches = plan.batches
     outputs = [item["output"] for item in fixed]
-    outputs += [_batch_output(batch) for batch in batches]
+    outputs += [_batch_output(batch, output_format) for batch in batches]
     output = merged_dir(root)
     return {
         "inputDir": str(plan.source),
         "inputKind": plan.input_kind,
         "outputDir": str(output),
         "target": plan.target,
+        "outputFormat": output_format,
         "total": len(plan.selected),
         "fixed": fixed,
         "runs": runs,
@@ -887,9 +1265,20 @@ def _serialize_merge_plan(root: Path, plan: MergePlan) -> dict:
     }
 
 
-def merge_plan(root: Path, target: int = DEFAULT_TARGET) -> dict:
+def merge_plan(
+    root: Path,
+    target: int = DEFAULT_TARGET,
+    output_format: str = "jpg",
+    source: Optional[str] = None,
+) -> dict:
+    if output_format not in ("jpg", "png"):
+        raise ValueError("output format must be jpg or png")
     with _lock:
-        return _serialize_merge_plan(root, _build_merge_plan(root, target))
+        return _serialize_merge_plan(
+            root,
+            _build_merge_plan(root, target, output_format, source),
+            output_format,
+        )
 
 
 def _merge_batch(
@@ -897,12 +1286,13 @@ def _merge_batch(
     target: Path,
     quality: int,
     max_kb: int,
-) -> tuple[int, int, bool]:
+    output_format: str,
+) -> tuple[Optional[int], int, bool]:
     images: list[Image.Image] = []
     dpi: Optional[tuple[float, float]] = None
     try:
         for path in paths:
-            image, image_dpi, _ = _load_flat(path)
+            image, image_dpi = _load_for_compression(path, output_format)
             images.append(image)
             if dpi is None:
                 dpi = image_dpi
@@ -910,13 +1300,25 @@ def _merge_batch(
             raise ValueError("cannot merge an empty batch")
         width = max(image.width for image in images)
         height = sum(image.height for image in images)
-        canvas = Image.new("RGB", (width, height), (255, 255, 255))
+        has_alpha = output_format == "png" and any(
+            "A" in image.getbands() for image in images
+        )
+        canvas_mode = "RGBA" if has_alpha else "RGB"
+        background = (0, 0, 0, 0) if has_alpha else (255, 255, 255)
+        canvas = Image.new(canvas_mode, (width, height), background)
         try:
             y = 0
             for image in images:
-                canvas.paste(image, ((width - image.width) // 2, y))
+                placed = image.convert(canvas_mode)
+                try:
+                    canvas.paste(placed, ((width - image.width) // 2, y))
+                finally:
+                    if placed is not image:
+                        placed.close()
                 y += image.height
-            return _save_jpeg_capped(canvas, target, quality, max_kb, dpi)
+            if output_format == "jpg":
+                return _save_jpeg_capped(canvas, target, quality, max_kb, dpi)
+            return _save_png(canvas, target, quality, max_kb, dpi)
         finally:
             canvas.close()
     finally:
@@ -931,9 +1333,13 @@ def merge(
     max_kb: int = DEFAULT_MERGE_MAX_KB,
     overwrite: bool = False,
     job: Optional[Job] = None,
+    output_format: str = "jpg",
+    source: Optional[str] = None,
 ) -> dict:
+    if output_format not in ("jpg", "png"):
+        raise ValueError("output format must be jpg or png")
     with _lock:
-        plan = _build_merge_plan(root, target)
+        plan = _build_merge_plan(root, target, output_format, source)
         if plan.problems:
             raise ValueError("; ".join(plan.problems))
         if not plan.feasible:
@@ -950,18 +1356,24 @@ def merge(
         done = 0
 
         for page in plan.fixed:
-            name = _fixed_output(page)
-            image, dpi, _ = _load_flat(page.path)
+            name = _fixed_output(page, output_format)
+            image, dpi = _load_for_compression(page.path, output_format)
             try:
-                used, size, within = _save_jpeg_capped(
-                    image, output / name, quality, max_kb, dpi
-                )
+                if output_format == "jpg":
+                    used, size, within = _save_jpeg_capped(
+                        image, output / name, quality, max_kb, dpi
+                    )
+                else:
+                    used, size, within = _save_png(
+                        image, output / name, quality, max_kb, dpi
+                    )
             finally:
                 image.close()
             outputs.append(name)
             if not within:
                 warnings.append(
-                    f"{name}: still {size // 1024} KB at quality {used} "
+                    f"{name}: still {size // 1024} KB "
+                    f"{_size_detail(output_format, used)} "
                     f"(max {max_kb} KB)"
                 )
             done += 1
@@ -969,21 +1381,29 @@ def merge(
                 job.progress(done, total, page.source)
 
         for batch in plan.batches:
-            name = _batch_output(batch)
+            name = _batch_output(batch, output_format)
             used, size, within = _merge_batch(
-                [page.path for page in batch], output / name, quality, max_kb
+                [page.path for page in batch],
+                output / name,
+                quality,
+                max_kb,
+                output_format,
             )
             outputs.append(name)
             if not within:
                 warnings.append(
-                    f"{name}: still {size // 1024} KB at quality {used} "
+                    f"{name}: still {size // 1024} KB "
+                    f"{_size_detail(output_format, used)} "
                     f"(max {max_kb} KB)"
                 )
             done += 1
             if job is not None:
                 job.progress(done, total, name)
 
-        message = f"wrote {len(outputs)} image(s) to final/{MERGED_DIR}/"
+        message = (
+            f"wrote {len(outputs)} {output_format.upper()} image(s) "
+            f"to final/{MERGED_DIR}/"
+        )
         if job is not None:
             job.message = message
         return {
@@ -991,13 +1411,14 @@ def merge(
             "inputKind": plan.input_kind,
             "outputDir": str(output),
             "target": target,
+            "outputFormat": output_format,
             "quality": quality,
             "maxKb": max_kb,
             "outputs": outputs,
             "fixed": [page.source for page in plan.fixed],
             "batchCount": len(plan.batches),
             "warnings": warnings,
-            "message": f"wrote {len(outputs)} image(s) to final/{MERGED_DIR}/",
+            "message": message,
         }
 
 
@@ -1010,20 +1431,32 @@ def run_all(
     gray_names: list[str],
     gray_ratio: float = GRAY_RATIO,
     gray_sample: int = 1,
+    transparency: bool = False,
+    transparency_tolerance: int = DEFAULT_TRANSPARENCY_TOLERANCE,
+    transparency_target: str = "white",
     quality: int = DEFAULT_QUALITY,
     max_kb: int = DEFAULT_MAX_KB,
+    downscale_factor: float = 1,
+    output_format: str = "jpg",
+    compress_source: Optional[str] = None,
+    split_source: Optional[str] = None,
+    merge_source: Optional[str] = None,
     target: int = DEFAULT_TARGET,
     merge_quality: int = DEFAULT_QUALITY,
     merge_max_kb: int = DEFAULT_MERGE_MAX_KB,
+    merge_output_format: str = "jpg",
     overwrite: bool = False,
     job: Optional[Job] = None,
 ) -> dict:
+    if compress_source is None:
+        compress_source = TRANSPARENCY_DIR if transparency else ORIGINAL_DIR
     with _lock:
-        directory = ensure_original(root)
-        if not list_images(directory):
-            raise ValueError(f"{FINAL_DIR}/{ORIGINAL_DIR}/ has no supported images")
+        ensure_original(root)
         if not overwrite:
-            for path in (compressed_dir(root), merged_dir(root)):
+            guarded = [compressed_dir(root), merged_dir(root)]
+            if transparency:
+                guarded.insert(0, transparency_dir(root))
+            for path in guarded:
                 if _count_entries(path):
                     raise FileExistsError(
                         f"final/{path.name}/ already contains files; confirm replace"
@@ -1032,7 +1465,7 @@ def run_all(
         result: dict = {}
 
         if job is not None:
-            job.progress(0, 4, "grayscale")
+            job.progress(0, 5, "grayscale")
         if gray_names:
             result["gray"] = apply_gray(
                 root, gray_names, gray_ratio, gray_sample, job
@@ -1041,18 +1474,39 @@ def run_all(
             result["gray"] = {"skipped": True, "reason": "no grayscale candidates selected"}
 
         if job is not None:
-            job.progress(1, 4, "compress")
-        result["compress"] = compress(root, quality, max_kb, overwrite, job)
+            job.progress(1, 5, "transparency")
+        if transparency:
+            result["transparency"] = make_transparent(
+                root, transparency_tolerance, transparency_target, overwrite, job
+            )
+        else:
+            result["transparency"] = {
+                "skipped": True,
+                "reason": "transparency step is off",
+            }
 
         if job is not None:
-            job.progress(2, 4, "split")
+            job.progress(2, 5, "compress")
+        result["compress"] = compress(
+            root,
+            quality,
+            max_kb,
+            overwrite,
+            job,
+            downscale_factor,
+            output_format,
+            compress_source,
+        )
+
+        if job is not None:
+            job.progress(3, 5, "split")
         try:
-            split_result = split(root, overwrite, job)
+            split_result = split(root, overwrite, job, split_source)
         except (ValueError, FileExistsError) as exc:
             split_result = {"skipped": True, "reason": str(exc)}
         if overwrite and split_result.get("skipped"):
             try:
-                current_split = split_plan(root)
+                current_split = split_plan(root, split_source)
             except ValueError:
                 current_split = None
             if (
@@ -1067,18 +1521,28 @@ def run_all(
         result["split"] = split_result
 
         if job is not None:
-            job.progress(3, 4, "merge")
+            job.progress(4, 5, "merge")
         try:
             result["merge"] = merge(
-                root, target, merge_quality, merge_max_kb, overwrite, job
+                root,
+                target,
+                merge_quality,
+                merge_max_kb,
+                overwrite,
+                job,
+                merge_output_format,
+                merge_source,
             )
         except (ValueError, FileExistsError) as exc:
             result["merge"] = {"skipped": True, "reason": str(exc)}
 
         if job is not None:
-            job.progress(4, 4, "done")
+            job.progress(5, 5, "done")
 
         parts: list[str] = []
+        transparent = result["transparency"].get("files") or []
+        if transparent:
+            parts.append(f"{len(transparent)} transparent")
         compressed = result["compress"].get("files") or []
         if compressed:
             parts.append(f"{len(compressed)} compressed")
@@ -1117,6 +1581,7 @@ def info(root: Path) -> dict:
         "root": str(Path(root)),
         "finalDir": str(base),
         "original": _folder_info(base / ORIGINAL_DIR),
+        "transparency": _folder_info(base / TRANSPARENCY_DIR),
         "compressed": _folder_info(base / COMPRESSED_DIR),
         "censored": _folder_info(base / CENSORED_DIR),
         "merged": _folder_info(base / MERGED_DIR),

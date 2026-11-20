@@ -17,7 +17,7 @@ artifact:
 | 3 | Clean (`/clean`) | `cut/` | `clean/` | out of scope — use a Photoshop batch |
 | 4 | Translate (`/translate`) | `raw/` | `translate/*.json` | local layout + OCR models, LLM translation |
 | 5b | **Embed v3** (`/embed3`) | `raw/` + `translate/` | `embed-v3/<page>.png` | selection cleanup (colour or local models), erase brush, cached multi-font text, PNG only |
-| 6 | Organize (`/organize`) | `final/original/` | `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
+| 6 | Organize (`/organize`) | `final/original/` | `final/transparency/`, `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, transparency, JPG/PNG compression and merge, censor split, upload batching |
 | 7 | Upload (`/upload`) | any folder under `final/` | platform image URLs / draft, or a browser handoff | Bilibili (API), Xiaohongshu and E-Hentai (browser) |
 
 `http://127.0.0.1:8030/` is an index page that links to each step; the tool pages
@@ -811,35 +811,63 @@ name under the repo's `.state/cache/embed-v3/fonts/` before loading.
 ## Step 6: Organize (final output packaging)
 
 `/organize` starts from `<workspace>/final/original/` and writes generated folders
-next to it. Every step is independently runnable, and **Run all** chains them:
+next to it. Every step is independently runnable, and **Run all** chains them.
+Compress, Split and Merge take an **Input** dropdown: Compress reads
+`original/` or `transparency/`; Split reads `original/`, `transparency/` or
+`compressed/`; Merge reads `original/`, `transparency/`, `compressed/` or
+`censored/`. Only folders that actually contain images are listed, each with its
+page count; the initial pick follows the priority order described below.
 
 1. **Grayscale check** — samples RGB/RGBA pixels (all pixels, 1 in 3×3, or 1 in
-   5×5) and flags pages where a configurable share (default 95%) of sampled pixels
+   5×5) and flags pages where a configurable share (default 98%) of sampled pixels
    are within 10 of their RGB mean. It lists the candidates, then overwrites the
    confirmed files in place as true `L` images; the same ratio/sample settings are
    re-checked before conversion.
-2. **Compress** — writes every `final/original/` image to `final/compressed/` as a
-   JPEG. Quality defaults to 95, and an optional max-KB cap lowers quality in steps
-   of 5 until the file fits (0 disables the cap).
-3. **Split** — reads `final/compressed/` when it has images, otherwise
-   `final/original/`. A pair such as `18.png` + `18c.png` (the extension may differ)
+2. **Transparency** — reads `final/original/` and writes every page to
+   `final/transparency/` as PNG. Pixels within the tolerance (default 10, measured
+   as the largest per-channel distance) of the target colour — white or black —
+   become alpha 0 and are painted that pure colour, so the page is transparent
+   wherever the paper or line art was flat. JPG/BMP/WebP/TIFF inputs are converted;
+   grayscale pages become `LA` and colour pages `RGBA`.
+3. **Compress** — writes the selected input to `final/compressed/` as JPG
+   (default) or PNG. The pixel-area scale defaults to 1; for example, 0.5
+   produces half the pixels by scaling each dimension by √0.5 while preserving
+   aspect ratio. PNG preserves source transparency. JPG quality defaults to 95,
+   and an optional max-KB cap lowers it in steps of 5 until the file fits (0 disables
+   the cap). PNG is lossless, so its quality chooses colour levels per channel:
+   100 keeps full colour, and lower values step down smoothly (95 → 201 levels ≈
+   8.1M colours, 80 → 97 ≈ 913k, 60 → 37 ≈ 51k, 40 → 14 ≈ 2.7k, 20 → 5 levels =
+   125 colours). A palette PNG is used once the target is 256 colours or fewer; a
+   uniform colour grid is used above that, and the saver keeps whichever of the
+   palette, grid, or untouched image is smallest, so a step never grows the file.
+   The size cap halves the level count until the file fits. Transparent pages keep
+   an exact alpha channel while only their colour planes are quantised, so
+   transparency never degrades.
+4. **Split** — reads the selected folder (`compressed/` when present, otherwise
+   `original/`; any of `original/`, `transparency/` or `compressed/` is selectable).
+   A pair such as `18.png` + `18c.png` (the extension may differ)
    writes the censored file as `18.png`/`18.jpg` and drops the uncensored one; all
    other images are copied unchanged to `final/censored/`. No pairs means no run.
-4. **Merge** — reads `final/censored/`, then `final/compressed/`, then
-   `final/original/`. A censored folder is ignored when the current input no
-   longer has `x`/`xc` pairs, or when its copies are older than their sources.
+5. **Merge** — reads the selected folder (`censored/` when valid, then
+   `compressed/`, then `original/`). An API request that omits the source keeps the
+   auto priority, including the rule that ignores a censored folder whose copies are
+   stale or no longer match the current input.
    Page `01`/`01a` and every `x-y` spread (including `18-18`)
    are kept; the remaining consecutive runs are merged vertically into the target
-   number of JPEGs (default 18). Merged JPEGs use their own quality and an optional
-   size cap (10 MB by default, toggleable off); like compression, the cap lowers
-   quality in steps of 5 until the file fits. Output is refused when the images
-   already fit the target, or when the kept pages plus one batch per run cannot
-   fit it. Overlapping numbered files are reported instead of guessed.
+   number of pages (default 18). Choose JPG (default) or PNG. PNG preserves alpha
+   for kept pages and for a merged batch whenever any source page in that batch has
+   alpha. Merged JPGs use their own quality and an optional size cap (10 MB by
+   default, toggleable off); the cap lowers quality in steps of 5 until the file
+   fits. Merged PNGs use the same quality-as-palette rule as compression, and the
+   cap reduces their colour count until the file fits. Output is refused
+   when the images already fit the target, or when the kept pages plus one batch
+   per run cannot fit it. Overlapping numbered files are reported instead of guessed.
 
 ## Step 7: Upload (platform delivery)
 
-`/upload` reads any folder under `<workspace>/final/` (original, compressed,
-censored, merged), shows cached thumbnails, and uploads the selected pages. The
+`/upload` reads any folder under `<workspace>/final/` (original, transparency,
+compressed, censored, merged), shows cached thumbnails, and uploads the selected
+pages. The
 **Exclude censored variants** checkbox hides names such as `32c.jpg` or `01ac.png`;
 it uses the same `x`/`xc` rule as Step 6, so `02-04.jpg` is not treated as censored.
 On `final/censored/` the censored file has already been renamed to the base name,
@@ -1036,11 +1064,12 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | GET | `/api/organize/info` | `final/` folder counts |
 | GET | `/api/organize/grayscale` | scan `final/original/` for effective grayscale |
 | POST | `/api/organize/grayscale/apply` | `{names}` → overwrite as grayscale |
-| POST | `/api/organize/compress` | `{quality, maxKb, overwrite}` → queue JPEG compression |
-| GET / POST | `/api/organize/split` | inspect the `x`/`xc` plan or run it |
-| GET | `/api/organize/merge` | inspect the batch plan (`?target=`) |
-| POST | `/api/organize/merge` | `{target, quality, maxKb, overwrite}` → queue merged JPEGs (maxKb 0 = uncapped) |
-| POST | `/api/organize/run` | queue grayscale → compress → split → merge (mergeQuality / mergeMaxKb) |
+| POST | `/api/organize/transparency` | `{tolerance, target: white\|black, overwrite}` → queue PNG output in `final/transparency/` |
+| POST | `/api/organize/compress` | `{source, quality, maxKb, downscaleFactor, outputFormat, overwrite}` → queue JPG/PNG compression |
+| GET / POST | `/api/organize/split` | inspect the `x`/`xc` plan (`?source=`) or run it |
+| GET | `/api/organize/merge` | inspect the batch plan (`?target=&outputFormat=&source=`) |
+| POST | `/api/organize/merge` | `{source, target, quality, maxKb, outputFormat, overwrite}` → queue merged JPG/PNG pages (maxKb 0 = uncapped) |
+| POST | `/api/organize/run` | queue grayscale → transparency → compress → split → merge (per-phase sources, mergeQuality / mergeMaxKb / mergeOutputFormat) |
 | GET | `/api/upload/platforms` | platform adapters and availability |
 | GET / PUT / DELETE | `/api/upload/platforms/{id}/credentials` | status, save or clear cookies (values are never returned) |
 | POST | `/api/upload/platforms/{id}/check` | verify the stored login (opens the browser for browser platforms) |
@@ -1083,7 +1112,8 @@ the 6 px import size
 grid, source-centred smart
 import with exact explicit line breaks, render-cache
 invalidation, rotation around the top-centre anchor, border rings and flattened
-PNG export. Step 6 covers grayscale detection/conversion, JPEG compression and size caps,
+PNG export. Step 6 covers grayscale detection/conversion, transparency with alpha
+output, JPG/PNG compression and size caps, explicit input folders with counts,
 `x`/`xc` pairing across extensions, split input priority, merge keep/run rules
 (including `18-18` spreads), merge feasibility refusals, merge input priority, and
 the full Run-all pipeline. Step 7 adds folder discovery, censored exclusion,

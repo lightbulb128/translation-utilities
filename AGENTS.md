@@ -14,7 +14,10 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-20 (merged the unified `config.json` settings branch into
+Last updated: 2026-11-21 (Organize Transparency phase, folder pickers with counts,
+aligned form hints, grayscale default 98%, smooth PNG quality ramp)
+
+Previous update: 2026-11-20 (merged the unified `config.json` settings branch into
 the resident-`sd-server` work; FLUX.2/FLUX.3 kept resident in a shared sd-server;
 Translate region list fills the panel until a region is selected; home-page
 workspace cache cleanup)
@@ -32,7 +35,7 @@ workflow is split into independent pages, one per pipeline step:
 | 3 Clean | `/clean` | `cut/` ↁE`clean/` | out of scope |
 | 4 Translate | `/translate` | `raw/` ↁE`translate/*.json` | local layout + OCR models, LLM translation |
 | 5b Embed v3 | `/embed3` | `raw/` + `translate/` ↁE`embed-v3/*.png` | selection cleanup, cached text, PNG only |
-| 6 Organize | `/organize` | `final/original/` ↁE`final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, JPEG compression, censor split, upload batching |
+| 6 Organize | `/organize` | `final/original/` ↁE`final/transparency/`, `final/compressed/`, `final/censored/`, `final/merged/` | grayscale check, transparency, JPG/PNG compression and merge, censor split, upload batching |
 | 7 Upload | `/upload` | any `final/*/` folder ↁEplatform URLs + optional draft | Bilibili API + Xiaohongshu/E-Hentai browser handoffs |
 
 `/` is an index page listing the five implemented tools in pipeline order. UI
@@ -95,7 +98,7 @@ backend/app/
   inpaint_api.py  /api/inpaint status, remove and unload routes
   workspace.py pages, cut/project.json Align & Crop state, preview cache
   translate_store.py raw/ discovery, translate/*.json sidecars and image proxies
-  organize.py  step 6 final/ grayscale, JPEG compression, censor split, batching
+  organize.py  step 6 final/ grayscale, JPG/PNG compression and merge, censor split, batching
   overview.py  index-page input summary (read-only folder counts per phase)
   upload/      step 7 platform adapters: base, credentials, selection, bilibili,
                xiaohongshu, browser (Playwright handoff)
@@ -449,9 +452,28 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
   PNG + LabelPlus are the handoff for a later PSD pass. Toggling is a normal
   document edit (autosave + undo); `export_status.unaccepted` drives the warning.
 - **Step 6 starts from `final/original/`.** Its generated folders are
-  `final/compressed/`, `final/censored/` and `final/merged/`; every generated
-  folder is replaced only after UI confirmation. Grayscale scanning samples pixels
-  (all, 1 in 3×3, or 1 in 5×5) with a frontend-configurable ratio (default 95%,
+  `final/transparency/`, `final/compressed/`, `final/censored/` and
+  `final/merged/`; every generated folder is replaced only after UI confirmation.
+  Transparency reads `original/` and writes PNGs, clearing alpha to 0 and painting
+  the pure target colour for pixels within `tolerance` (per-channel maximum) of
+  white or black; grayscale pages become `LA`, other inputs `RGBA`. Compress reads
+  `original/`/`transparency/`, Split reads `original/`/`transparency/`/`compressed/`
+  and Merge reads those plus `censored/`. The UI lists only folders that contain
+  images (with counts) and always sends an explicit source; an API request that
+  omits it keeps the legacy priority.
+  Compression and merge can output JPG or PNG. Compression uses a configurable
+  pixel-area scale (default 1; 0.5 means each dimension is scaled by √0.5), with PNG
+  retaining source alpha; its size cap lowers JPG quality and steps PNG colours down
+  until the file fits. PNG is lossless, so its quality picks colour levels per
+  channel (`png_levels`: 100 = full colour, else round(2^(1+7q/100)) levels, so 95
+  → 201 ≈ 8.1M colours rather than a 256-colour cliff; `png_colours` = levels³).
+  `_png_candidates` offers a uniform colour grid, a palette PNG when ≤256 colours,
+  and (near the top) the untouched image; the saver keeps the smallest, which
+  avoids the palette-with-exact-alpha encoding exploding on noisy transparent
+  pages. Transparency keeps an exact alpha channel while only colour planes are
+  quantised, so it never leaks or degrades. Merged PNG pages preserve alpha if any input for that result has alpha.
+  Grayscale scanning samples pixels
+  (all, 1 in 3×3, or 1 in 5×5) with a frontend-configurable ratio (default 98%,
   per-channel tolerance 10) and conversion overwrites the original file in place
   only after re-checking with the same settings. Split prefers
   `compressed/` over `original/` and pairs an `x` file with `xc` regardless of
@@ -631,6 +653,50 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
 ## Status
 
 ### Done
+
+- Organize compression selects JPG or PNG and applies a fixed pixel-area scale
+  before encoding (default 1; 0.5 means each dimension is scaled by √0.5). PNG
+  keeps alpha from transparent sources. Both direct compression and Run all carry
+  the settings.
+
+- Organize merge selects JPG or PNG in both its plan and execution. PNG keeps alpha
+  for fixed pages and uses an alpha canvas for a merged batch when any source page
+  has alpha; Run all carries an independent merge format.
+
+- Grayscale check now defaults to a **98%** ratio (was 95%) in the page, the API
+  defaults and the shared `GRAY_RATIO`, so pages must be more uniformly gray to be
+  converted.
+
+- Organize gained a **Transparency** phase between grayscale and compress: it writes
+  `final/transparency/<stem>.png` from `final/original/`, setting alpha 0 and the
+  chosen pure colour (white or black) for pixels within the tolerance (default 10,
+  largest per-channel distance). Grayscale inputs become `LA`, everything else
+  `RGBA`, so JPG/BMP/WebP/TIFF pages gain a real alpha channel. Compress, Split and
+  Merge take an input dropdown (Compress: original/transparency; Split: those plus
+  compressed; Merge: those plus censored) that lists only folders containing images,
+  with counts; the API keeps the legacy priority when the source is omitted. Run all
+  gained a "Transparency first" switch and carries the per-phase sources. Organize
+  fields share one fixed-height control, rows use `items-start`, and only
+  non-obvious hints remain (e.g. "0 = no size cap", "0.5 = half the pixels",
+  PNG colour count), so parameter rows stay on one line. Validation: 480 backend tests pass (5 new transparency/
+  source cases); the three known Windows PowerShell/temp-file-lock failures remain.
+  Frontend build passes; oxlint reports only existing warnings.
+
+- The quality slider applies to PNG in Compress and Merge. PNG is lossless, so
+  quality selects colour levels per channel with a smooth exponential ramp
+  (`png_levels`: 100 = full colour, else `round(2^(1+7q/100))`; 95 → 201 levels,
+  80 → 97, 60 → 37, 40 → 14, 20 → 5, so the old 100→95 cliff to 256 colours is
+  gone). Targets of 256 colours or fewer become palette PNGs; larger targets use a
+  uniform colour grid. `_png_candidates` also keeps the untouched image near the
+  top and compares palette vs grid, encoding only the smallest: on a noisy
+  transparent page the palette-with-exact-alpha path was 1.6 MB versus 366 KB for a
+  5-level grid, and near-lossless steps could grow the file by ~0.2%. The size cap
+  halves the level count until the file fits. Transparent pages keep an exact alpha
+  channel and quantise only colour planes, because a palette entry carries one alpha
+  value and joint RGBA quantisation leaked transparency into opaque pixels. The UI
+  shows the resulting colour count (e.g. "8.1M colours", "lossless"). Validation:
+  37 organize tests pass (including a strictly monotone level ramp); full suite
+  results below.
 
 - Merged `origin/flux3-rebuild` (unified `config.json` settings, workspace cache
   cleanup) into the resident-`sd-server` work. Only `AGENTS.md`, `README.md` and
@@ -1339,14 +1405,14 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
   every step is traced to the UXP log and to `/api/patch/mark`
   (`%TEMP%\comfy-patch-trace.log`) so a native crash still says where it died.
 - Step 6 `/organize`: sampled grayscale scan with a configurable ratio + confirmed
-  in-place conversion, JPEG compression with a quality/size cap, merged-JPEG
+  in-place conversion, JPG/PNG compression with a quality/size cap, merged-JPG/PNG
   quality with an optional 10 MB default size cap (toggleable), `x`/`xc` censor
   split with compressed →
   original input priority, and upload batching that keeps title/spread pages and
   reports infeasible targets instead of guessing. Jobs can be run individually or
   chained with **Run all**; plans are shown before execution and generated folders
   are replaced only after confirmation.
-- Step 6 merge quality/size: merged JPEGs have their own quality plus an optional
+- Step 6 merge quality/size: merged JPGs have their own quality plus an optional
   size cap (10 MB by default, toggleable in the UI); kept pages and merged batches
   both honour it, quality drops in steps of 5 to fit, and misses surface as
   warnings. **Run all** carries the same settings.

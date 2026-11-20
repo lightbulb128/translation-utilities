@@ -103,6 +103,117 @@ def test_gray_scan_can_sample_pixels(tmp_path: Path) -> None:
         assert image.mode == "L"
 
 
+def test_transparency_writes_png_with_alpha_for_white_target(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    original.mkdir(parents=True)
+    arr = np.full((40, 40), 255, np.uint8)
+    arr[10:20, 10:20] = 0
+    Image.fromarray(arr, "L").save(original / "01.png")
+    Image.fromarray(arr, "L").save(original / "02.jpg", quality=100)
+
+    result = organize.make_transparent(root, tolerance=10, target="white")
+
+    assert result["files"] == ["01.png", "02.png"]
+    assert result["target"] == "white"
+    assert result["transparentPixels"] > 0
+    output = organize.transparency_dir(root)
+    with Image.open(output / "01.png") as image:
+        assert image.mode == "LA"
+        rgba = image.convert("RGBA")
+        assert rgba.getpixel((0, 0)) == (255, 255, 255, 0)
+        assert rgba.getpixel((15, 15)) == (0, 0, 0, 255)
+    with Image.open(output / "02.png") as image:
+        rgba = image.convert("RGBA")
+        assert rgba.getpixel((0, 0))[3] == 0
+        assert rgba.getpixel((15, 15))[3] == 255
+
+
+def test_transparency_tolerance_and_black_target(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    original.mkdir(parents=True)
+    arr = np.full((30, 30), 0, np.uint8)
+    arr[5:10, 5:10] = 200
+    arr[20, 20] = 3
+    Image.fromarray(arr, "L").save(original / "01.png")
+
+    organize.make_transparent(root, tolerance=5, target="black")
+    output = organize.transparency_dir(root) / "01.png"
+    with Image.open(output) as image:
+        rgba = image.convert("RGBA")
+        assert rgba.getpixel((0, 0)) == (0, 0, 0, 0)
+        assert rgba.getpixel((7, 7)) == (200, 200, 200, 255)
+        assert rgba.getpixel((20, 20))[3] == 0
+
+    organize.make_transparent(root, tolerance=2, target="black", overwrite=True)
+    with Image.open(output) as image:
+        rgba = image.convert("RGBA")
+        assert rgba.getpixel((20, 20))[3] == 255
+
+
+def test_transparency_requires_confirmation_and_reports_collisions(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    original.mkdir(parents=True)
+    make_image(original / "01.png", (255, 255, 255))
+
+    organize.make_transparent(root)
+    with pytest.raises(FileExistsError):
+        organize.make_transparent(root)
+
+    make_image(original / "01.jpg", (255, 255, 255))
+    with pytest.raises(ValueError, match="both map to 01.png"):
+        organize.make_transparent(root, overwrite=True)
+
+
+def test_phases_accept_an_explicit_input_folder(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    make_image(original / "01.png", (255, 255, 255))
+    make_image(original / "01c.png", (128, 128, 128))
+    make_image(original / "02.png", (255, 255, 255))
+    organize.make_transparent(root)
+
+    compressed = organize.compress(root, max_kb=0, source="transparency")
+    assert compressed["inputKind"] == "transparency"
+    assert organize.list_images(organize.compressed_dir(root))
+
+    plan = organize.split_plan(root, "transparency")
+    assert plan["inputKind"] == "transparency"
+    assert plan["inputDir"] == str(organize.transparency_dir(root))
+    organize.split(root, source="transparency")
+    assert organize.list_images(organize.censored_dir(root))
+
+    merge = organize.merge_plan(root, 2, "jpg", "transparency")
+    assert merge["inputKind"] == "transparency"
+    assert merge["total"] == 2
+
+    with pytest.raises(ValueError, match="input folder must be one of"):
+        organize.split_plan(root, "censored")
+
+
+def test_run_all_runs_transparency_before_compressing(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    for name in ["01", "02", "03"]:
+        make_image(original / f"{name}.png", (255, 255, 255))
+
+    result = organize.run_all(
+        root,
+        gray_names=[],
+        transparency=True,
+        max_kb=0,
+        target=2,
+        overwrite=True,
+    )
+
+    assert len(result["transparency"]["files"]) == 3
+    assert result["compress"]["inputKind"] == "transparency"
+    assert "transparent" in result["message"]
+    assert (organize.merged_dir(root) / "02-03.jpg").is_file()
+
+
 def test_compress_writes_jpegs_and_reports_collisions(tmp_path: Path) -> None:
     root = tmp_path
     original = organize.original_dir(root)
@@ -125,6 +236,149 @@ def test_compress_writes_jpegs_and_reports_collisions(tmp_path: Path) -> None:
     make_image(original / "03.jpg", (255, 255, 255))
     with pytest.raises(ValueError, match="both map to 03.jpg"):
         organize.compress(root, quality=80, max_kb=0, overwrite=True)
+
+
+def test_compress_png_preserves_alpha_and_applies_pixel_area_scale(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    make_image(original / "01.png", (12, 34, 56, 128), mode="RGBA", size=(100, 80))
+
+    result = organize.compress(
+        root,
+        quality=100,
+        max_kb=0,
+        output_format="png",
+        downscale_factor=0.5,
+    )
+
+    assert result["files"] == ["01.png"]
+    assert result["outputFormat"] == "png"
+    assert result["downscaleFactor"] == 0.5
+    with Image.open(organize.compressed_dir(root) / "01.png") as image:
+        assert image.mode == "RGBA"
+        assert image.size == (71, 57)
+        assert image.getpixel((0, 0))[3] == 128
+
+
+def test_compress_jpeg_always_applies_downscale_factor(tmp_path: Path) -> None:
+    root = tmp_path
+    make_image(organize.original_dir(root) / "01.png", (12, 34, 56), size=(100, 80))
+
+    organize.compress(root, max_kb=0, downscale_factor=0.5)
+
+    with Image.open(organize.compressed_dir(root) / "01.jpg") as image:
+        assert image.size == (71, 57)
+
+
+def test_run_all_passes_format_and_scale_to_compression(tmp_path: Path) -> None:
+    make_image(
+        organize.original_dir(tmp_path) / "01.png",
+        (12, 34, 56, 128),
+        mode="RGBA",
+        size=(100, 80),
+    )
+
+    result = organize.run_all(
+        tmp_path,
+        gray_names=[],
+        quality=100,
+        max_kb=0,
+        downscale_factor=0.5,
+        output_format="png",
+        overwrite=True,
+    )
+
+    assert result["compress"]["files"] == ["01.png"]
+    with Image.open(organize.compressed_dir(tmp_path) / "01.png") as image:
+        assert image.mode == "RGBA"
+        assert image.size == (71, 57)
+
+
+def test_png_quality_uses_a_smooth_level_ramp() -> None:
+    assert organize.png_levels(100) is None
+    assert organize.png_levels(95) == 201
+    assert organize.png_levels(50) == 23
+    assert organize.png_levels(20) == 5
+    levels = [organize.png_levels(quality) for quality in range(1, 100)]
+    assert levels == sorted(levels)
+    # 95 stays far from the 256-colour palette it used to collapse to.
+    assert organize.png_levels(95) ** 3 > 1_000_000
+    assert organize.png_colours(95) == organize.png_levels(95) ** 3
+
+
+def test_png_quality_quantises_opaque_pages(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    original.mkdir(parents=True, exist_ok=True)
+    noise = np.random.default_rng(2).integers(0, 256, (120, 120, 3), dtype=np.uint8)
+    Image.fromarray(noise).save(original / "01.png")
+
+    full = organize.compress(root, quality=100, max_kb=0, output_format="png")
+    full_size = (organize.compressed_dir(root) / "01.png").stat().st_size
+    near = organize.compress(
+        root, quality=95, max_kb=0, output_format="png", overwrite=True
+    )
+    near_output = organize.compressed_dir(root) / "01.png"
+    near_size = near_output.stat().st_size
+    with Image.open(near_output) as image:
+        assert image.mode == "RGB"
+    reduced = organize.compress(
+        root, quality=20, max_kb=0, output_format="png", overwrite=True
+    )
+
+    output = organize.compressed_dir(root) / "01.png"
+    assert full["files"] == near["files"] == reduced["files"] == ["01.png"]
+    assert near_size <= full_size
+    with Image.open(output) as image:
+        assert image.mode == "P"
+    assert output.stat().st_size < near_size
+
+
+def test_png_quality_keeps_alpha_exact_when_colours_shrink(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    original.mkdir(parents=True, exist_ok=True)
+    noise = np.random.default_rng(4).integers(0, 256, (120, 120, 3), dtype=np.uint8)
+    alpha = np.full((120, 120, 1), 255, dtype=np.uint8)
+    alpha[:, :60] = 0
+    Image.fromarray(np.concatenate([noise, alpha], axis=2), "RGBA").save(
+        original / "01.png"
+    )
+
+    result = organize.compress(root, quality=60, max_kb=0, output_format="png")
+
+    assert result["files"] == ["01.png"]
+    with Image.open(organize.compressed_dir(root) / "01.png") as image:
+        assert image.mode == "RGBA"
+        assert image.crop((0, 0, 60, 120)).getchannel("A").getextrema() == (0, 0)
+        assert image.crop((60, 0, 120, 120)).getchannel("A").getextrema() == (255, 255)
+
+
+def test_png_size_cap_lowers_colours_until_the_file_fits(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    original.mkdir(parents=True, exist_ok=True)
+    noise = np.random.default_rng(6).integers(0, 256, (200, 200, 3), dtype=np.uint8)
+    Image.fromarray(noise).save(original / "01.png")
+
+    result = organize.compress(root, quality=100, max_kb=40, output_format="png")
+
+    assert result["warnings"] == []
+    output = organize.compressed_dir(root) / "01.png"
+    assert output.stat().st_size <= 40 * 1024
+
+
+def test_png_warning_reports_the_colour_count(tmp_path: Path) -> None:
+    root = tmp_path
+    original = organize.original_dir(root)
+    original.mkdir(parents=True, exist_ok=True)
+    noise = np.random.default_rng(8).integers(0, 256, (400, 400, 3), dtype=np.uint8)
+    Image.fromarray(noise).save(original / "01.png")
+
+    result = organize.compress(root, quality=60, max_kb=1, output_format="png")
+
+    assert result["warnings"]
+    assert "colours" in result["warnings"][0]
 
 
 def test_compress_reports_a_size_cap_warning(tmp_path: Path) -> None:
@@ -219,6 +473,58 @@ def test_merge_keeps_title_and_spreads_and_hits_the_target(tmp_path: Path) -> No
         assert (merged / name).is_file()
     with Image.open(merged / "02-04.jpg") as image:
         assert image.size == (24, 96)
+
+
+def test_merge_png_preserves_alpha_for_fixed_and_batched_outputs(tmp_path: Path) -> None:
+    original = organize.original_dir(tmp_path)
+    make_image(original / "01.png", (10, 20, 30, 64), mode="RGBA")
+    make_image(original / "01a.png", (10, 20, 30))
+    make_image(original / "02-03.png", (10, 20, 30))
+    make_image(original / "04.png", (40, 50, 60, 96), mode="RGBA")
+    make_image(original / "05.png", (70, 80, 90))
+    make_image(original / "06.png", (100, 110, 120))
+
+    plan = organize.merge_plan(tmp_path, 4, output_format="png")
+    assert plan["outputFormat"] == "png"
+    assert plan["outputs"] == [
+        "01.png",
+        "01a.png",
+        "02-03.png",
+        "04-06.png",
+    ]
+
+    result = organize.merge(
+        tmp_path, 4, quality=100, max_kb=0, overwrite=True, output_format="png"
+    )
+    merged = organize.merged_dir(tmp_path)
+    assert result["outputFormat"] == "png"
+    with Image.open(merged / "01.png") as image:
+        assert image.mode == "RGBA"
+        assert image.getpixel((0, 0))[3] == 64
+    with Image.open(merged / "01a.png") as image:
+        assert image.mode == "RGB"
+    with Image.open(merged / "04-06.png") as image:
+        assert image.mode == "RGBA"
+        assert image.getpixel((0, 0))[3] == 96
+        assert image.getpixel((0, 32))[3] == 255
+
+
+def test_merge_png_quality_controls_palette_output(tmp_path: Path) -> None:
+    original = organize.original_dir(tmp_path)
+    original.mkdir(parents=True)
+    rng = np.random.default_rng(9)
+    for name in ("01", "02", "03"):
+        Image.fromarray(rng.integers(0, 256, (60, 60, 3), dtype=np.uint8)).save(
+            original / f"{name}.png"
+        )
+
+    result = organize.merge(
+        tmp_path, 2, quality=20, max_kb=0, overwrite=True, output_format="png"
+    )
+
+    assert result["outputs"] == ["01.png", "02-03.png"]
+    with Image.open(organize.merged_dir(tmp_path) / "02-03.png") as image:
+        assert image.mode == "P"
 
 
 def test_merge_puts_extra_pages_in_later_batches(tmp_path: Path) -> None:
@@ -417,12 +723,14 @@ def test_run_all_runs_every_step_and_reports_a_skipped_merge(tmp_path: Path) -> 
         quality=90,
         max_kb=0,
         target=5,
+        merge_output_format="png",
         overwrite=True,
     )
     assert result["gray"]["converted"] == ["01.png"]
     assert len(result["compress"]["files"]) == 9
     assert result["split"]["skipped"]
     assert len(result["merge"]["outputs"]) == 5
+    assert all(name.endswith(".png") for name in result["merge"]["outputs"])
     with Image.open(organize.original_dir(root) / "01.png") as image:
         assert image.mode == "L"
 
