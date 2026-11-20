@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,7 +21,9 @@ INPAINT_FILES = (
 
 @pytest.fixture
 def hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
-    monkeypatch.setenv("VISION_MODEL_DIR", str(tmp_path / "models"))
+    from app.config import CONFIG_PATH
+
+    CONFIG_PATH.write_text(json.dumps({"localModels": {"directory": str(tmp_path / "models")}}), encoding="utf-8")
     calls: list[dict] = []
 
     def hf_hub_download(**kwargs) -> str:
@@ -114,16 +117,17 @@ def test_cached_local_files_are_reused(hub: SimpleNamespace) -> None:
     assert [call["repo_id"] for call in hub.calls] == [ocr.MANGA_REPO]
 
 
-def test_prefetch_loads_repo_env_without_overriding_environment(
+def test_prefetch_uses_unified_config_independently_of_environment(
     hub: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(download, "ROOT", tmp_path)
+    from app.config import CONFIG_PATH
+
     configured = tmp_path / "configured"
-    (tmp_path / ".env").write_text(f"VISION_MODEL_DIR={configured.as_posix()}\n", encoding="utf-8")
+    monkeypatch.setenv("VISION_MODEL_DIR", str(tmp_path / "obsolete"))
     download.download_models()
     assert hub.calls[0]["local_dir"] == str(tmp_path / "models" / layout.REPO_ID)
 
-    monkeypatch.delenv("VISION_MODEL_DIR")
+    CONFIG_PATH.write_text(json.dumps({"localModels": {"directory": str(configured)}}), encoding="utf-8")
     hub.calls.clear()
     download.download_models()
     assert hub.calls[0]["local_dir"] == str(configured / layout.REPO_ID)

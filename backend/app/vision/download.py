@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from dotenv import load_dotenv
-
+from ..config import load_config
 from ..inpaint.download import download as download_inpaint_models
 from . import layout, ocr
-from .config import ROOT, model_dir
+from .config import model_dir
 
 
 def download_models() -> None:
-    load_dotenv(ROOT / ".env")
+    load_config()
     try:
         from huggingface_hub import snapshot_download
     except ImportError as exc:

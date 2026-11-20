@@ -17,10 +17,11 @@ Usage:
   .\run.ps1 install
   .\run.ps1 build
   .\run.ps1 run [--port 8030]
-  .\run.ps1 dev [--port 5173] [--api-port 8000]
+  .\run.ps1 dev [--port 5173] [--api-port 8030]
   .\run.ps1 download_models
 
 No command defaults to run. Development --port is the browser UI port.
+Port defaults come from config.json (server.port and server.devPort).
 PowerShell-style -Port and -ApiPort are also supported.
 install sets up backend, frontend and local AI dependencies (auto CUDA/CPU).
 build produces the release frontend bundle in frontend\dist for run to serve.
@@ -50,15 +51,7 @@ if ($command -in 'install', 'build', 'download_models' -and ($port -or $apiPort)
 if ($command -ne 'dev' -and $apiPort) {
     throw '--api-port is only supported by dev.'
 }
-if (-not $port) {
-    if ($command -eq 'dev') { $port = 5173 }
-    else { $port = 8030 }
-}
-if (-not $apiPort) {
-    if ($port -eq 8000) { $apiPort = 8001 }
-    else { $apiPort = 8000 }
-}
-if ($command -eq 'dev' -and $port -eq $apiPort) {
+if ($command -eq 'dev' -and $port -and $port -eq $apiPort) {
     throw 'The UI and API ports must be different. Set --api-port to another port.'
 }
 
@@ -155,6 +148,22 @@ if ($command -eq 'download_models') {
     }
     finally { Pop-Location }
     return
+}
+
+Push-Location (Join-Path $root 'backend')
+try {
+    $defaultsJson = & $python -m app.config --server
+    if ($LASTEXITCODE -ne 0) { throw 'Configuration validation failed. Check config.json.' }
+    $defaults = ($defaultsJson -join "`n") | ConvertFrom-Json
+}
+finally { Pop-Location }
+if (-not $port) {
+    if ($command -eq 'dev') { $port = $defaults.devPort }
+    else { $port = $defaults.port }
+}
+if (-not $apiPort) { $apiPort = $defaults.port }
+if ($command -eq 'dev' -and $port -eq $apiPort) {
+    throw 'The UI and API ports must be different. Set --api-port to another port.'
 }
 
 if ($command -eq 'dev') {

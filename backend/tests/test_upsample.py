@@ -208,7 +208,7 @@ def test_asset_download_errors_are_explicit(monkeypatch):
 def test_runtime_download_checks_hash_and_reuses_install(monkeypatch, tmp_path):
     import zipfile
 
-    monkeypatch.setenv("VISION_MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr("app.inpaint.config.model_dir", lambda: tmp_path)
     calls = []
 
     def fetch(url, target):
@@ -227,7 +227,7 @@ def test_runtime_download_checks_hash_and_reuses_install(monkeypatch, tmp_path):
 
 
 def test_runtime_checksum_failure_is_not_published(monkeypatch, tmp_path):
-    monkeypatch.setenv("VISION_MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr("app.inpaint.config.model_dir", lambda: tmp_path)
     monkeypatch.setattr(download, "_download", lambda url, path: path.write_bytes(b"bad"))
     with pytest.raises(RuntimeError, match="checksum"):
         download.ensure_pup_runtime()
@@ -258,7 +258,7 @@ def test_prefetch_does_not_download_optional_upsampler_by_default(monkeypatch):
 def test_review_cache_stamps_include_upsampler_assets_and_runtime(monkeypatch, tmp_path):
     from app.embed3.review import _model_stamp
 
-    monkeypatch.setenv("VISION_MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr("app.inpaint.config.model_dir", lambda: tmp_path)
     before = _model_stamp("flux3", True)
     without_upsampling = _model_stamp("flux3")
     flux2 = _model_stamp("flux2")
@@ -282,7 +282,7 @@ def test_review_cache_stamps_include_upsampler_assets_and_runtime(monkeypatch, t
 def test_flux3_status_does_not_require_optional_upsampler(monkeypatch, tmp_path):
     from app.inpaint import registry
 
-    monkeypatch.setenv("VISION_MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr("app.inpaint.config.model_dir", lambda: tmp_path)
     monkeypatch.setattr(registry, "_has_modules", lambda *args: True)
     monkeypatch.setattr(registry, "_runtime_detail", lambda: None)
     monkeypatch.setattr(download.config, "sd_cli_path", lambda: tmp_path / "sd-cli.exe")

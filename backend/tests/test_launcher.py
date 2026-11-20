@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,10 +15,9 @@ POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 pytestmark = pytest.mark.skipif(POWERSHELL is None, reason="PowerShell is not installed")
 
 
-@pytest.mark.parametrize("script", ["run.ps1", "dev.ps1"])
-def test_launcher_help_from_another_directory(script: str, tmp_path: Path) -> None:
+def test_launcher_help_from_another_directory(tmp_path: Path) -> None:
     result = subprocess.run(
-        [POWERSHELL, "-NoProfile", "-File", str(ROOT / script), "--help"],
+        [POWERSHELL, "-NoProfile", "-File", str(ROOT / "run.ps1"), "--help"],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -284,3 +284,157 @@ def test_build_stops_on_failure(builder: SimpleNamespace, fail: str) -> None:
     assert "failed (exit 9)" in result.stderr
     assert "Frontend build ready" not in result.stdout
     assert calls[-1]["arguments"][0] == fail
+
+
+@pytest.fixture
+def configured_launcher(tmp_path: Path) -> SimpleNamespace:
+    root = tmp_path / "configured repo"
+    app = root / "backend" / "app"
+    app.mkdir(parents=True)
+    shutil.copy2(ROOT / "backend" / "app" / "config.py", app / "config.py")
+    (app / "__init__.py").touch()
+    shutil.copy2(ROOT / "run.ps1", root / "run.ps1")
+    plugin = root / "ps-plugin"
+    plugin.mkdir()
+    for name in ("start-server.ps1", "install.ps1", "manifest.json", "main.js", "index.html", "styles.css"):
+        shutil.copy2(ROOT / "ps-plugin" / name, plugin / name)
+    for name in ("lib", "icons"):
+        shutil.copytree(ROOT / "ps-plugin" / name, plugin / name)
+    frontend = root / "frontend"
+    (frontend / "dist").mkdir(parents=True)
+    (frontend / "dist" / "index.html").touch()
+    (frontend / "node_modules").mkdir()
+    python = root / ".venv" / "Scripts" / "python.exe"
+    python.parent.mkdir(parents=True)
+    python.touch()
+    log = tmp_path / "configured-commands.jsonl"
+    harness = tmp_path / "configured-launcher.ps1"
+    harness.write_text(
+        r"""
+$ErrorActionPreference = 'Stop'
+function Record-Call([string]$Name, [object[]]$Arguments) {
+    @{name=$Name; arguments=@($Arguments); target=$env:VITE_API_TARGET} |
+        ConvertTo-Json -Compress | Add-Content -LiteralPath $env:CONFIG_TEST_LOG
+}
+Set-Item -LiteralPath "Function:\$env:CONFIG_TEST_PYTHON" -Value {
+    if ($args[1] -eq 'app.config') {
+        & $env:CONFIG_TEST_REAL_PYTHON @args
+        $global:LASTEXITCODE = $LASTEXITCODE
+    }
+    else { Record-Call 'python' $args; $global:LASTEXITCODE = 0 }
+}
+function npm { Record-Call 'npm' $args; $global:LASTEXITCODE = 0 }
+function Start-Process {
+    param($FilePath, $ArgumentList, $WorkingDirectory, [switch]$PassThru, [switch]$NoNewWindow)
+    Record-Call 'start' $ArgumentList
+    throw 'Development launch captured'
+}
+function Invoke-RestMethod {
+    if ($env:CONFIG_TEST_REUSE -eq '1') {
+        return @{engine='local-inpaint'; protocolVersion=4}
+    }
+    throw 'No existing server'
+}
+$arguments = @($env:CONFIG_TEST_ARGUMENTS | ConvertFrom-Json)
+& $env:CONFIG_TEST_SCRIPT @arguments
+""",
+        encoding="utf-8",
+    )
+
+    def run(script="run.ps1", arguments=("run",), data=None, reuse=False):
+        if data is not None:
+            (root / "config.json").write_text(json.dumps(data), encoding="utf-8")
+        log.unlink(missing_ok=True)
+        result = subprocess.run(
+            [POWERSHELL, "-NoProfile", "-File", str(harness)],
+            cwd=tmp_path, env={
+                **os.environ,
+                "APPDATA": str(tmp_path / "appdata"),
+                "CONFIG_TEST_LOG": str(log),
+                "CONFIG_TEST_PYTHON": str(python),
+                "CONFIG_TEST_REAL_PYTHON": sys.executable,
+                "CONFIG_TEST_SCRIPT": str(root / script),
+                "CONFIG_TEST_ARGUMENTS": json.dumps(arguments),
+                "CONFIG_TEST_REUSE": "1" if reuse else "0",
+            },
+            capture_output=True, text=True, check=False, timeout=60,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+        )
+        calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return result, calls
+
+    return SimpleNamespace(run=run, root=root, appdata=tmp_path / "appdata")
+
+
+@pytest.mark.parametrize("override, expected", [((), 9012), (("--port", "9013"), 9013)])
+def test_run_uses_configured_port_and_cli_override(configured_launcher, override, expected):
+    result, calls = configured_launcher.run(
+        arguments=("run", *override), data={"server": {"port": 9012}},
+    )
+    assert result.returncode == 0, result.stderr
+    assert calls[-1]["arguments"][-2:] == ["--port", expected]
+
+
+def test_launcher_rejects_bad_config_before_starting_any_process(configured_launcher):
+    result, calls = configured_launcher.run(data={"server": {"port": "secret-invalid-value"}})
+    assert result.returncode != 0 and not calls
+    assert "server.port" in result.stderr
+    assert "secret-invalid-value" not in result.stderr
+
+
+def test_sidecar_uses_same_port_or_reuses_running_main_backend(configured_launcher):
+    for reuse in (False, True):
+        result, calls = configured_launcher.run(
+            script=r"ps-plugin\start-server.ps1", arguments=(),
+            data={"server": {"port": 9012}}, reuse=reuse,
+        )
+        assert result.returncode == 0, result.stderr
+        if reuse:
+            assert calls == []
+            assert "already running" in result.stdout
+        else:
+            assert calls[-1]["arguments"] == ["-m", "app.patch_api", "--port", 9012]
+
+
+def test_plugin_installer_copies_only_public_config_and_adds_custom_port_permissions(configured_launcher):
+    result, _ = configured_launcher.run(
+        script=r"ps-plugin\install.ps1", arguments=(), data={
+            "server": {"port": 9123},
+            "llm": {"profiles": {"private": {
+                "model": "test", "endpoint": "https://private.example", "api_key": "do-not-copy",
+            }}},
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    installed = configured_launcher.appdata / "Adobe" / "UXP" / "Plugins" / "External" / "com.local.translation-utilities.comfypatch"
+    connection = (installed / "lib" / "connection.js").read_text(encoding="utf-8-sig")
+    assert "http://127.0.0.1:9123" in connection
+    assert "do-not-copy" not in connection and "private.example" not in connection
+    manifest = json.loads((installed / "manifest.json").read_text(encoding="utf-8-sig"))
+    assert "http://127.0.0.1:9123" in manifest["requiredPermissions"]["network"]["domains"]
+    assert not (installed / "config.json").exists()
+
+
+def test_development_passes_shared_api_port_to_backend(configured_launcher):
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        api_port = sock.getsockname()[1]
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        ui_port = sock.getsockname()[1]
+    result, calls = configured_launcher.run(
+        arguments=("dev",), data={"server": {"port": api_port, "devPort": ui_port}},
+    )
+    assert result.returncode != 0 and "Development launch captured" in result.stderr
+    started = next(call for call in calls if call["name"] == "start")
+    assert started["arguments"][-3:] == ["--port", str(api_port), "--reload"]
+
+
+def test_development_checks_configured_ui_port_against_shared_api_port(configured_launcher):
+    result, calls = configured_launcher.run(
+        arguments=("dev",), data={"server": {"port": 9012, "devPort": 9012}},
+    )
+    assert result.returncode != 0 and "must be different" in result.stderr
+    assert not calls

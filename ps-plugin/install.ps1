@@ -65,6 +65,17 @@ if ($Uninstall) {
     return
 }
 
+$root = Split-Path -Parent $source
+$python = Join-Path $root '.venv\Scripts\python.exe'
+if (-not (Test-Path $python)) { $python = 'python' }
+Push-Location (Join-Path $root 'backend')
+try {
+    $defaultsJson = & $python -m app.config --server
+    if ($LASTEXITCODE -ne 0) { throw 'Configuration validation failed. Check config.json.' }
+    $defaults = ($defaultsJson -join "`n") | ConvertFrom-Json
+}
+finally { Pop-Location }
+
 if (Test-Path $target) { Remove-Item $target -Recurse -Force }
 New-Item -ItemType Directory -Path $target | Out-Null
 
@@ -73,6 +84,21 @@ foreach ($item in @('manifest.json', 'index.html', 'main.js', 'styles.css', 'lib
     if (-not (Test-Path $from)) { throw "missing $from" }
     Copy-Item -Path $from -Destination $target -Recurse -Force
 }
+
+$server = "http://127.0.0.1:$($defaults.port)" | ConvertTo-Json -Compress
+Set-Content -LiteralPath (Join-Path $target 'lib\connection.js') `
+    -Value "window.LocalPatchDefaultServer = $server;" -Encoding UTF8
+$manifestPath = Join-Path $target 'manifest.json'
+$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$manifest.requiredPermissions.network.domains = @(
+    $manifest.requiredPermissions.network.domains
+    foreach ($hostName in @('localhost', '127.0.0.1')) {
+        "${hostName}:$($defaults.port)"
+        "http://${hostName}:$($defaults.port)"
+        "http://${hostName}:$($defaults.port)/api/"
+    }
+) | Select-Object -Unique
+$manifest | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
 
 Disable-PluginCache
 

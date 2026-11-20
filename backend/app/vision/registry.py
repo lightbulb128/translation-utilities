@@ -106,11 +106,11 @@ def _as_dict(option: ModelOption) -> dict:
 def _llm_option(models_available: bool) -> ModelOption:
     return ModelOption(
         id=LLM_OPTION,
-        label="Vision LLM (models.json)",
+        label="Vision LLM (config.json)",
         available=models_available,
         downloaded=models_available,
         loaded=False,
-        detail=None if models_available else "no readable models.json profile",
+        detail=None if models_available else "no config.json LLM profile",
     )
 
 

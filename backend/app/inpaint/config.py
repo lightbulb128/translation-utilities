@@ -1,18 +1,10 @@
-"""Locations and environment knobs for the local text-removal models."""
+"""Locations and model recipe constants for local text removal."""
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]
-
-# ``.models/inpaint`` holds the five model bundles. VISION_MODEL_DIR retargets
-# the whole local-model tree, so the two features share one disk location.
-DEFAULT_MODEL_DIR = ROOT / ".models"
-MODEL_DIR_ENV = "VISION_MODEL_DIR"
-SD_CLI_ENV = "INPAINT_SD_CLI"
-DEVICE_ENV = "VISION_DEVICE"
+from ..config import device, load_config, model_dir, resolve_path
 SD_CLI_VERSION = "master-1104-5dcfa79"
 PUP_RUNTIME_VERSION = "b12531"
 
@@ -46,32 +38,6 @@ def pup_cli_path() -> Path | None:
     return candidate if candidate.is_file() else None
 
 
-def model_dir() -> Path:
-    raw = os.environ.get(MODEL_DIR_ENV, "").strip()
-    return Path(raw).expanduser().resolve() if raw else DEFAULT_MODEL_DIR
-
-
-def _preference() -> str:
-    value = os.environ.get(DEVICE_ENV, "auto").strip().lower()
-    return value if value in {"auto", "cuda", "cpu"} else "auto"
-
-
-def device() -> str:
-    """``cuda`` when a working CUDA torch build is present, otherwise ``cpu``."""
-    if _preference() == "cpu":
-        return "cpu"
-    try:
-        import torch
-    except Exception:  # noqa: BLE001 - torch is optional
-        return "cpu"
-    try:
-        if torch.cuda.is_available():
-            return "cuda"
-    except Exception:  # noqa: BLE001 - broken installs must fall back
-        return "cpu"
-    return "cpu"
-
-
 def inpaint_dir() -> Path:
     return model_dir() / "inpaint"
 
@@ -83,13 +49,13 @@ def crop_context(model: str) -> int:
 def sd_cli_path() -> Path | None:
     """Path to ``sd-cli`` if the diffusion runtime has been installed.
 
-    ``INPAINT_SD_CLI`` wins, then the managed download, then ``PATH``. Returning
+    ``inpaint.sdCli`` wins, then the managed download, then ``PATH``. Returning
     ``None`` keeps the two generative options unavailable instead of failing the
     whole status endpoint.
     """
-    raw = os.environ.get(SD_CLI_ENV, "").strip()
+    raw = load_config().inpaint.sdCli
     if raw:
-        candidate = Path(raw).expanduser()
+        candidate = resolve_path(raw)
         return candidate if candidate.is_file() else None
     managed_dir = inpaint_dir() / "sd-cpp" / SD_CLI_VERSION
     managed = managed_dir / "sd-cli.exe"

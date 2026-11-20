@@ -465,12 +465,12 @@ export function TranslatePage() {
       if (!pageIds.length || (job && (job.status === 'queued' || job.status === 'running'))) return
       if ((operation === 'detect' && detectorId === 'llm') || (operation === 'ocr' && ocrModelId === 'llm')) {
         if (!selectedModelId) {
-          setPageError('Select a models.json profile before starting this AI operation.')
+          setPageError('Select a config.json LLM profile before starting this AI operation.')
           return
         }
       }
       if (operation === 'translate' && !selectedModelId) {
-        setPageError('Select a model from models.json before starting a translation.')
+        setPageError('Select a model from config.json before starting a translation.')
         return
       }
       setPageError(null)
@@ -676,8 +676,8 @@ export function TranslatePage() {
       notify(
         'info',
         status.models.length
-          ? `Reloaded models.json · ${status.models.length} model(s)`
-          : 'models.json has no usable model profiles',
+          ? `Reloaded config.json · ${status.models.length} model(s)`
+          : 'config.json has no LLM profiles',
       )
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error))

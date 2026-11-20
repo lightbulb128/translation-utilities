@@ -196,7 +196,7 @@ export function TranslateControls({
           <div className="min-w-0">
             <h3 className="text-[11px] font-semibold uppercase tracking-wide text-ink-300">Translation</h3>
             <p className="mt-1 truncate text-[10px] text-ink-500">
-              {llm?.configured ? `${llm.models.length} model(s) available` : 'Add model entries to models.json'}
+              {llm?.configured ? `${llm.models.length} model(s) available` : 'Add entries to config.json llm.profiles'}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1">
@@ -204,7 +204,7 @@ export function TranslateControls({
               type="button"
               onClick={onReload}
               disabled={reloading || testing || busy}
-              title="Re-read models.json"
+              title="Re-read config.json"
               className="flex items-center gap-1 rounded border border-ink-700 px-2 py-1 text-[10px] text-ink-300 hover:border-accent-500 hover:text-ink-0 disabled:opacity-40"
             >
               {reloading ? <Loader2 size={11} className="animate-spin" /> : <RotateCw size={11} />}
@@ -229,7 +229,7 @@ export function TranslateControls({
             disabled={!llm?.models.length || busy || testing}
             className={selectClass}
           >
-            {!llm?.models.length ? <option value="">No models found in models.json</option> : null}
+            {!llm?.models.length ? <option value="">No LLM profiles in config.json</option> : null}
             {llm?.models.map((model) => (
               <option key={model.id} value={model.id}>{model.id} · {model.model}</option>
             ))}

@@ -33,6 +33,7 @@ Thumbs.db
 .env
 models.json
 embed.json
+config.json
 
 .ref/
 .fonts/

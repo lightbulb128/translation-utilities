@@ -120,7 +120,7 @@ function harness(options = {}) {
       },
       body: { addEventListener() {} },
     },
-    window: { ComfyPatchPixels: pixels },
+    window: { ComfyPatchPixels: pixels, LocalPatchDefaultServer: options.defaultServer },
     require(name) {
       if (name === "uxp") return { entrypoints: { setup(value) { panel = value.panels.comfyPatchPanel; } } };
       assert.equal(name, "photoshop");
@@ -165,6 +165,30 @@ function harness(options = {}) {
     remove() { return requests.find((request) => request.url.endsWith("/remove")); },
   };
 }
+
+test("panel uses the shared backend default", async () => {
+  const h = harness();
+  h.panel.create();
+  await h.panel.show();
+  assert.equal(h.elements.get("server").value, "http://127.0.0.1:8030");
+  assert.ok(h.requests.every((request) => request.url.startsWith("http://127.0.0.1:8030/")));
+});
+
+test("installed public defaults replace the retired port but preserve custom connections", async () => {
+  for (const [saved, expected] of [
+    ["http://localhost:8010/", "http://127.0.0.1:9123"],
+    ["http://127.0.0.1:9001", "http://127.0.0.1:9001"],
+    ["", "http://127.0.0.1:9123"],
+  ]) {
+    const h = harness({
+      defaultServer: "http://127.0.0.1:9123",
+      stored: { "localPatch.settings.v1": JSON.stringify({ server: saved }) },
+    });
+    h.panel.create();
+    await h.panel.show();
+    assert.equal(h.elements.get("server").value, expected);
+  }
+});
 
 test("panel defaults to LaMa and sends the shared raw-pixel contract", async () => {
   const h = harness();
@@ -246,7 +270,7 @@ test("legacy settings keep connection and pixel options but discard the ComfyUI 
   await h.elements.get("confirm-button").listeners.click();
   const settings = JSON.parse(h.stored.get("localPatch.settings.v1"));
   assert.equal(settings.model, "lama");
-  assert.equal(settings.server, "http://localhost:8010");
+  assert.equal(settings.server, "http://127.0.0.1:8030");
   assert.equal(settings.prompt, "");
 });
 

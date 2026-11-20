@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import align
+from . import config as app_config
 from . import organize
 from .jobs import Jobs
 from .llm import ResponsesProvider, available_models
@@ -101,6 +102,7 @@ def _restore_workspace() -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    app_config.load_config()
     _restore_workspace()
     yield
     try:
@@ -383,13 +385,13 @@ def translate_export_labelplus(request: LabelPlusExportRequest) -> dict:
 @app.get("/api/llm/status", response_model=LLMStatus)
 def llm_status() -> dict:
     try:
-        models = available_models()
+        config = app_config.load_config().llm
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
-        "configured": bool(models),
-        "models": [model.__dict__ for model in models],
-        "defaultModelId": models[0].id if models else None,
+        "configured": bool(config.profiles),
+        "models": [{"id": key, "model": entry.model} for key, entry in config.profiles.items()],
+        "defaultModelId": config.default_profile,
     }
 
 
@@ -531,8 +533,8 @@ def _run_ocr(
 def vision_status() -> dict:
     try:
         models = available_models()
-    except RuntimeError:
-        models = []
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return vision_ops.vision_status(bool(models))
 
 
@@ -750,10 +752,11 @@ if DIST.is_dir():
         return FileResponse(DIST / "index.html")
 
 
-def run(host: str = "127.0.0.1", port: int = 8000) -> None:
+def run(host: str = "127.0.0.1", port: int | None = None) -> None:
     import uvicorn
 
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    defaults = app_config.load_config().server
+    uvicorn.run(app, host=host, port=defaults.port if port is None else port, log_level="info")
 
 
 if __name__ == "__main__":

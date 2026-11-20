@@ -11,6 +11,7 @@ from PIL import Image
 
 from . import MODEL_IDS, remove_mask, status
 from .download import download
+from ..config import load_config
 
 
 def main() -> None:
@@ -37,6 +38,7 @@ def main() -> None:
     parser.add_argument("--all", action="store_true", help="prefetch every model")
     parser.add_argument("--status", action="store_true", help="print model availability as JSON")
     args = parser.parse_args()
+    load_config()
 
     if args.status:
         print(json.dumps(status(), indent=2))

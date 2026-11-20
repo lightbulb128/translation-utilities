@@ -181,14 +181,6 @@ def test_mark_appends_to_the_trace_file(
     assert lines[1].endswith("  place patch done")
 
 
-def test_workflow_prompt_follows_the_flux_conditioning_chain() -> None:
-    from app.comfy import load_workflow, workflow_prompt
-    from app.embed_config import DEFAULT_WORKFLOW
-
-    api = load_workflow(DEFAULT_WORKFLOW)
-    assert workflow_prompt(api).startswith("Remove textual information")
-
-
 @pytest.mark.parametrize("box, padding, expected", [
     ({"x": 0, "y": 0, "w": 20, "h": 30}, 0, {"x": 0, "y": 0, "w": 148, "h": 158}),
     ({"x": 980, "y": 1970, "w": 20, "h": 30}, 0, {"x": 852, "y": 1842, "w": 148, "h": 158}),

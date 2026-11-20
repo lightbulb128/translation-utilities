@@ -1,9 +1,0 @@
-{
-  "comfy": {
-    "url": "http://127.0.0.1:8188",
-    "workflow": "backend/app/workflows/remove_text.api.json",
-    "timeout": 600,
-    "padding": 0.08,
-    "prompt": ""
-  }
-}

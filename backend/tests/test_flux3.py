@@ -124,7 +124,7 @@ def test_upsampling_defaults_and_options_are_model_specific():
 def test_review_cache_tracks_lora_and_recipe_changes(monkeypatch, tmp_path):
     from app.embed3.review import _model_stamp
 
-    monkeypatch.setenv("VISION_MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr("app.inpaint.config.model_dir", lambda: tmp_path)
     initial = _model_stamp("flux3")
     lora = FLUX3_FILES[-1].local_path()
     lora.parent.mkdir(parents=True)

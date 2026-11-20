@@ -29,7 +29,7 @@ Embed v3.
 | Photoshop | 25.0 or newer (developed against Photoshop 2025 / 26.8). **Not** PS CC 2019 — that host predates UXP. |
 | Local models | the repo's Python environment with `backend/requirements-vision.txt`; LaMa/AOT support CPU or CUDA, RORem/FLUX models need the stable-diffusion.cpp CUDA runtime |
 | UXP Developer Tool | optional alternative to `install.ps1`; enable **Developer Mode** before loading the unpacked panel |
-| Python sidecar | `ps-plugin/start-server.ps1` (serves `backend/app/patch_api.py` on `127.0.0.1:8010`) |
+| Python backend | Main app, or `ps-plugin/start-server.ps1`; both serve the same patch API on `config.json`'s `server.port` (default `127.0.0.1:8030`) |
 
 ## Setup
 
@@ -38,12 +38,15 @@ Embed v3.
    prompt upsampler). FLUX.3 requires accepting the gated
    `black-forest-labs/flux-3-image-klein-comfy` Hugging Face model license. See the root
    [README](../README.md#local-text-removal-models-mask-filling) for model details.
-2. Start the sidecar — keep the window open while you work:
+2. Start the backend — keep the window open while you work:
    ```powershell
-   .\ps-plugin\start-server.ps1          # http://127.0.0.1:8010
+   .\ps-plugin\start-server.ps1          # http://127.0.0.1:8030 by default
    ```
-   (If the full app is already running on `:8000` it also serves these routes; set
-   the panel's *Sidecar URL* to `http://127.0.0.1:8000`.)
+   If the main app is already running, this reuses it instead of starting another
+   server. Otherwise it starts the standalone patch API. Both use the same
+   `server.port`; `-Port` can explicitly override the standalone launch.
+   The standalone service does not serve the browser tools; stop it before
+   starting the full app on that port, or start the full app first for both.
 3. Run `.\ps-plugin\install.ps1` and restart Photoshop. Alternatively, open
    **UXP Developer Tool** → enable Developer Mode → **Add Plugin** →
    pick `ps-plugin/manifest.json` → **Load**.
@@ -53,7 +56,18 @@ Re-running *Unload* + *Load* in the UDT after an edit picks up the new code; the
 permanent copy installed with `install.ps1` instead needs that script re-run and
 Photoshop restarted.
 
-### Upgrading from ComfyUI
+### Configuration and upgrades
+
+Machine settings come from the repository-root `config.json`; see the root
+[configuration reference](../README.md#configuration). There is no separate
+Photoshop port setting. The installer reads only public server defaults, writes
+the default URL into the installed plugin and adds that port to its manifest.
+It never copies API keys or the private configuration. Reinstall after changing
+`server.port`. An unpacked UDT install defaults to 8030; set Connection manually
+and add manifest permissions if you use a custom port without the installer.
+
+Saved default connections on port 8010 move to the new configured default.
+Other saved custom URLs remain unchanged.
 
 The manifest/plugin ID and panel entrypoint stay unchanged, so installing replaces
 the existing panel. The menu label changes to **Local Text Removal**.
@@ -62,7 +76,8 @@ Restart the sidecar (or the main backend) too: the new panel requires
 honor the FLUX.3 mask/upsampling options. Restart the sidecar after updating.
 The startup script detects old servers on its port and asks you to stop them.
 Connection/source/padding/feather settings migrate; model selection starts at LaMa
-and the old ComfyUI prompt is discarded. `embed.json` is no longer read.
+and the old ComfyUI prompt is discarded. The obsolete ComfyUI configuration,
+adapter and workflow have been removed.
 
 ## Using it
 
@@ -109,10 +124,12 @@ are remembered per user. Numbering recognizes existing `Comfy patch N` layers.
 ## Notes and limits
 
 - **Loopback only.** `manifest.json` lists the permitted hosts
-  (`localhost` / `127.0.0.1`, bare and with the `8010`/`8000` ports) because UXP
+  (`localhost` / `127.0.0.1`, bare and with explicit ports) because UXP
   matches domain entries by host and silently denies a URL that has no matching
   entry ("Permission denied … Manifest entry not found"). Pointing the panel at
-  another port needs a manifest change — UXP permissions are static.
+  another port needs a manifest change — UXP permissions are static. The installer
+  adds `server.port` automatically; explicit Connection overrides may need a
+  manual manifest update.
 - The patch is placed at the selection's document position, so it lines up no
   matter the zoom, canvas rotation or layer offset. Layers with effects or
   non-normal blend modes are still read as their raw pixels.
@@ -213,7 +230,7 @@ dot and "Sidecar unreachable" instead of failing silently.
 | Symptom | Fix |
 | --- | --- |
 | "Plugin Load Failed" in UDT | enable Developer Mode in the UDT; check the `@1x`/`@2x` icon files exist and that every manifest `path` resolves |
-| Red dot, "Sidecar unreachable" | run `.\ps-plugin\start-server.ps1`; check nothing else owns port 8010 |
+| Red dot, "Sidecar unreachable" | run `.\ps-plugin\start-server.ps1`; check Connection matches `config.json`'s `server.port` (default 8030) |
 | "Permission denied … Manifest entry not found" | UXP matches domain entries by host — the bare `localhost` / `127.0.0.1` entries in `manifest.json` are the ones that work; reload after editing |
 | Model unavailable / disabled | install the optional model dependencies and run `.\run.ps1 download_models`; check the selected model's reason |
 | Old or incompatible sidecar | stop the old sidecar/backend, restart it, and reload the installed panel |
