@@ -17,6 +17,7 @@ Usage:
   .\run.ps1 install
   .\run.ps1 build
   .\run.ps1 run [--port 8030]
+  .\run.ps1 buildrun [--port 8030]
   .\run.ps1 dev [--port 5173] [--api-port 8030]
   .\run.ps1 download_models
 
@@ -25,6 +26,7 @@ Port defaults come from config.json (server.port and server.devPort).
 PowerShell-style -Port and -ApiPort are also supported.
 install sets up backend, frontend and local AI dependencies (auto CUDA/CPU).
 build produces the release frontend bundle in frontend\dist for run to serve.
+buildrun rebuilds that bundle and then serves it, like build followed by run.
 Model weights are downloaded separately with download_models.
 '@
         return
@@ -42,7 +44,7 @@ Model weights are downloaded separately with download_models.
     if ($option -in '--port', '-Port') { $port = $value }
     else { $apiPort = $value }
 }
-if ($command -notin 'install', 'build', 'run', 'dev', 'download_models') {
+if ($command -notin 'install', 'build', 'run', 'buildrun', 'dev', 'download_models') {
     throw "Unknown command '$command'. Use .\run.ps1 --help."
 }
 if ($command -in 'install', 'build', 'download_models' -and ($port -or $apiPort)) {
@@ -169,12 +171,16 @@ if ($command -eq 'dev' -and $port -eq $apiPort) {
 if ($command -eq 'dev') {
     Install-FrontendDependencies
 }
+elseif ($command -eq 'buildrun') {
+    Build-Frontend
+    Write-Host "Frontend build ready in $(Join-Path $frontend 'dist')."
+}
 elseif (-not (Test-Path (Join-Path $frontend 'dist\index.html'))) {
     Write-Host 'No frontend build found; building it now (use .\run.ps1 build to rebuild).'
     Build-Frontend
 }
 
-if ($command -eq 'run') {
+if ($command -in 'run', 'buildrun') {
     Write-Host "Serving http://127.0.0.1:$port  (Ctrl+C to stop)"
     Push-Location (Join-Path $root 'backend')
     try {

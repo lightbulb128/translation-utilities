@@ -26,6 +26,7 @@ def test_launcher_help_from_another_directory(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "install" in result.stdout
     assert "build" in result.stdout
+    assert "buildrun" in result.stdout
     assert "download_models" in result.stdout
     assert "--api-port" in result.stdout
 
@@ -46,6 +47,7 @@ def test_launcher_help_from_another_directory(tmp_path: Path) -> None:
         (["install", "--api-port", "1234"], "does not accept port"),
         (["build", "--port", "1234"], "does not accept port"),
         (["build", "--api-port", "1234"], "does not accept port"),
+        (["buildrun", "--api-port", "1234"], "only supported by dev"),
         (["dev", "--port", "1234", "--api-port", "1234"], "must be different"),
     ],
 )
@@ -323,7 +325,16 @@ Set-Item -LiteralPath "Function:\$env:CONFIG_TEST_PYTHON" -Value {
     }
     else { Record-Call 'python' $args; $global:LASTEXITCODE = 0 }
 }
-function npm { Record-Call 'npm' $args; $global:LASTEXITCODE = 0 }
+function npm {
+    Record-Call 'npm' $args
+    if ($env:CONFIG_TEST_FAIL -eq 'build') { $global:LASTEXITCODE = 9; return }
+    $global:LASTEXITCODE = 0
+}
+function Get-Command {
+    param([string]$Name, [string]$ErrorAction)
+    if ($Name -eq 'npm') { return [pscustomobject]@{ Name = 'npm' } }
+    Microsoft.PowerShell.Core\Get-Command -Name $Name -ErrorAction SilentlyContinue
+}
 function Start-Process {
     param($FilePath, $ArgumentList, $WorkingDirectory, [switch]$PassThru, [switch]$NoNewWindow)
     Record-Call 'start' $ArgumentList
@@ -335,13 +346,14 @@ function Invoke-RestMethod {
     }
     throw 'No existing server'
 }
-$arguments = @($env:CONFIG_TEST_ARGUMENTS | ConvertFrom-Json)
+$arguments = @()
+foreach ($argument in ($env:CONFIG_TEST_ARGUMENTS | ConvertFrom-Json)) { $arguments += [string]$argument }
 & $env:CONFIG_TEST_SCRIPT @arguments
 """,
         encoding="utf-8",
     )
 
-    def run(script="run.ps1", arguments=("run",), data=None, reuse=False):
+    def run(script="run.ps1", arguments=("run",), data=None, reuse=False, fail=""):
         if data is not None:
             (root / "config.json").write_text(json.dumps(data), encoding="utf-8")
         log.unlink(missing_ok=True)
@@ -356,6 +368,7 @@ $arguments = @($env:CONFIG_TEST_ARGUMENTS | ConvertFrom-Json)
                 "CONFIG_TEST_SCRIPT": str(root / script),
                 "CONFIG_TEST_ARGUMENTS": json.dumps(arguments),
                 "CONFIG_TEST_REUSE": "1" if reuse else "0",
+                "CONFIG_TEST_FAIL": fail,
             },
             capture_output=True, text=True, check=False, timeout=60,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
@@ -373,6 +386,33 @@ def test_run_uses_configured_port_and_cli_override(configured_launcher, override
     )
     assert result.returncode == 0, result.stderr
     assert calls[-1]["arguments"][-2:] == ["--port", expected]
+
+
+@pytest.mark.parametrize("override, expected", [((), 9012), (("--port", "9013"), 9013)])
+def test_buildrun_rebuilds_then_serves_with_configured_port(configured_launcher, override, expected):
+    result, calls = configured_launcher.run(
+        arguments=("buildrun", *override), data={"server": {"port": 9012}},
+    )
+    assert result.returncode == 0, result.stderr
+    assert calls[0]["name"] == "npm"
+    assert calls[0]["arguments"] == ["run", "build"]
+    assert calls[-1]["name"] == "python"
+    assert calls[-1]["arguments"][:2] == ["-m", "uvicorn"]
+    assert calls[-1]["arguments"][-2:] == ["--port", expected]
+    assert "Frontend build ready" in result.stdout
+    assert f"Serving http://127.0.0.1:{expected}" in result.stdout
+
+
+def test_buildrun_stops_before_serving_when_the_build_fails(configured_launcher):
+    result, calls = configured_launcher.run(
+        arguments=("buildrun",),
+        data={"server": {"port": 9012}},
+        fail="build",
+    )
+    assert result.returncode != 0
+    assert "Frontend build failed (exit 9)" in result.stderr
+    assert [call["name"] for call in calls] == ["npm"]
+    assert "Serving http" not in result.stdout
 
 
 def test_launcher_rejects_bad_config_before_starting_any_process(configured_launcher):

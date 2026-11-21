@@ -180,6 +180,56 @@ def _load_flat(path: Path) -> tuple[Image.Image, Optional[tuple[float, float]], 
     return flat, dpi, mode
 
 
+def _is_grayscale(image: Image.Image) -> bool:
+    """True for explicit grayscale modes, including grayscale palettes."""
+    if image.mode in ("L", "LA", "1") or image.mode.startswith("I;16"):
+        return True
+    if image.mode != "P":
+        return False
+    palette = image.getpalette() or []
+    used = {index for _, index in image.getcolors(maxcolors=256) or []}
+    for index in used:
+        base = index * 3
+        if base + 2 >= len(palette):
+            return False
+        r, g, b = palette[base : base + 3]
+        if r != g or g != b:
+            return False
+    return bool(used)
+
+
+def _flatten_compression(image: Image.Image) -> Image.Image:
+    """Flatten to ``L`` for grayscale sources, otherwise ``RGB`` on white."""
+    if not _is_grayscale(image):
+        return _flatten(image)
+    if image.mode == "L":
+        return image
+    if image.mode == "LA":
+        gray, alpha = image.split()
+        try:
+            background = Image.new("L", image.size, 255)
+            background.paste(gray, mask=alpha)
+            return background
+        finally:
+            gray.close()
+            alpha.close()
+    if "transparency" in image.info:
+        rgba = image.convert("RGBA")
+        try:
+            gray = rgba.convert("L")
+            alpha = rgba.getchannel("A")
+            try:
+                background = Image.new("L", rgba.size, 255)
+                background.paste(gray, mask=alpha)
+                return background
+            finally:
+                gray.close()
+                alpha.close()
+        finally:
+            rgba.close()
+    return image.convert("L")
+
+
 def _load_for_compression(
     path: Path, output_format: str
 ) -> tuple[Image.Image, Optional[tuple[float, float]]]:
@@ -190,12 +240,16 @@ def _load_for_compression(
         if image is source:
             image = source.copy()
 
-    has_alpha = "A" in image.getbands() or "transparency" in image.info
     if output_format == "png":
-        mode = "RGBA" if has_alpha else ("L" if image.mode == "L" else "RGB")
-        converted = image.convert(mode)
+        if _is_grayscale(image):
+            has_alpha = image.mode == "LA" or "transparency" in image.info
+            mode = "LA" if has_alpha else "L"
+        else:
+            has_alpha = "A" in image.getbands() or "transparency" in image.info
+            mode = "RGBA" if has_alpha else "RGB"
+        converted = image if image.mode == mode else image.convert(mode)
     else:
-        converted = _flatten(image)
+        converted = _flatten_compression(image)
     if converted is not image:
         image.close()
     return converted, dpi
@@ -439,6 +493,24 @@ def png_colours(quality: int) -> Optional[int]:
 
 
 def _palette_frame(image: Image.Image, colours: int) -> Image.Image:
+    if image.mode == "LA":
+        gray = image.getchannel("L")
+        try:
+            alpha = image.getchannel("A")
+            try:
+                if alpha.getextrema() != (255, 255):
+                    quantised = gray.quantize(
+                        colors=colours, method=Image.Quantize.FASTOCTREE
+                    ).convert("L")
+                    try:
+                        return Image.merge("LA", (quantised, alpha))
+                    finally:
+                        quantised.close()
+            finally:
+                alpha.close()
+            return gray.quantize(colors=colours, method=Image.Quantize.FASTOCTREE)
+        finally:
+            gray.close()
     if "A" in image.getbands():
         alpha = image.getchannel("A")
         try:
@@ -465,6 +537,9 @@ def _quantise_levels(image: Image.Image, levels: int) -> Image.Image:
         return Image.fromarray(
             (np.rint(values / step) * step).astype(np.uint8), "L"
         )
+    if image.mode == "LA":
+        values[..., 0] = (np.rint(values[..., 0] / step) * step).astype(np.uint8)
+        return Image.fromarray(values, "LA")
     values[..., :3] = (np.rint(values[..., :3] / step) * step).astype(np.uint8)
     return Image.fromarray(values, image.mode)
 
@@ -495,61 +570,45 @@ def _save_png(
     image: Image.Image,
     target: Path,
     quality: int,
-    max_kb: int,
     dpi: Optional[tuple[float, float]],
-) -> tuple[Optional[int], int, bool]:
-    """Save a PNG, stepping colour levels down until the size cap is met.
+) -> tuple[Optional[int], int]:
+    """Encode a PNG once at the requested quality.
 
-    Returns the level count used (``None`` for full colour), the byte size and
-    whether the size cap was met.
+    PNG has no size cap loop: shrinking is done by scaling the image, so the
+    encoder never degrades colour to chase a byte target. Returns the level
+    count used (``None`` for full colour) and the byte size.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     levels = png_levels(quality)
-    size = 0
     used: Optional[int] = levels
-
-    def encode(frame: Image.Image) -> int:
-        kwargs: dict[str, object] = {"format": "PNG", "optimize": True}
-        if dpi:
-            kwargs["dpi"] = dpi
-        frame.save(tmp, **kwargs)
-        return tmp.stat().st_size
-
     try:
-        while True:
-            candidates = _png_candidates(image, levels)
-            try:
-                best_size = 0
-                best_frame: Optional[Image.Image] = None
-                best_used: Optional[int] = levels
-                for frame, frame_levels in candidates:
-                    frame_size = encode(frame)
-                    if best_frame is None or frame_size < best_size:
-                        best_size, best_frame, best_used = (
-                            frame_size,
-                            frame,
-                            frame_levels,
-                        )
-                assert best_frame is not None
-                size, used = best_size, best_used
-                encode(best_frame)
-            finally:
-                for frame, _ in candidates:
-                    if frame is not image:
-                        frame.close()
-            if max_kb <= 0 or size <= max_kb * 1024:
-                break
-            if levels is None:
-                levels = PNG_MAX_LEVELS
-            elif levels > PNG_MIN_LEVELS:
-                levels = max(PNG_MIN_LEVELS, levels // 2)
-            else:
-                break
+        candidates = _png_candidates(image, levels)
+        try:
+            best_size = 0
+            best_frame: Optional[Image.Image] = None
+            for frame, frame_levels in candidates:
+                kwargs: dict[str, object] = {"format": "PNG", "optimize": True}
+                if dpi:
+                    kwargs["dpi"] = dpi
+                frame.save(tmp, **kwargs)
+                frame_size = tmp.stat().st_size
+                if best_frame is None or frame_size < best_size:
+                    best_size, best_frame, used = frame_size, frame, frame_levels
+            assert best_frame is not None
+            kwargs = {"format": "PNG", "optimize": True}
+            if dpi:
+                kwargs["dpi"] = dpi
+            best_frame.save(tmp, **kwargs)
+            size = tmp.stat().st_size
+        finally:
+            for frame, _ in candidates:
+                if frame is not image:
+                    frame.close()
         os.replace(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
-    return used, size, (max_kb <= 0 or size <= max_kb * 1024)
+    return used, size
 
 
 def _format_colours(count: int) -> str:
@@ -612,9 +671,8 @@ def compress(
                             resized, target, quality, max_kb, dpi
                         )
                     else:
-                        used, size, within = _save_png(
-                            resized, target, quality, max_kb, dpi
-                        )
+                        used, size = _save_png(resized, target, quality, dpi)
+                        within = True
                 finally:
                     if resized is not image:
                         resized.close()
@@ -742,7 +800,7 @@ def make_transparent(
                 try:
                     frame, count = _apply_transparency(image, tolerance, target)
                     try:
-                        _, size, _ = _save_png(frame, target_path, 100, 0, dpi)
+                        _, size = _save_png(frame, target_path, 100, dpi)
                     finally:
                         if frame is not image:
                             frame.close()
@@ -1303,9 +1361,18 @@ def _merge_batch(
         has_alpha = output_format == "png" and any(
             "A" in image.getbands() for image in images
         )
-        canvas_mode = "RGBA" if has_alpha else "RGB"
-        background = (0, 0, 0, 0) if has_alpha else (255, 255, 255)
-        canvas = Image.new(canvas_mode, (width, height), background)
+        # Grayscale pages must not be widened to RGBA: that doubles the channels
+        # and makes a transparent grayscale PNG roughly twice its source size.
+        all_gray = all(image.mode in ("L", "LA") for image in images)
+        if has_alpha and all_gray:
+            canvas = Image.new("LA", (width, height), (255, 0))
+        elif has_alpha:
+            canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        elif all_gray:
+            canvas = Image.new("L", (width, height), 255)
+        else:
+            canvas = Image.new("RGB", (width, height), (255, 255, 255))
+        canvas_mode = canvas.mode
         try:
             y = 0
             for image in images:
@@ -1318,7 +1385,8 @@ def _merge_batch(
                 y += image.height
             if output_format == "jpg":
                 return _save_jpeg_capped(canvas, target, quality, max_kb, dpi)
-            return _save_png(canvas, target, quality, max_kb, dpi)
+            used, size = _save_png(canvas, target, quality, dpi)
+            return used, size, True
         finally:
             canvas.close()
     finally:
@@ -1364,9 +1432,8 @@ def merge(
                         image, output / name, quality, max_kb, dpi
                     )
                 else:
-                    used, size, within = _save_png(
-                        image, output / name, quality, max_kb, dpi
-                    )
+                    used, size = _save_png(image, output / name, quality, dpi)
+                    within = True
             finally:
                 image.close()
             outputs.append(name)
@@ -1568,10 +1635,18 @@ def run_all(
 
 
 def _folder_info(path: Path) -> dict:
+    images = list_images(path)
+    largest = 0
+    for image in images:
+        try:
+            largest = max(largest, image.stat().st_size)
+        except OSError:
+            continue
     return {
         "path": str(path),
         "exists": path.is_dir(),
-        "count": len(list_images(path)),
+        "count": len(images),
+        "largestBytes": largest,
     }
 
 

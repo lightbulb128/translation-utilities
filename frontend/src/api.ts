@@ -403,6 +403,7 @@ export type OrganizeFolderInfo = {
   path: string
   exists: boolean
   count: number
+  largestBytes: number
 }
 
 export type OrganizeInfo = {

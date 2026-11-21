@@ -47,6 +47,7 @@ restores that selection.
 .\run.ps1 build                  # release frontend bundle in frontend\dist
 .\run.ps1 run                    # serves the built UI on 127.0.0.1:8030
 .\run.ps1 run --port 1234         # serves the built app on port 1234
+.\run.ps1 buildrun               # rebuilds the bundle, then serves it
 .\run.ps1 download_models        # prefetches all vision/OCR and five inpainting models
 ```
 
@@ -65,7 +66,8 @@ separately. Neither install nor download_models accepts port options.
 `tsc -b && vite build`) in `frontend\dist` and needs only Node.js; it runs
 `npm ci` first when `node_modules` is missing. `run` never rebuilds an existing
 bundle — it serves `frontend\dist` as-is (building it once only when no build
-exists yet), so re-run `.\run.ps1 build` after changing the UI. `dev` always uses
+exists yet), so re-run `.\run.ps1 build` after changing the UI, or use
+`buildrun`, which always rebuilds and then serves. `dev` always uses
 Vite directly and never builds.
 
 Development (auto-reload API + Vite HMR on http://127.0.0.1:5173):
@@ -829,20 +831,27 @@ page count; the initial pick follows the priority order described below.
    become alpha 0 and are painted that pure colour, so the page is transparent
    wherever the paper or line art was flat. JPG/BMP/WebP/TIFF inputs are converted;
    grayscale pages become `LA` and colour pages `RGBA`.
-3. **Compress** — writes the selected input to `final/compressed/` as JPG
-   (default) or PNG. The pixel-area scale defaults to 1; for example, 0.5
-   produces half the pixels by scaling each dimension by √0.5 while preserving
-   aspect ratio. PNG preserves source transparency. JPG quality defaults to 95,
-   and an optional max-KB cap lowers it in steps of 5 until the file fits (0 disables
-   the cap). PNG is lossless, so its quality chooses colour levels per channel:
-   100 keeps full colour, and lower values step down smoothly (95 → 201 levels ≈
-   8.1M colours, 80 → 97 ≈ 913k, 60 → 37 ≈ 51k, 40 → 14 ≈ 2.7k, 20 → 5 levels =
-   125 colours). A palette PNG is used once the target is 256 colours or fewer; a
-   uniform colour grid is used above that, and the saver keeps whichever of the
-   palette, grid, or untouched image is smallest, so a step never grows the file.
-   The size cap halves the level count until the file fits. Transparent pages keep
-   an exact alpha channel while only their colour planes are quantised, so
-   transparency never degrades.
+3. **Compress** — writes the selected input to `final/compressed/` as JPG or PNG.
+   Choosing an output type resets the other options to that format's defaults:
+
+   - **JPG** — quality 95, max size 3000 KB, pixel-area scale 1. The cap lowers
+     quality in steps of 5 until the file fits; 0 disables it.
+   - **PNG** — quality 100 (lossless), pixel-area scale 0.25. The max-size field is
+     read-only and shows an estimate (largest input size × scale), because PNG is
+     never re-encoded to hit a byte target: it is written once and shrinking comes
+     from the pixel-area scale. Lower PNG qualities still quantise colour levels
+     (100 → full colour, 95 → 201 levels ≈ 8.1M, 80 → 97 ≈ 913k, 60 → 37 ≈ 51k,
+     20 → 5 = 125 colours), using a palette at ≤256 colours and a uniform colour
+     grid above that; the encoder keeps the smallest of those and the untouched
+     image, so a step never grows the file.
+
+   The pixel-area scale applies to both formats (0.5 = half the pixels, each
+   dimension × √0.5, aspect preserved). PNG preserves source transparency; the
+   exact alpha channel survives with colour quantisation confined to the colour
+   planes. Grayscale sources stay grayscale: `L` (and `P`/bilevel grayscale) yields
+   a grayscale JPG or PNG, and `LA` stays `LA` in PNG while JPG output composites it
+   onto white as `L`. A visually gray RGB page is left as RGB; run the grayscale
+   check first if it should become `L`.
 4. **Split** — reads the selected folder (`compressed/` when present, otherwise
    `original/`; any of `original/`, `transparency/` or `compressed/` is selectable).
    A pair such as `18.png` + `18c.png` (the extension may differ)
@@ -856,10 +865,12 @@ page count; the initial pick follows the priority order described below.
    are kept; the remaining consecutive runs are merged vertically into the target
    number of pages (default 18). Choose JPG (default) or PNG. PNG preserves alpha
    for kept pages and for a merged batch whenever any source page in that batch has
-   alpha. Merged JPGs use their own quality and an optional size cap (10 MB by
-   default, toggleable off); the cap lowers quality in steps of 5 until the file
-   fits. Merged PNGs use the same quality-as-palette rule as compression, and the
-   cap reduces their colour count until the file fits. Output is refused
+   alpha. The output type resets its own defaults the same way as compression:
+   **JPG** = quality 95 with an optional 10240 KB cap (lowered in steps of 5 to
+   fit), **PNG** = quality 100 with the cap disabled and its size field showing the
+   estimate instead. Merged PNGs are encoded once and never degrade to meet a byte
+   target, and a batch of transparent grayscale pages stays `LA` (only mixing in
+   colour promotes it to `RGBA`), so merging does not inflate the files. Output is refused
    when the images already fit the target, or when the kept pages plus one batch
    per run cannot fit it. Overlapping numbered files are reported instead of guessed.
 

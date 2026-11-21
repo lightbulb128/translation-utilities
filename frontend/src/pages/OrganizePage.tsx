@@ -94,7 +94,7 @@ export function OrganizePage() {
   const [mergeQuality, setMergeQuality] = useState(95)
   const [mergeOutputFormat, setMergeOutputFormat] = useState<'jpg' | 'png'>('jpg')
   const [mergeCap, setMergeCap] = useState(true)
-  const [mergeMaxMb, setMergeMaxMb] = useState(10)
+  const [mergeMaxKb, setMergeMaxKb] = useState(10240)
   const [grayRatioPct, setGrayRatioPct] = useState(98)
   const [graySample, setGraySample] = useState(3)
   const [gray, setGray] = useState<OrganizeGrayScan | null>(null)
@@ -118,6 +118,38 @@ export function OrganizePage() {
   const activeMerge: OrganizeMergeSource | undefined = mergeOptions.includes(mergeSource)
     ? mergeSource
     : mergeOptions[0]
+
+  const largestKb = (name: OrganizeMergeSource | undefined) =>
+    name && info ? Math.round(info[name].largestBytes / 1024) : 0
+  // PNG shrinks only by dimensions, so its size field is a read-only estimate.
+  const compressEstimateKb = Math.round(
+    largestKb(activeCompress) * downscaleFactor,
+  )
+  const mergeEstimateKb = largestKb(activeMerge)
+
+  const pickOutputFormat = useCallback((next: 'jpg' | 'png') => {
+    setOutputFormat(next)
+    if (next === 'jpg') {
+      setQuality(95)
+      setMaxKb(3000)
+      setDownscaleFactor(1)
+    } else {
+      setQuality(100)
+      setDownscaleFactor(0.25)
+    }
+  }, [])
+
+  const pickMergeFormat = useCallback((next: 'jpg' | 'png') => {
+    setMergeOutputFormat(next)
+    if (next === 'jpg') {
+      setMergeQuality(95)
+      setMergeCap(true)
+      setMergeMaxKb(10240)
+    } else {
+      setMergeQuality(100)
+      setMergeCap(false)
+    }
+  }, [])
 
   const refresh = useCallback(async () => {
     setError(null)
@@ -248,7 +280,7 @@ export function OrganizePage() {
       api.organizeCompress({
         source: activeCompress,
         quality,
-        maxKb,
+        maxKb: outputFormat === 'png' ? 0 : maxKb,
         downscaleFactor,
         outputFormat,
         overwrite: true,
@@ -279,7 +311,7 @@ export function OrganizePage() {
         source: activeMerge,
         target,
         quality: mergeQuality,
-        maxKb: mergeCap ? mergeMaxMb * 1024 : 0,
+        maxKb: mergeCap && mergeOutputFormat === 'jpg' ? mergeMaxKb : 0,
         outputFormat: mergeOutputFormat,
         overwrite: true,
       }),
@@ -292,7 +324,7 @@ export function OrganizePage() {
   }, [
     activeMerge,
     mergeCap,
-    mergeMaxMb,
+    mergeMaxKb,
     mergeOutputFormat,
     mergeQuality,
     notify,
@@ -314,12 +346,13 @@ export function OrganizePage() {
           splitSource: activeSplit ?? null,
           mergeSource: activeMerge ?? null,
           quality,
-          maxKb,
+          maxKb: outputFormat === 'png' ? 0 : maxKb,
           downscaleFactor,
           outputFormat,
           target,
           mergeQuality,
-          mergeMaxKb: mergeCap ? mergeMaxMb * 1024 : 0,
+          mergeMaxKb:
+            mergeCap && mergeOutputFormat === 'jpg' ? mergeMaxKb : 0,
           mergeOutputFormat,
           overwrite: true,
         }),
@@ -345,7 +378,7 @@ export function OrganizePage() {
       downscaleFactor,
       maxKb,
       mergeCap,
-      mergeMaxMb,
+      mergeMaxKb,
       mergeOutputFormat,
       mergeQuality,
       notify,
@@ -555,7 +588,7 @@ export function OrganizePage() {
               <p className="mt-1 text-[11px] leading-relaxed text-ink-400">
                 {empty
                   ? 'Put finished translated pages in final/original/, then refresh.'
-                  : `${outputFormat.toUpperCase()} ${outputFormat === 'jpg' ? `q${quality}` : pngQualityHint(quality)} · scale ${downscaleFactor} · transparency ${transparencyFirst ? `${transTarget} ±${transTolerance}` : 'off'} · compressed max ${maxKb > 0 ? `${maxKb} KB` : 'none'} · merge ${mergeOutputFormat.toUpperCase()} ${mergeOutputFormat === 'jpg' ? `q${mergeQuality}` : pngQualityHint(mergeQuality)} · ${mergeCap ? `${mergeMaxMb} MB max` : 'uncapped'} · target ${target}`}
+                  : `${outputFormat.toUpperCase()} ${outputFormat === 'jpg' ? `q${quality}` : pngQualityHint(quality)} · scale ${downscaleFactor} · transparency ${transparencyFirst ? `${transTarget} ±${transTolerance}` : 'off'} · compressed ${outputFormat === 'png' ? 'no cap' : maxKb > 0 ? `${maxKb} KB max` : 'no cap'} · merge ${mergeOutputFormat.toUpperCase()} ${mergeOutputFormat === 'jpg' ? `q${mergeQuality}` : pngQualityHint(mergeQuality)} · ${mergeCap && mergeOutputFormat === 'jpg' ? `${mergeMaxKb} KB max` : 'no cap'} · target ${target}`}
               </p>
             </div>
             <label className="flex items-center gap-1.5 text-[11px] text-ink-400">
@@ -802,11 +835,16 @@ export function OrganizePage() {
                 />
                 <NumberField
                   label="Max size (KB)"
-                  value={maxKb}
+                  value={outputFormat === 'png' ? compressEstimateKb : maxKb}
                   min={0}
                   max={200000}
                   onChange={setMaxKb}
-                  hint="0 = no size cap"
+                  hint={
+                    outputFormat === 'png'
+                      ? 'largest input × scale (estimate)'
+                      : '0 = no size cap'
+                  }
+                  disabled={outputFormat === 'png'}
                 />
                 <DecimalField
                   key={downscaleFactor}
@@ -824,7 +862,7 @@ export function OrganizePage() {
                     value={outputFormat}
                     onChange={(event) => {
                       const next = event.target.value
-                      if (next === 'jpg' || next === 'png') setOutputFormat(next)
+                      if (next === 'jpg' || next === 'png') pickOutputFormat(next)
                     }}
                     className={`${control} w-24`}
                   >
@@ -966,7 +1004,7 @@ export function OrganizePage() {
                         onChange={(event) => {
                           const next = event.target.value
                           if (next === 'jpg' || next === 'png') {
-                            setMergeOutputFormat(next)
+                            pickMergeFormat(next)
                           }
                         }}
                         className={`${control} w-24`}
@@ -980,21 +1018,26 @@ export function OrganizePage() {
                       <span className="flex h-8 items-center gap-1.5 text-[11px] normal-case tracking-normal text-ink-300">
                         <input
                           type="checkbox"
-                          checked={mergeCap}
+                          checked={mergeCap && mergeOutputFormat === 'jpg'}
                           onChange={(event) => setMergeCap(event.target.checked)}
-                          className="accent-accent-500"
+                          disabled={mergeOutputFormat === 'png'}
+                          className="accent-accent-500 disabled:opacity-40"
                         />
                         Limit merged size
                       </span>
                     </label>
                     <NumberField
-                      label="Max size (MB)"
-                      value={mergeMaxMb}
-                      min={1}
-                      max={200}
-                      onChange={setMergeMaxMb}
-                      hint="10 MB default"
-                      disabled={!mergeCap}
+                      label="Max size (KB)"
+                      value={mergeOutputFormat === 'png' ? mergeEstimateKb : mergeMaxKb}
+                      min={0}
+                      max={204800}
+                      onChange={setMergeMaxKb}
+                      hint={
+                        mergeOutputFormat === 'png'
+                          ? 'largest input × 1 (estimate)'
+                          : '10240 KB default'
+                      }
+                      disabled={mergeOutputFormat === 'png' || !mergeCap}
                     />
                   </div>
                   <p className="text-[11px] text-ink-400">

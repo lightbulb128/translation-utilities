@@ -14,13 +14,12 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-21 (Organize Transparency phase, folder pickers with counts,
+Last updated: 2026-11-21 (`run.ps1 buildrun`, launcher harness argument fix,
+Organize Transparency phase, folder pickers with counts,
 aligned form hints, grayscale default 98%, smooth PNG quality ramp)
 
-Previous update: 2026-11-20 (merged the unified `config.json` settings branch into
-the resident-`sd-server` work; FLUX.2/FLUX.3 kept resident in a shared sd-server;
-Translate region list fills the panel until a region is selected; home-page
-workspace cache cleanup)
+Previous update: 2026-11-21 (Organize Transparency phase, folder pickers with
+counts, aligned form hints, grayscale default 98%, smooth PNG quality ramp)
 
 ## What this is
 
@@ -47,6 +46,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1 install             # backend + frontend + local AI deps; auto CUDA 12.8/CPU
 .\run.ps1 build               # release frontend bundle (tsc -b && vite build) into frontend/dist
 .\run.ps1 run --port 8030      # serve the built UI; rebuilds only when dist is missing
+.\run.ps1 buildrun --port 8030 # build, then serve (build + run in one command)
 .\run.ps1 dev --port 5173      # Vite UI; --api-port overrides server.port for API + proxy
 .\run.ps1 download_models     # prefetch all vision/OCR and five inpainting models
 
@@ -463,15 +463,26 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
   omits it keeps the legacy priority.
   Compression and merge can output JPG or PNG. Compression uses a configurable
   pixel-area scale (default 1; 0.5 means each dimension is scaled by √0.5), with PNG
-  retaining source alpha; its size cap lowers JPG quality and steps PNG colours down
-  until the file fits. PNG is lossless, so its quality picks colour levels per
-  channel (`png_levels`: 100 = full colour, else round(2^(1+7q/100)) levels, so 95
-  → 201 ≈ 8.1M colours rather than a 256-colour cliff; `png_colours` = levels³).
+  retaining source alpha. Switching the output type resets that step's options:
+  JPG → quality 95 / 3000 KB cap / scale 1, PNG → quality 100 / scale 0.25. Only
+  JPG applies a size cap (quality steps of 5); **PNG is encoded once and never
+  degraded to hit a byte target** — shrinking comes from the scale, and the UI's
+  size field is a read-only estimate (`largestBytes × scale`). PNG quality still
+  picks colour levels per channel (`png_levels`: 100 = full colour, else
+  round(2^(1+7q/100)) levels, so 95 → 201 ≈ 8.1M colours rather than a
+  256-colour cliff; `png_colours` = levels³) but only the explicit setting uses it.
   `_png_candidates` offers a uniform colour grid, a palette PNG when ≤256 colours,
   and (near the top) the untouched image; the saver keeps the smallest, which
   avoids the palette-with-exact-alpha encoding exploding on noisy transparent
   pages. Transparency keeps an exact alpha channel while only colour planes are
-  quantised, so it never leaks or degrades. Merged PNG pages preserve alpha if any input for that result has alpha.
+  quantised, so it never leaks or degrades. Compression preserves grayscale
+  (`_is_grayscale`): `L`, `1`, 16-bit and grayscale-palette sources produce `L`
+  JPG/PNG, `LA` stays `LA` for PNG and composites onto white as `L` for JPG, and
+  merged batches use an `LA` canvas when every source page is grayscale and any has
+  alpha (`L` when none does, `RGBA`/`RGB` once colour appears). Never widen an `LA`
+  page to `RGBA` — that doubles the channels and made a transparent grayscale merge
+  roughly twice its source. Never infer grayscale from RGB pixels — the grayscale
+  phase owns that decision. Merged PNG pages preserve alpha if any input for that result has alpha.
   Grayscale scanning samples pixels
   (all, 1 in 3×3, or 1 in 5×5) with a frontend-configurable ratio (default 98%,
   per-channel tolerance 10) and conversion overwrites the original file in place
@@ -654,6 +665,16 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
 
 ### Done
 
+- `run.ps1 buildrun [--port N]` builds the release frontend bundle and then serves
+  it, i.e. `build` followed by `run`: it always rebuilds (unlike `run`, which only
+  builds when no bundle exists), stops before serving when the build fails, and
+  takes the same port options and defaults as `run`. The launcher's configured-port
+  test harness now passes its argument list by explicit enumeration, because
+  `@(ConvertFrom-Json ...)` nested the array on Windows PowerShell 5.1 and made
+  `run --port 9013` arrive as one command string; that also fixes the two launcher
+  tests previously listed under TODO. Validation: all 46 launcher tests pass
+  (2 new buildrun cases).
+
 - Organize compression selects JPG or PNG and applies a fixed pixel-area scale
   before encoding (default 1; 0.5 means each dimension is scaled by √0.5). PNG
   keeps alpha from transparent sources. Both direct compression and Run all carry
@@ -662,6 +683,14 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
 - Organize merge selects JPG or PNG in both its plan and execution. PNG keeps alpha
   for fixed pages and uses an alpha canvas for a merged batch when any source page
   has alpha; Run all carries an independent merge format.
+
+- Compression now preserves grayscale. Previously `_flatten` turned every `L`
+  source into an RGB JPG, and PNG only kept an exact `L` mode (`LA` became RGBA;
+  palette/bilevel gray became RGB). `_load_for_compression` now keeps grayscale
+  modes, `LA` retains its alpha in PNG and flattens to `L` on white for JPG, and
+  `_quantise_levels`/`_palette_frame` handle `LA` without touching alpha. Merge
+  batches use an `L` canvas when all inputs are grayscale. RGB pages that merely
+  look gray are deliberately left alone.
 
 - Grayscale check now defaults to a **98%** ratio (was 95%) in the page, the API
   defaults and the shared `GRAY_RATIO`, so pages must be more uniformly gray to be
@@ -681,6 +710,23 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
   PNG colour count), so parameter rows stay on one line. Validation: 480 backend tests pass (5 new transparency/
   source cases); the three known Windows PowerShell/temp-file-lock failures remain.
   Frontend build passes; oxlint reports only existing warnings.
+
+- Merge keeps transparent grayscale pages in `LA`. The batch canvas was always
+  `RGBA` whenever any input had alpha, so a 2930 KB `LA` page came out as a 5516 KB
+  `RGBA` page (and a merged batch grew similarly); a single-page batch hit the same
+  path. `_merge_batch` now picks `LA` when every input is `L`/`LA` and one has
+  alpha, and `RGBA` only once colour is involved. On the real 24-page workspace the
+  merged total went from ~2× per grayscale page to 101.8% of the inputs. Validation:
+  44 organize tests (transparent grayscale stays `LA`, colour still widens to
+  `RGBA`).
+
+- PNG output no longer chases a size cap. Compress and Merge reset their options on
+  an output-type switch (JPG: 95 / 3000 KB / scale 1; PNG: 100 / scale 0.25) and
+  `_save_png` encodes once, so quality is never stepped down to fit bytes. The PNG
+  size field is read-only and shows `largestBytes × scale` from the new
+  `OrganizeFolderInfo.largestBytes`; the merge size field moved from MB to KB so
+  both steps show the same estimate. Validation: 42 organize tests (PNG cap ignored
+  for compress and merge, PNG 100 stays lossless); full suite below.
 
 - The quality slider applies to PNG in Compress and Merge. PNG is lossless, so
   quality selects colour levels per channel with a smooth exponential ramp
@@ -1476,13 +1522,6 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
 
 ### TODO
 
-- **Two launcher tests fail on this machine**: the configured-launcher harness
-  passes its argument array with `& $script @arguments`, so
-  `test_run_uses_configured_port_and_cli_override[override1-9013]` reaches
-  `run.ps1` as the single command `run --port 9013`, and
-  `test_sidecar_uses_same_port_or_reuses_running_main_backend` binds `Port` to an
-  `Object[]`. Both fail on the incoming commit alone (before the merge), so this
-  is harness/Windows PowerShell 5.1 behaviour rather than a product bug.
 - **Step 3 `/clean`**: deliberately out of scope  Ea Photoshop batch action does
   levels, background flattening and speck removal better than a hand-rolled page.
   The index page no longer lists it.

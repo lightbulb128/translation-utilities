@@ -601,6 +601,8 @@ class OrganizeFolderInfo(BaseModel):
     path: str
     exists: bool
     count: int = 0
+    # Size of the largest image; the UI estimates PNG output from it.
+    largestBytes: int = 0
 
 
 class OrganizeInfo(BaseModel):
