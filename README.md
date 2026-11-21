@@ -413,7 +413,9 @@ totals are saved with annotations; dollar cost is not estimated. The filmstrip
 marks source-image and prompt-version changes so stale AI output can be reviewed
 and regenerated. Raw provider responses are kept in `<workspace>/.cache/llm/`.
 
-The **Export LabelPlus** button in the top bar writes `translate/labelplus.txt`: one
+The **Export LabelPlus** button in the top bar writes `translate/labelplus.txt` and an
+identical copy to `raw/labelplus.txt` (page discovery only looks at image files, so
+the copy never becomes a page): one
 `>>>>>>>>[page.png]<<<<<<<<` heading per page that has at least one translated
 region, then one block per translated region with its per-page index, relative
 top-center coordinates (fractions of the page: x is the box's horizontal center, y
@@ -422,7 +424,8 @@ text on the following lines. Regions still waiting for a translation are skipped
 (their source text alone does not make a text entry), and a page with no translated
 region gets no heading at all; the toast reports how many regions were skipped. The
 result is written as UTF-8 with BOM and CRLF like the reference project file. An
-existing file is only replaced after confirmation.
+existing file is only replaced after confirmation, and that confirmation also covers
+an existing `raw/` copy.
 
 Annotations remain editable JSON sidecars; Step 5b typesets them.
 
@@ -1041,8 +1044,8 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | GET | `/api/translate/pages` | Step 4 page list and annotation status (requires `raw/`) |
 | GET / PUT | `/api/translate/pages/{id}` | load or atomically save one page's annotations |
 | GET | `/api/translate/pages/{id}/image?size=thumb\|mid\|hi` | cached `raw/` preview |
-| GET | `/api/translate/export/status` | LabelPlus target path and whether it already exists |
-| POST | `/api/translate/export/labelplus` | `{overwrite}` → writes `translate/labelplus.txt` |
+| GET | `/api/translate/export/status` | LabelPlus target paths (`translate/` and `raw/`) and whether either already exists |
+| POST | `/api/translate/export/labelplus` | `{overwrite}` → writes `translate/labelplus.txt` plus an identical `raw/labelplus.txt` |
 | GET | `/api/llm/status` | configured state and model name (never the key) |
 | POST | `/api/llm/test` | verify the Responses API connection |
 | POST | `/api/translate/detect` | queue vision detection and page summaries |

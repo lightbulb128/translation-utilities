@@ -6,7 +6,7 @@ import { ConfirmAction } from './ConfirmAction'
 
 export function LabelPlusExport() {
   const [busy, setBusy] = useState(false)
-  const [pendingPath, setPendingPath] = useState<string | null>(null)
+  const [pendingPaths, setPendingPaths] = useState<string[] | null>(null)
   const notify = useStore((state) => state.notify)
 
   const exportTo = useCallback(
@@ -15,7 +15,7 @@ export function LabelPlusExport() {
       try {
         const result = await api.exportLabelPlus(overwrite)
         const missing = result.untranslated ? ` · ${result.untranslated} skipped (no translation)` : ''
-        notify('info', `Exported ${result.labels} label(s) from ${result.pages} page(s)${missing}`)
+        notify('info', `Exported ${result.labels} label(s) from ${result.pages} page(s)${missing} · copy in raw/`)
       } catch (cause) {
         notify('error', cause instanceof Error ? cause.message : String(cause))
       } finally {
@@ -29,8 +29,11 @@ export function LabelPlusExport() {
     setBusy(true)
     try {
       const status = await api.labelPlusStatus()
-      if (status.exists) {
-        setPendingPath(status.path)
+      const existing = [status.exists ? status.path : null, status.copyExists ? status.copy : null].filter(
+        (path): path is string => path !== null,
+      )
+      if (existing.length) {
+        setPendingPaths(existing)
       } else {
         await exportTo(false)
       }
@@ -53,19 +56,24 @@ export function LabelPlusExport() {
         {busy ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />}
         Export LabelPlus
       </button>
-      {pendingPath ? (
+      {pendingPaths ? (
         <ConfirmAction
           title="Replace existing LabelPlus export?"
           message={
             <>
-              <span className="break-all font-mono">{pendingPath}</span> already exists. Replacing it overwrites the
-              previous export.
+              {pendingPaths.map((path) => (
+                <span key={path} className="block break-all font-mono">
+                  {path}
+                </span>
+              ))}
+              already exists. Replacing it overwrites the previous export and its copy in{' '}
+              <span className="font-mono">raw/</span>.
             </>
           }
           confirmLabel="Replace"
-          onCancel={() => setPendingPath(null)}
+          onCancel={() => setPendingPaths(null)}
           onConfirm={() => {
-            setPendingPath(null)
+            setPendingPaths(null)
             void exportTo(true)
           }}
         />

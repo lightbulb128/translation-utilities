@@ -401,7 +401,14 @@ def translate_prompts() -> dict:
 def translate_export_status() -> dict:
     store = translate_store()
     target = store.export_path(labelplus.FILENAME)
-    return {"path": str(target), "filename": target.name, "exists": target.is_file()}
+    copy = labelplus.input_path(store)
+    return {
+        "path": str(target),
+        "filename": target.name,
+        "exists": target.is_file(),
+        "copy": str(copy),
+        "copyExists": copy.is_file(),
+    }
 
 
 @app.post("/api/translate/export/labelplus")

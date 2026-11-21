@@ -6,9 +6,15 @@ region. Each label block records the per-page index, the region's top-center
 point as fractions of the page, the group index (1 = inside bubble, 2 = outside
 bubble) and the translated text. Regions without a translation are skipped, and
 a page with no translated region gets no heading at all.
+
+The export lands in ``translate/labelplus.txt`` and an identical copy is written
+to ``raw/labelplus.txt`` next to the source images (non-image files are ignored
+by page discovery).
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 from .translate_store import TranslateStore
 
@@ -56,16 +62,26 @@ def render(store: TranslateStore) -> tuple[str, dict[str, int]]:
 
 def export(store: TranslateStore, *, overwrite: bool = False) -> dict:
     target = store.export_path(FILENAME)
-    if target.exists() and not overwrite:
-        raise FileExistsError(f"{target.name} already exists in {target.parent}")
+    copy = input_path(store)
+    if not overwrite:
+        for path in (target, copy):
+            if path.exists():
+                raise FileExistsError(f"{path.name} already exists in {path.parent}")
     content, stats = render(store)
-    store.write_export(
-        target,
-        content.replace("\n", "\r\n"),
-        encoding="utf-8-sig",
-        newline="",
-    )
-    return {"path": str(target), **stats}
+    payload = content.replace("\n", "\r\n")
+    for path in (target, copy):
+        store.write_export(
+            path,
+            payload,
+            encoding="utf-8-sig",
+            newline="",
+        )
+    return {"path": str(target), "copy": str(copy), **stats}
+
+
+def input_path(store: TranslateStore) -> Path:
+    """The copy written into the Step 4 source folder, beside the page images."""
+    return store.input_dir / FILENAME
 
 
 def relative(value: float, extent: int) -> float:

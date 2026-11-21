@@ -14,12 +14,10 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-21 (tqdm inpaint terminal progress with per-step model
-stages; backend only, no job/frontend/Photoshop reporting)
+Last updated: 2026-11-21 (Step 4 LabelPlus export also mirrors to `raw/`)
 
-Previous update: 2026-11-21 (`run.ps1 buildrun`, launcher harness argument fix,
-Organize Transparency phase, folder pickers with counts,
-aligned form hints, grayscale default 98%, smooth PNG quality ramp)
+Previous update: 2026-11-21 (tqdm inpaint terminal progress with per-step model
+stages; backend only, no job/frontend/Photoshop reporting)
 
 ## What this is
 
@@ -140,7 +138,8 @@ ps-plugin/     Photoshop UXP panel for shared LaMa/AOT/RORem/FLUX.2/FLUX.3 remov
 ```
 
 Workspace on disk: `scan/` (never modified), `cut/` (step 2 output +
-`_align.json`), `raw/` (read-only Step 4 source), `translate/*.json` (manual
+`_align.json`), `raw/` (Step 4 source; the only thing written there is the
+exported `labelplus.txt` copy), `translate/*.json` (manual
 annotation sidecars), `translate/_work-context.json` (work-wide summary),
 `embed-v3/<page>.json` (step 5b fills, selection, text) +
 `embed-v3/<page>.png` (step 5b export), `final/original/` (step 6 finished pages),
@@ -672,6 +671,17 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
 ## Status
 
 ### Done
+
+- Step 4's LabelPlus export now writes `raw/labelplus.txt` as well: the same
+  UTF-8 BOM + CRLF bytes as `translate/labelplus.txt`, so the typesetting file
+  sits next to the page images the annotations were made from. Page discovery
+  (Step 4 and Embed v3) only reads image extensions, so the copy is never a page.
+  `GET /api/translate/export/status` reports `copy`/`copyExists`, the frontend
+  confirmation lists every existing target, and `export()` refuses (409) when
+  either file exists unless `overwrite` is set — a lone stale `raw/` copy cannot
+  be replaced silently either. Validation: 6 LabelPlus tests pass (2 new cases:
+  byte-identical copy, raw-only overwrite refusal); `npx tsc -b`,
+  `npx oxlint` and `npm run build` pass (existing bundle-size warning only).
 
 - Inpaint terminal progress now shows the model's own steps, not just finished
   tiles. `pipeline._TerminalProgress` uses `tqdm` (new base dependency) for a
@@ -1346,7 +1356,9 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
   least one translated region and one label block per translated region (index,
   relative top-center, 1 = inside / 2 = outside bubble, translated text). Regions
   with no translated text are skipped, so pages without any translated region get
-  no section at all. UTF-8 BOM + CRLF; overwrite needs confirmation.
+  no section at all. The same bytes are mirrored to `raw/labelplus.txt` (page
+  discovery only reads image extensions, so the copy is never a page). UTF-8 BOM +
+  CRLF; overwrite needs confirmation and an existing `raw/` copy also triggers it.
 - Job bar elapsed timer: job snapshots carry `created` / `finished` timestamps, and
   `JobBar` ticks live while a job runs and keeps the total duration visible after
   it finishes (Step 2 keeps the finished bar briefly; Step 4 until dismissed).

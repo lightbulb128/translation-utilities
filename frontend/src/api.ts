@@ -159,6 +159,7 @@ export type TranslateWorkspaceInfo = {
 export type TranslatePrompts = { translation: string; ocr: string }
 export type LabelPlusExport = {
   path: string
+  copy: string
   pages: number
   labels: number
   untranslated: number
@@ -787,7 +788,9 @@ export const api = {
     }),
 
   labelPlusStatus: () =>
-    request<{ path: string; filename: string; exists: boolean }>('/api/translate/export/status'),
+    request<{ path: string; filename: string; exists: boolean; copy: string; copyExists: boolean }>(
+      '/api/translate/export/status',
+    ),
 
   exportLabelPlus: (overwrite = false) =>
     request<LabelPlusExport>('/api/translate/export/labelplus', {

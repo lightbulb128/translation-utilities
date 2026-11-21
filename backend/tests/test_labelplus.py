@@ -125,9 +125,13 @@ def test_api_refuses_overwrite_until_requested(tmp_path: Path, monkeypatch: pyte
     make_store(tmp_path, ("01.png",))
     monkeypatch.setitem(_state, "workspace", Workspace(tmp_path))
     assert translate_export_status()["exists"] is False
+    assert translate_export_status()["copyExists"] is False
 
     assert translate_export_labelplus(LabelPlusExportRequest())["pages"] == 0
-    assert translate_export_status()["exists"] is True
+    status = translate_export_status()
+    assert status["exists"] is True
+    assert status["copyExists"] is True
+    assert status["copy"] == str(tmp_path / "raw" / labelplus.FILENAME)
 
     with pytest.raises(HTTPException) as error:
         translate_export_labelplus(LabelPlusExportRequest())
@@ -147,13 +151,36 @@ def test_export_writes_utf8_bom_crlf_and_refuses_overwrite(tmp_path: Path) -> No
     result = labelplus.export(store)
 
     target = store.export_path(labelplus.FILENAME)
-    assert result == {"path": str(target), "pages": 1, "labels": 1, "untranslated": 0}
+    copy = tmp_path / "raw" / labelplus.FILENAME
+    assert result == {
+        "path": str(target),
+        "copy": str(copy),
+        "pages": 1,
+        "labels": 1,
+        "untranslated": 0,
+    }
     raw = target.read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf")
     assert b"\r\n" in raw
     assert b"\xe8\xa1\x8c\xe4\xb8\x80\r\n\xe8\xa1\x8c\xe4\xba\x8c" in raw
+    assert copy.read_bytes() == raw
 
     with pytest.raises(FileExistsError, match="already exists"):
         labelplus.export(store)
 
     assert labelplus.export(store, overwrite=True)["labels"] == 1
+
+
+def test_export_refuses_when_only_the_raw_copy_exists(tmp_path: Path) -> None:
+    store = make_store(tmp_path, ("01.png",))
+    copy = tmp_path / "raw" / labelplus.FILENAME
+    copy.write_text("stale\n", encoding="utf-8")
+
+    with pytest.raises(FileExistsError) as error:
+        labelplus.export(store)
+
+    assert str(error.value) == f"{labelplus.FILENAME} already exists in {tmp_path / 'raw'}"
+    assert not store.export_path(labelplus.FILENAME).exists()
+    assert copy.read_text(encoding="utf-8") == "stale\n"
+    assert labelplus.export(store, overwrite=True)["labels"] == 0
+    assert store.export_path(labelplus.FILENAME).is_file()
