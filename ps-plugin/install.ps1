@@ -27,12 +27,20 @@ $target = Join-Path $env:APPDATA "Adobe\UXP\Plugins\External\$pluginId"
 $infoDir = Join-Path $env:APPDATA 'Adobe\UXP\PluginsInfo\v1'
 $infoFile = Join-Path $infoDir 'PS.json'
 
+# UXP parses manifest.json and the panel scripts as raw UTF-8 and chokes on a
+# leading byte-order mark ("Manifest has invalid JSON" in the UXP log). Windows
+# PowerShell's `Set-Content -Encoding UTF8` writes one, PowerShell 7's does not,
+# so the text has to go through .NET to stay BOM-free on both.
+function Write-Utf8NoBom([string]$Path, [string]$Text) {
+    [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
 function Disable-PluginCache {
     if (Test-Path $infoFile -PathType Container) { return }
     if (-not (Test-Path $infoDir)) { New-Item -ItemType Directory -Path $infoDir -Force | Out-Null }
     if (Test-Path $infoFile) { Remove-Item $infoFile -Force }
     New-Item -ItemType Directory -Path $infoFile | Out-Null
-    @(
+    $readme = @(
         'This is intentionally a directory, not a file.',
         '',
         'Photoshop otherwise keeps its UXP plugin cache here (written by Adobe''s',
@@ -43,13 +51,14 @@ function Disable-PluginCache {
         '',
         'Run ps-plugin\install.ps1 -Uninstall to remove this and restore a normal',
         'cache file.'
-    ) | Set-Content -Path (Join-Path $infoFile 'README.txt') -Encoding UTF8
+    ) -join "`r`n"
+    Write-Utf8NoBom (Join-Path $infoFile 'README.txt') $readme
 }
 
 function Restore-PluginCache {
     if (-not (Test-Path $infoFile -PathType Container)) { return }
     Remove-Item $infoFile -Recurse -Force
-    Set-Content -Path $infoFile -Value '{"plugins":[]}' -Encoding UTF8 -NoNewline
+    Write-Utf8NoBom $infoFile '{"plugins":[]}'
 }
 
 if ($Uninstall) {
@@ -86,8 +95,7 @@ foreach ($item in @('manifest.json', 'index.html', 'main.js', 'styles.css', 'lib
 }
 
 $server = "http://127.0.0.1:$($defaults.port)" | ConvertTo-Json -Compress
-Set-Content -LiteralPath (Join-Path $target 'lib\connection.js') `
-    -Value "window.LocalPatchDefaultServer = $server;" -Encoding UTF8
+Write-Utf8NoBom (Join-Path $target 'lib\connection.js') "window.LocalPatchDefaultServer = $server;"
 $manifestPath = Join-Path $target 'manifest.json'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 $manifest.requiredPermissions.network.domains = @(
@@ -98,7 +106,16 @@ $manifest.requiredPermissions.network.domains = @(
         "http://${hostName}:$($defaults.port)/api/"
     }
 ) | Select-Object -Unique
-$manifest | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+Write-Utf8NoBom $manifestPath ($manifest | ConvertTo-Json -Depth 20)
+
+# A manifest Photoshop cannot parse silently vanishes from the Plugins menu, so
+# fail loudly here instead of leaving a broken install behind.
+$written = [System.IO.File]::ReadAllBytes($manifestPath)
+if ($written.Length -eq 0 -or $written[0] -ne 0x7B) {
+    throw "Wrote an unreadable manifest.json (BOM or empty) to $manifestPath"
+}
+try { [void]((Get-Content -LiteralPath $manifestPath -Raw) | ConvertFrom-Json) }
+catch { throw "Wrote an invalid manifest.json to $manifestPath" }
 
 Disable-PluginCache
 

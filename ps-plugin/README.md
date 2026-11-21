@@ -218,8 +218,19 @@ upic::Loading plugins from user fallback plugins folder: …\Adobe\UXP\Plugins\E
 upic::Number of plugins added from user's fallback: 1
 ```
 
-Two other paths exist but do not work for an unsigned plugin:
+### Why the installer writes UTF-8 without a BOM
 
+UXP reads `manifest.json` as raw UTF-8 and refuses one that starts with a
+byte-order mark. The plugin folder is in the right place, yet the log shows
+`Manifest has invalid JSON` / `Failed to parse the manifest.json file.` and the
+next line counts `Number of plugins added from user's fallback: 0`, so nothing
+appears under **Plugins**. Windows PowerShell's `Set-Content -Encoding UTF8`
+writes that BOM (PowerShell 7 does not), which is why `install.ps1` writes the
+manifest and `lib\connection.js` through `Write-Utf8NoBom` and re-reads the
+manifest to confirm its first byte is `{`. The files in this folder are BOM-free,
+so the plain copy of everything else is fine.
+
+Two other paths exist but do not work for an unsigned plugin:
 - `<Photoshop>\Required\UXP\<id>\` is scanned (its manifest is parsed) but the plugin
   is never listed, because that folder is for Adobe's signed built-ins.
 - A packaged `.ccx` (UDT **⋯ → Package**) installs through Creative Cloud, which only
@@ -245,6 +256,7 @@ dot and "Sidecar unreachable" instead of failing silently.
 | "the layer has no pixels under the selection" | the layer is empty there — switch *Source pixels* to the composite |
 | Photoshop dies instantly | the last `[inpaint-patch]` line in the UXP log (below) names the step; see *UXP pitfalls* |
 | Panel loaded once, gone after a reboot | Photoshop's plugin cache came back — re-run `.\ps-plugin\install.ps1`; the log should say `Number of plugins added from user's fallback: 1` |
+| Folder installed but no **Plugins → Local Text Removal** | the log says `Manifest has invalid JSON` — a UTF-8 BOM slipped into `manifest.json`; re-run `.\ps-plugin\install.ps1` (it now writes BOM-free and verifies the first byte) and restart Photoshop |
 
 Two logs make a hard crash diagnosable, because Photoshop can die in native code
 with no JavaScript error:

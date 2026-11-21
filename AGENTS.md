@@ -14,10 +14,13 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-21 (Step 4 LabelPlus export also mirrors to `raw/`)
+Last updated: 2026-11-21 (Photoshop installer writes BOM-free UTF-8; a BOM'd
+manifest made UXP drop the panel)
 
-Previous update: 2026-11-21 (tqdm inpaint terminal progress with per-step model
-stages; backend only, no job/frontend/Photoshop reporting)
+Previous update: 2026-11-21 (Step 4 LabelPlus export also mirrors to `raw/`)
+
+Older: 2026-11-21 (tqdm inpaint terminal progress with per-step model stages;
+backend only, no job/frontend/Photoshop reporting)
 
 ## What this is
 
@@ -623,7 +626,13 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
   `%APPDATA%\Adobe\UXP\PluginsInfo\v1\PS.json` as a *directory*: as soon as that
   cache file is readable Photoshop stops scanning the fallback folder (its log says
   `Zero plugins found in user's PluginsInfo file`) and the panel disappears on the
-  next boot. Unsigned plugins cannot go anywhere signature-checked, and a `.ccx`
+  next boot. Every file the installer generates must be BOM-free UTF-8, because
+  UXP rejects a manifest that starts with a byte-order mark (`Manifest has invalid
+  JSON`, then `Number of plugins added from user's fallback: 0` while the folder is
+  otherwise installed perfectly): Windows PowerShell 5.1's `Set-Content -Encoding
+  UTF8` adds one, so `install.ps1` writes through `Write-Utf8NoBom` and fails loudly
+  when the manifest's first byte is not `{`. Unsigned plugins cannot go anywhere
+  signature-checked, and a `.ccx`
   only installs through Creative Cloud, which does not see a Photoshop installed
   outside its own folders.
 - **UXP host rules (each one cost a Photoshop crash on 26.8.1).** No
@@ -671,6 +680,22 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
 ## Status
 
 ### Done
+
+- Photoshop's panel install now survives UXP's manifest parser. `install.ps1` wrote
+  `manifest.json` (and `lib\connection.js`) with `Set-Content -Encoding UTF8`,
+  which adds a UTF-8 BOM under Windows PowerShell 5.1; UXP reads the manifest as
+  raw UTF-8, so Photoshop logged `Manifest has invalid JSON` /
+  `Failed to parse the manifest.json file.` and then
+  `Number of plugins added from user's fallback: 0` even though the panel folder,
+  `PS.json`-as-directory cache trick and icons were all correct — nothing appeared
+  under **Plugins**. Both files are now written through a `Write-Utf8NoBom` helper,
+  the installer re-reads the manifest and throws unless its first byte is `{`, and
+  the same applies to `PS.json` when `-Uninstall` restores it and to the
+  `PluginsInfo` README. The installer test now asserts the installed manifest and
+  `connection.js` carry no BOM (it read them with `utf-8-sig` before, which hid the
+  bug). Verified by running the installer and launching Photoshop 26 on this
+  machine: the fresh UXP log reports `Number of plugins added from user's fallback: 1`
+  with the plugin's icons resolved and no plugin error. 46 launcher tests pass.
 
 - Step 4's LabelPlus export now writes `raw/labelplus.txt` as well: the same
   UTF-8 BOM + CRLF bytes as `translate/labelplus.txt`, so the typesetting file

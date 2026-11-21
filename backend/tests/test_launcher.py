@@ -447,10 +447,16 @@ def test_plugin_installer_copies_only_public_config_and_adds_custom_port_permiss
     )
     assert result.returncode == 0, result.stderr
     installed = configured_launcher.appdata / "Adobe" / "UXP" / "Plugins" / "External" / "com.local.translation-utilities.comfypatch"
-    connection = (installed / "lib" / "connection.js").read_text(encoding="utf-8-sig")
+    # UXP rejects a manifest that starts with a UTF-8 BOM ("Manifest has invalid
+    # JSON"), which is exactly what Windows PowerShell's -Encoding UTF8 produces,
+    # so both generated files must be written BOM-free.
+    assert (installed / "manifest.json").read_bytes().startswith(b"{")
+    for name in ("manifest.json", "lib/connection.js"):
+        assert not (installed / name).read_bytes().startswith(b"\xef\xbb\xbf"), name
+    connection = (installed / "lib" / "connection.js").read_text(encoding="utf-8")
     assert "http://127.0.0.1:9123" in connection
     assert "do-not-copy" not in connection and "private.example" not in connection
-    manifest = json.loads((installed / "manifest.json").read_text(encoding="utf-8-sig"))
+    manifest = json.loads((installed / "manifest.json").read_text(encoding="utf-8"))
     assert "http://127.0.0.1:9123" in manifest["requiredPermissions"]["network"]["domains"]
     assert not (installed / "config.json").exists()
 
