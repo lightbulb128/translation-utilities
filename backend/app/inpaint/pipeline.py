@@ -16,10 +16,13 @@ from typing import Callable, TextIO
 
 import cv2
 import numpy as np
+from tqdm import tqdm
 
 from .config import DEFAULT_TILE_CONTEXT, DEFAULT_TILE_SIZE
 
 Inference = Callable[[np.ndarray, np.ndarray], np.ndarray]
+
+_active = threading.local()
 
 
 @dataclass
@@ -30,65 +33,168 @@ class Tile:
 
 
 class _TerminalProgress:
+    """Two-level terminal bar: finished tiles plus the model's current stage.
+
+    ``tqdm`` supplies both bars, their rate and ETA. Model stages without
+    counts (prompt conditioning, VAE decode) appear as a postfix on the tile
+    bar; a counted stage (sampling steps, output encoding) opens a second bar
+    so a slow FLUX tile is not a black box between tile updates.
+    """
+
+    TILE_FORMAT = (
+        "{desc} {percentage:3.0f}% |{bar}| {n_fmt}/{total_fmt} tiles "
+        "[{elapsed}<{remaining}] {postfix}"
+    )
+    STAGE_FORMAT = (
+        "{desc}: {percentage:3.0f}% |{bar}| {n_fmt}/{total_fmt} "
+        "[{elapsed}<{remaining}, {rate_fmt}]"
+    )
+
     def __init__(self, label: str, total: int, stream: TextIO | None = None) -> None:
         self.label = label
         self.total = total
         self.stream = stream or sys.stderr
         self.enabled = self.stream.isatty()
         self.completed = 0
-        self.frame = 0
+        self.detail = ""
+        self.postfix = ""
+        self.key: tuple | None = None
         self.stopped = threading.Event()
         self.lock = threading.Lock()
         self.thread: threading.Thread | None = None
+        self.bar: tqdm | None = None
+        self.stage_bar: tqdm | None = None
+        self.previous: _TerminalProgress | None = None
 
     def __enter__(self) -> _TerminalProgress:
+        self.previous = getattr(_active, "bar", None)
+        _active.bar = self
         if self.enabled:
-            self._render()
+            self.bar = tqdm(
+                total=self.total,
+                desc=self.label,
+                unit="tile",
+                file=self.stream,
+                disable=None,
+                dynamic_ncols=True,
+                leave=True,
+                bar_format=self.TILE_FORMAT,
+            )
             self.thread = threading.Thread(target=self._animate, daemon=True)
             self.thread.start()
         return self
 
     def __exit__(self, exc_type, _exc, _traceback) -> None:
-        if not self.enabled:
+        _active.bar = self.previous
+        if self.bar is None:
             return
         self.stopped.set()
         if self.thread is not None:
             self.thread.join()
         with self.lock:
-            self._render_line(failed=exc_type is not None)
-            self.stream.write("\n")
-            self.stream.flush()
+            self._drop_stage()
+            if exc_type is None:
+                self.bar.set_postfix_str("")
+            else:
+                self.bar.set_postfix_str(f"{self.detail} failed".strip(), refresh=True)
+            self.bar.close()
 
     def advance(self) -> None:
-        if self.enabled:
-            with self.lock:
-                self.completed += 1
-                self._render_line()
-                self.stream.flush()
+        self.completed += 1
+        if self.bar is None:
+            return
+        with self.lock:
+            self.detail = ""
+            self.postfix = ""
+            self.key = None
+            self._drop_stage()
+            self.bar.set_postfix_str("")
+            self.bar.update(1)
+
+    def set_progress(
+        self,
+        stage: str = "",
+        detail: str = "",
+        completed: int | None = None,
+        total: int | None = None,
+        unit: str | None = None,
+    ) -> None:
+        """Show the model's current stage; counted stages get their own bar."""
+        text = f"{stage}/{detail}" if detail and detail != stage else str(stage)
+        if self.bar is None:
+            self.detail = text
+            return
+        counted = isinstance(completed, int) and isinstance(total, int) and total > 0
+        key = (text, completed, total, unit) if counted else text
+        with self.lock:
+            self.detail = text
+            if key == self.key:
+                return
+            self.key = key
+            if not counted:
+                self._drop_stage()
+                self._set_postfix(text)
+                return
+            self._set_postfix("")
+            unit = _stage_unit(unit)
+            if self.stage_bar is not None and (
+                total != self.stage_bar.total or completed < self.stage_bar.n
+            ):
+                self.stage_bar.reset(total=total)
+            if self.stage_bar is None:
+                self.stage_bar = tqdm(
+                    total=total,
+                    desc=text,
+                    unit=unit,
+                    file=self.stream,
+                    disable=None,
+                    dynamic_ncols=True,
+                    leave=False,
+                    bar_format=self.STAGE_FORMAT,
+                )
+            else:
+                self.stage_bar.unit = unit
+                # Assign directly: set_description() appends its own ": ".
+                self.stage_bar.desc = text
+            self.stage_bar.n = completed
+            self.stage_bar.refresh()
+
+    def _set_postfix(self, text: str) -> None:
+        if text == self.postfix:
+            return
+        self.postfix = text
+        self.bar.set_postfix_str(text, refresh=True)
+
+    def _drop_stage(self) -> None:
+        if self.stage_bar is not None:
+            self.stage_bar.close()
+            self.stage_bar = None
 
     def _animate(self) -> None:
-        while not self.stopped.wait(0.1):
+        while not self.stopped.wait(0.5):
             with self.lock:
-                self.frame += 1
-                self._render_line()
-                self.stream.flush()
+                if self.stage_bar is not None:
+                    self.stage_bar.refresh()
+                if self.bar is not None:
+                    self.bar.refresh()
 
-    def _render(self) -> None:
-        with self.lock:
-            self._render_line()
-            self.stream.flush()
 
-    def _render_line(self, failed: bool = False) -> None:
-        width = 24
-        filled = width if self.completed >= self.total else width * self.completed // self.total
-        bar = ["#"] * filled + ["-"] * (width - filled)
-        if filled < width:
-            bar[filled + (self.frame % (width - filled))] = ">"
-        state = " failed" if failed else ""
-        self.stream.write(
-            f"\r{self.label} [{''.join(bar)}] "
-            f"{self.completed}/{self.total} tiles{state}"
-        )
+def _stage_unit(unit: str | None) -> str:
+    """Server units are plural (``steps``/``images``); tqdm wants the singular."""
+    return {"steps": "step", "images": "image"}.get((unit or "").lower(), unit or "step")
+
+
+def report_progress(
+    stage: str = "",
+    detail: str = "",
+    completed: int | None = None,
+    total: int | None = None,
+    unit: str | None = None,
+) -> None:
+    """Show the model's current stage on the active terminal bar, if any."""
+    bar = getattr(_active, "bar", None)
+    if bar is not None:
+        bar.set_progress(stage, detail, completed, total, unit)
 
 
 def expand_bounds(

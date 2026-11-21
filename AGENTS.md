@@ -14,12 +14,12 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-21 (`run.ps1 buildrun`, launcher harness argument fix,
+Last updated: 2026-11-21 (tqdm inpaint terminal progress with per-step model
+stages; backend only, no job/frontend/Photoshop reporting)
+
+Previous update: 2026-11-21 (`run.ps1 buildrun`, launcher harness argument fix,
 Organize Transparency phase, folder pickers with counts,
 aligned form hints, grayscale default 98%, smooth PNG quality ramp)
-
-Previous update: 2026-11-21 (Organize Transparency phase, folder pickers with
-counts, aligned form hints, grayscale default 98%, smooth PNG quality ramp)
 
 ## What this is
 
@@ -561,9 +561,17 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
   hardlinks to the downloads), so new links only appear after
   `/sdcpp/v1/models/refresh`; the API also rejects `<lora:...>` in prompts, which
   is why the outpaint LoRA travels as a structured `lora` entry.
-  On interactive terminals, `inpaint_tiled` shows an animated stderr progress bar
-  for the active model and advances it as inference tiles finish; the CLI, API and
-  Photoshop sidecar all use this shared path. Redirected output stays quiet.
+  On interactive terminals, `inpaint_tiled`/`inpaint_region` show a `tqdm` bar
+  for the active model and advance it as inference tiles finish. The resident
+  FLUX server's job `progress` is forwarded through `pipeline.report_progress`,
+  which adds a second bar for counted stages (`sampling`, `encoding`) and stage
+  text for the rest (`conditioning`, `vae_decode`, `loading <model>`, prompt
+  expansion); the server is polled every 0.2 s, so steps appear as they run.
+  This is terminal-only — job snapshots, the browser and the Photoshop sidecar
+  still report tiles/stages only. Redirected output stays empty because `tqdm`
+  disables itself off a tty. The CLI fallback (`sd-cli`, used by RORem and when
+  `sd-server.exe` is absent) stays tile-level: `sd-cli` writes its own step bar
+  to stdout, which `subprocess.run` only exposes after exit.
   Keep heavy imports lazy (`registry.py` reports availability with
   `importlib.util.find_spec`), and never load a model just to build
   `/api/inpaint/status`. Weights live in `.models/inpaint/`; the mask is a
@@ -664,6 +672,22 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
 ## Status
 
 ### Done
+
+- Inpaint terminal progress now shows the model's own steps, not just finished
+  tiles. `pipeline._TerminalProgress` uses `tqdm` (new base dependency) for a
+  tile bar with rate/ETA and a second bar for counted server stages; uncounted
+  stages and `loading flux3`/`expanding prompt` appear as tile-bar text. The
+  resident server's per-step `progress` (sampling/encoding) is forwarded from the
+  existing 0.2 s job poll in `sd_server._run_job`; nothing is added to job
+  snapshots, the browser or the Photoshop sidecar. Verified live on FLUX.3
+  (`sampling: 38% |###7 | 3/8 [00:05<00:15, 2.6s/step]`, then `vae_decode`) and
+  on a two-tile FLUX.2 page (tile bar 50% → 100% with the step bar resetting per
+  tile); redirected output stays empty. The `sd-cli` fallback (RORem, or FLUX
+  without `sd-server.exe`) remains tile-level. Validation: 498 backend tests pass
+  (one full run hit the documented Windows temp-file-lock flake in
+  `test_real_local_http_process_is_ready_authenticated_and_reaped`, which passed
+  on rerun); frontend build passes with the existing bundle-size warning; no
+  frontend or plugin code changed.
 
 - `run.ps1 buildrun [--port N]` builds the release frontend bundle and then serves
   it, i.e. `build` followed by `run`: it always rebuilds (unlike `run`, which only

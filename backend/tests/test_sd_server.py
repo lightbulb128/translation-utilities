@@ -163,6 +163,27 @@ def test_flux2_payload_sends_init_mask_and_reference(weights):
     assert body["seed"] == -1
 
 
+def test_run_job_reports_server_progress_to_the_terminal_bar(weights, monkeypatch):
+    fake = FakeServer([
+        {
+            "status": "generating",
+            "progress": {
+                "stage": "sampling", "detail": "", "completed": 2, "total": 4,
+                "unit": "steps", "stage_elapsed_ms": 2000,
+            },
+        },
+        {"status": "completed"},
+    ])
+    _install(fake, monkeypatch)
+    reported: list[tuple] = []
+    monkeypatch.setattr(sd_server.pipeline, "report_progress", lambda *args: reported.append(args))
+
+    sd_server.generate("flux3", _png(), None, "scene", {})
+
+    assert ("loading flux3",) in reported
+    assert ("sampling", "", 2, 4, "steps") in reported
+
+
 def test_generate_reuses_the_resident_model_and_reloads_a_switch(weights, monkeypatch):
     fake = FakeServer()
     session = _install(fake, monkeypatch)

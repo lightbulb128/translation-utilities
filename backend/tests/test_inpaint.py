@@ -87,20 +87,55 @@ def test_terminal_progress_bar_shows_tile_count_and_finishes_on_tty() -> None:
 
     terminal = Terminal()
     with pipeline._TerminalProgress("LaMa", 2, terminal) as progress:
+        pipeline.report_progress("sampling 3/4")
         progress.advance()
         progress.advance()
 
     output = terminal.getvalue()
-    assert "LaMa [" in output
+    assert "LaMa" in output
+    assert "sampling 3/4" in output
     assert "1/2 tiles" in output
     assert "2/2 tiles" in output
     assert output.endswith("\n")
+    # The per-stage text is scoped to the bar and must not leak into a later one.
+    pipeline.report_progress("sampling")
+    assert terminal.getvalue() == output
+
+
+def test_terminal_progress_bar_shows_the_model_stage_without_counts() -> None:
+    class Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    terminal = Terminal()
+    with pipeline._TerminalProgress("FLUX.3", 1, terminal) as progress:
+        pipeline.report_progress("vae_decode")
+        progress.advance()
+    assert "vae_decode" in terminal.getvalue().replace("\r", "\n")
+
+
+def test_terminal_progress_bar_renders_a_step_bar_for_counted_stages() -> None:
+    class Terminal(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    terminal = Terminal()
+    with pipeline._TerminalProgress("FLUX.3", 1, terminal) as progress:
+        pipeline.report_progress("sampling", "", 2, 4, "steps")
+        pipeline.report_progress("sampling", "", 3, 4, "steps")
+        progress.advance()
+    output = terminal.getvalue().replace("\r", "\n")
+    assert "sampling" in output
+    assert "2/4" in output
+    assert "3/4" in output
 
 
 def test_terminal_progress_bar_is_quiet_when_output_is_redirected() -> None:
     terminal = io.StringIO()
     with pipeline._TerminalProgress("LaMa", 1, terminal) as progress:
+        pipeline.report_progress("sampling", "", 3, 4, "steps")
         progress.advance()
+    pipeline.report_progress("sampling", "", 4, 4, "steps")
     assert terminal.getvalue() == ""
 
 

@@ -30,7 +30,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from . import config
+from . import config, pipeline
 from .download import FLUX2_FILES, FLUX3_FILES, ensure_files, ensure_sd_server
 
 SERVED = ("flux2", "flux3")
@@ -524,6 +524,21 @@ def _cancel(client, job_id: str) -> None:
         client.post(f"/sdcpp/v1/jobs/{job_id}/cancel")
 
 
+def _report_job_progress(state: dict[str, Any]) -> None:
+    """Forward the server's stage/steps to the terminal bar (a no-op in the app)."""
+    progress = state.get("progress")
+    if not isinstance(progress, dict):
+        return
+    completed, total = progress.get("completed"), progress.get("total")
+    pipeline.report_progress(
+        str(progress.get("stage") or ""),
+        str(progress.get("detail") or ""),
+        completed if isinstance(completed, int) else None,
+        total if isinstance(total, int) else None,
+        str(progress.get("unit") or "") or None,
+    )
+
+
 def _run_job(session: _Session, body: dict[str, Any], timeout: float) -> np.ndarray:
     deadline = time.monotonic() + timeout
     with _client(session, read=max(60.0, timeout)) as client:
@@ -543,6 +558,7 @@ def _run_job(session: _Session, body: dict[str, Any], timeout: float) -> np.ndar
                 _cancel(client, job_id)
                 raise SdServerError(f"generation did not finish within {timeout:.0f}s")
             state = client.get(f"/sdcpp/v1/jobs/{job_id}").json()
+            _report_job_progress(state)
             job_status = state.get("status")
             if job_status == "completed":
                 images = (state.get("result") or {}).get("images") or []
@@ -578,12 +594,14 @@ def generate(
     with _inference:
         session = ensure_session()
         if _resident(session) != model_id:
+            pipeline.report_progress(f"loading {model_id}")
             _load(session, model_id)
         body = payload(model_id, image, mask, prompt, options)
         try:
             return _run_job(session, body, timeout)
         except _ModelMissing:
             session.loaded = None
+            pipeline.report_progress(f"loading {model_id}")
             _load(session, model_id)
             return _run_job(session, body, timeout)
 

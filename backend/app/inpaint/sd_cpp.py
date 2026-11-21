@@ -18,7 +18,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from . import config, sd_server
+from . import config, pipeline, sd_server
 from .download import FLUX2_FILES, FLUX3_FILES, ROREM_FILES, ensure_files, ensure_sd_cli
 
 _lock = threading.RLock()
@@ -160,10 +160,13 @@ class SdCppModel:
         if options.get("upsamplePrompt", False):
             from .upsample import upsample
 
+            pipeline.report_progress("expanding prompt")
             try:
                 prompt = upsample(crop.source, prompt, float(options.get("timeout") or 1800))
             except (RuntimeError, OSError, ValueError) as exc:
                 raise InpaintRuntimeError(f"FLUX.3 prompt upsampling failed: {exc}") from exc
+            finally:
+                pipeline.report_progress("")
         return f"{config.FLUX3_INSTRUCTION} Scene: {prompt}"
 
     def _served_flux3(self, image, mask, options):

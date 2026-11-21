@@ -11,3 +11,4 @@ playwright>=1.48
 uharfbuzz>=0.40
 freetype-py>=2.4
 jieba>=0.42.1
+tqdm>=4.66
