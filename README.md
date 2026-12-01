@@ -264,6 +264,58 @@ quality 80, never upscaled). A profile may override either setting with an optio
 Full-resolution scans are never uploaded — detection reads the bounded proxy from
 `.cache/translate/preview/`.
 
+### Web search for translation context
+
+A profile may enable the provider's native web-search tool so the model can check
+names, titles, idioms and cultural references before translating:
+
+```json
+"llm": {
+  "profiles": {
+    "kimi-k3": {
+      "model": "kimi-k3",
+      "endpoint": "https://api.moonshot.cn/v1/responses",
+      "api_key": "...",
+      "webSearch": {
+        "enabled": true,
+        "tool": { "type": "web_search" },
+        "maxUses": 3
+      }
+    }
+  }
+}
+```
+
+`tool` is sent verbatim in `tools`, because providers spell the tool differently
+(`web_search`, `web_search_preview`, …). `enabled` (default `true`) lets a profile
+keep the setting while turning it off, `maxUses` is added only when set, and
+`instruction` replaces the built-in search clause.
+
+The prompt tells the model to search only for background facts — never for
+existing translations — and never to copy links or web text into the output.
+Source URLs the provider reports are collected separately (`LLMReply.citations`)
+and never enter the translation.
+
+Behaviour differs by provider, so verify with `python -m app.probe_search`:
+
+| Provider | Result |
+| -------- | ------ |
+| Doubao, Qwen | performs searches and reports sources |
+| Kimi | searches; when it emits the tool call as text, the request is retried without it |
+| DeepSeek | accepts `tools` but never searches — the tool is dropped after the first reply |
+
+The provider therefore tracks whether a search actually ran. A profile that
+accepts the tool but never searches has it disabled for the rest of that provider
+instance, so the extra prompt text is not paid on every page. `probe_search`
+reports `searched` / `TOOL-IGNORED` per profile, and `/api/llm/status` marks
+profiles with `webSearch: true` (shown as `· web search` in the model dropdown).
+
+Search runs once per request, so it is slow and token-heavy when translating a
+whole batch of pages; prefer it for an unfamiliar work rather than as a default.
+Only the JPEG proxy of the page is sent — the title or text the model chooses to
+search is the model's decision, and the search provider's retention policy
+applies to it.
+
 ## Rename scan files
 
 `rename_scan.py` (repository root) renumbers sequentially named scans
@@ -1046,7 +1098,7 @@ backend/   FastAPI + OpenCV/Pillow, binds 127.0.0.1 only
 | GET | `/api/translate/pages/{id}/image?size=thumb\|mid\|hi` | cached `raw/` preview |
 | GET | `/api/translate/export/status` | LabelPlus target paths (`translate/` and `raw/`) and whether either already exists |
 | POST | `/api/translate/export/labelplus` | `{overwrite}` → writes `translate/labelplus.txt` plus an identical `raw/labelplus.txt` |
-| GET | `/api/llm/status` | configured state and model name (never the key) |
+| GET | `/api/llm/status` | configured state, model name and `webSearch` capability (never the key) |
 | POST | `/api/llm/test` | verify the Responses API connection |
 | POST | `/api/translate/detect` | queue vision detection and page summaries |
 | POST | `/api/translate/run` | queue text-only translation with previous-page context |

@@ -14,13 +14,13 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-21 (Photoshop installer writes BOM-free UTF-8; a BOM'd
-manifest made UXP drop the panel)
+Last updated: 2026-11-23 (Step 4 LLM profiles can enable native web search;
+the provider verifies that a search actually ran)
 
-Previous update: 2026-11-21 (Step 4 LabelPlus export also mirrors to `raw/`)
+Previous update: 2026-11-23 (Step 4 LabelPlus export also mirrors to `raw/`)
 
-Older: 2026-11-21 (tqdm inpaint terminal progress with per-step model stages;
-backend only, no job/frontend/Photoshop reporting)
+Older: 2026-11-21 (Photoshop installer writes BOM-free UTF-8; a BOM'd manifest
+made UXP drop the panel)
 
 ## What this is
 
@@ -55,6 +55,7 @@ cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # backend regression t
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
 cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
+cd backend;  ..\.venv\Scripts\python.exe -m app.probe_search --model kimi-k3   # does the profile really search?
 cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --status
 cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --model lama --download
 cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --model lama --image page.png --mask mask.png --output clean.png
@@ -256,6 +257,29 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
   scans are never uploaded. An optional per-profile `additional_parameters` object
   is copied verbatim into every Responses request (`model`/`input` stay app-owned,
   `text` is merged so `format` survives, `stream: false` disables SSE).
+- **Web search is per-profile and verified, never assumed.** A profile's
+  `webSearch` block (`enabled`, free-form `tool`, optional `maxUses`,
+  `instruction`) appends the tool to `tools` and a background-only clause to the
+  prompt: search facts, never existing translations, and never put links or web
+  text in the output.
+Provider support diverges badly — Doubao/Qwen search and
+  report sources, Kimi searches but may emit its tool call as
+  `<|open|>tools…` text, and DeepSeek accepts `tools` then silently ignores it.
+So the provider tracks `LLMReply.search_used` (a `web_search_call` in the output)
+and latches `_search_ignored` for the instance once the tool is rejected (400/422)
+*or* accepted without a call, then retries without it; this is why the prompt
+  clause and `tools` must not be re-added per request from the status flags.
+Citations are parsed out of `action.sources` and `output_text.annotations` into
+`LLMReply.citations`; `_response_text` ignores non-message items so reasoning and
+search commentary never leak into the parsed answer.
+`python -m app.probe_search` is the
+  only way to know a provider really searches; it reports `searched` /
+  `TOOL-IGNORED` and exits non-zero when every profile fails.
+`/api/llm/status`
+  carries `webSearch` per profile (shown as `· web search` in the model dropdown),
+  which is capability metadata, not proof of support.
+Search is per request, so it
+  costs latency and tokens on every page — not a default for batch translation.
 - Step 4 LLM responses are archived under the workspace `.cache/llm/`; per-page
   and work-wide usage totals count returned token usage, including invalid output.
   Reload the page document after model calls before merging to preserve edits made
@@ -681,6 +705,36 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
 
 ### Done
 
+- Step 4 LLM profiles can enable the provider's native web-search tool
+  (`llm.profiles.<id>.webSearch`: `enabled`, free-form `tool`, optional `maxUses`
+  and `instruction`), so translations can be grounded in real background facts
+  about a work instead of the model's memory.
+The tool object is sent verbatim in
+  `tools`, a background-only clause is appended to the prompt (search facts, never
+  existing translations, never put links or web text in the output), and provider
+  URLs land in `LLMReply.citations` instead of the translation.
+Verified against this
+  machine's real profiles: Doubao and Qwen search and report sources, Kimi
+  searches, and DeepSeek accepts `tools` but never searches.
+Because acceptance
+  proves nothing, `search_used` comes from an actual `web_search_call` in the
+  response; a profile that is rejected (400/422) or accepted-but-unused latches
+  `_search_ignored` for that provider instance and later requests drop the tool and
+  its prompt text.
+Kimi's habit of emitting its tool call as `<|open|>tools…`
+  text is detected and the request is retried without the tool so the real answer
+  is returned.
+`python -m app.probe_search` is the verification CLI and reports
+  `searched` versus `TOOL-IGNORED`; `/api/llm/status` exposes `webSearch` per
+  profile and the model dropdown marks those profiles with `· web search`.
+Validation: 510 backend tests pass (6 new: payload/prompt injection and disable,
+rejection fallback, citation parsing with `action.sources` + annotations,
+`search_used`/latch behaviour, control-token retry, config validation, status
+flags, and 3 probe cases); `npx tsc -b`, `npx oxlint src` (pre-existing warnings
+only) and `npm run build` pass (existing bundle-size warning).
+Live probes on the
+  four configured providers match the table in `README.md`; no workspace data or
+  `config.json` was modified.
 - Photoshop's panel install now survives UXP's manifest parser. `install.ps1` wrote
   `manifest.json` (and `lib\connection.js`) with `Set-Content -Encoding UTF8`,
   which adds a UTF-8 BOM under Windows PowerShell 5.1; UXP reads the manifest as
@@ -1597,6 +1651,12 @@ caches remain under `<workspace>/.cache/`. Platform credentials live in the repo
   (the detector order is geometric, ellipsis-only bubbles are not detected at the
   recommended thresholds), an "unload local models" action to free VRAM, and OCR
   for a hand-drawn selection without re-detecting the page.
+- **Step 4 web-search follow-ups**: a cached, work-level research brief written into
+  `translate/_work-context.json` (one search per work instead of per page) with a
+  manual refresh in the AI panel; keeping a glossary/terminology file alongside it;
+  surfacing collected `LLMReply.citations` in the job bar or page metadata so the
+  operator can audit them; and a provider-agnostic fallback (Tavily/SearXNG) for
+  endpoints with no native tool, which DeepSeek currently behaves as.
 - **Step 5b follow-ups**: resumable import-review sessions/routes, finer glyph-mask
   refinement, furigana filtering, shared-balloon joint fitting,
   a real-page pass to tune source analysis and wrapping on colour covers and dense

@@ -430,7 +430,14 @@ def llm_status() -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {
         "configured": bool(config.profiles),
-        "models": [{"id": key, "model": entry.model} for key, entry in config.profiles.items()],
+        "models": [
+            {
+                "id": key,
+                "model": entry.model,
+                "webSearch": entry.webSearch is not None and entry.webSearch.enabled,
+            }
+            for key, entry in config.profiles.items()
+        ],
         "defaultModelId": config.default_profile,
     }
 

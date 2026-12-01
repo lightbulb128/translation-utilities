@@ -48,11 +48,33 @@ class ImageOverride(_Section):
     quality: int | None = Field(default=None, ge=40, le=95)
 
 
+class WebSearchConfig(_Section):
+    """Opt-in native web-search tool for a profile's translation requests.
+
+    The tool object is sent verbatim in ``tools``. Providers implement it
+    differently (``web_search``, ``web_search_preview``, ``builtin_function``…),
+    so it is a free-form object rather than an enum.
+    """
+
+    enabled: bool = True
+    tool: dict[str, object] = Field(default_factory=lambda: {"type": "web_search"})
+    instruction: NonEmptyString | None = None
+    maxUses: int | None = Field(default=None, ge=1, le=10)
+
+    @model_validator(mode="after")
+    def validate_tool(self) -> WebSearchConfig:
+        kind = self.tool.get("type")
+        if not isinstance(kind, str) or not kind.strip():
+            raise ValueError("webSearch.tool needs a non-empty string type")
+        return self
+
+
 class ModelProfile(_Section):
     model: NonEmptyString
     endpoint: NonEmptyString = Field(repr=False)
     api_key: SecretStr = Field(min_length=1)
     image: ImageOverride | None = None
+    webSearch: WebSearchConfig | None = None
     additional_parameters: dict[str, object] = Field(default_factory=dict, repr=False)
 
     @model_validator(mode="after")

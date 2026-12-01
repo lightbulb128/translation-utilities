@@ -261,6 +261,7 @@ class TranslateRequest(BaseModel):
 class LLMModelOption(BaseModel):
     id: str
     model: str
+    webSearch: bool = False
 
 
 class LLMStatus(BaseModel):

@@ -165,7 +165,7 @@ export type LabelPlusExport = {
   untranslated: number
 }
 
-export type LLMModelOption = { id: string; model: string }
+export type LLMModelOption = { id: string; model: string; webSearch?: boolean }
 export type LLMStatus = {
   configured: boolean
   models: LLMModelOption[]

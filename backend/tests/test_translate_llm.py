@@ -18,6 +18,7 @@ from app.llm import (
     LLMConfig,
     LLMReply,
     ResponsesProvider,
+    WebSearchSettings,
     available_models,
     load_config,
 )
@@ -435,6 +436,329 @@ def test_additional_parameters_must_be_an_object(
     )
     with pytest.raises(RuntimeError, match="additional_parameters"):
         load_config("bad")
+
+
+def test_web_search_tool_is_sent_and_can_be_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "config.json"
+    base = {
+        "model": "vision-model",
+        "endpoint": "https://models.example/v1",
+        "api_key": "hidden",
+    }
+    config_path.write_text(
+        json.dumps(
+            {"llm": {"profiles": {
+                "searching": {**base, "webSearch": {"tool": {"type": "web_search"}, "maxUses": 3}},
+                "plain": base,
+                "off": {**base, "webSearch": {"enabled": False}},
+            }}}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("app.config.CONFIG_PATH", config_path)
+
+    searching = load_config("searching")
+    assert searching.web_search is not None
+    assert searching.web_search.tool == {"type": "web_search"}
+    assert searching.web_search.max_uses == 3
+    assert load_config("plain").web_search is None
+    assert load_config("off").web_search is None
+
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"output_text": '{"ok":true}', "usage": {"input_tokens": 1, "output_tokens": 1}},
+        )
+
+    provider = ResponsesProvider(searching, transport=httpx.MockTransport(handler))
+    provider.respond(
+        [{"type": "input_text", "text": "hello"}],
+        {"name": "probe", "schema": {"type": "object"}},
+    )
+
+    payload = seen[0]
+    assert payload["tools"] == [{"type": "web_search", "max_uses": 3}]
+    prompt = payload["input"][0]["content"][0]["text"]
+    assert "Web search is available" in prompt
+    assert "never add links" in prompt
+    assert "<result>" in prompt
+    assert payload["stream"] is True
+
+    seen.clear()
+    ResponsesProvider(load_config("plain"), transport=httpx.MockTransport(handler)).respond(
+        [{"type": "input_text", "text": "hello"}]
+    )
+    assert "tools" not in seen[0]
+    assert "Web search is available" not in seen[0]["input"][0]["content"][0]["text"]
+
+
+def test_web_search_falls_back_when_the_endpoint_rejects_the_tool() -> None:
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        if payload.get("tools"):
+            return httpx.Response(400, json={"error": "unknown tool type"})
+        return httpx.Response(
+            200,
+            json={"output_text": '{"ok":true}', "usage": {"input_tokens": 2, "output_tokens": 1}},
+        )
+
+    provider = ResponsesProvider(
+        LLMConfig(
+            "https://models.example/v1",
+            "private-key",
+            "test-model",
+            web_search=WebSearchSettings(tool={"type": "web_search"}),
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    reply = provider.respond(
+        [{"type": "input_text", "text": "hi"}],
+        {"name": "probe", "schema": {"type": "object"}},
+    )
+
+    assert reply.text == '{"ok":true}'
+    assert len(payloads) == 2
+    assert payloads[0]["tools"] == [{"type": "web_search"}]
+    assert "tools" not in payloads[1]
+    assert "Web search is available" not in payloads[1]["input"][0]["content"][0]["text"]
+
+
+def test_web_search_citations_are_collected_from_response_items() -> None:
+    from app.llm import _citations
+
+    raw = {
+        "output": [
+            {
+                "type": "web_search_call",
+                "action": {
+                    "type": "search",
+                    "sources": [
+                        {"url": "https://example.com/a", "title": "A"},
+                        {"url": "https://example.com/b"},
+                    ],
+                },
+            },
+            {
+                "type": "message",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "<result>{}</result>",
+                        "annotations": [
+                            {"type": "url_citation", "url": "https://example.com/a"},
+                            {"type": "url_citation", "url": "https://example.com/c"},
+                        ],
+                    }
+                ],
+            },
+            {"type": "web_search_call", "action": {"sources": [{"url": "ftp://ignored"}]}},
+        ]
+    }
+    assert _citations(raw) == (
+        "https://example.com/a",
+        "https://example.com/b",
+        "https://example.com/c",
+    )
+    assert _citations({}) == ()
+
+
+def test_web_search_usage_is_detected_and_remembered() -> None:
+    from app.llm import _search_used, _stream_is_control_only
+
+    assert _search_used({"output": [{"type": "web_search_call"}]}) is True
+    assert _search_used({"output": [{"type": "message"}]}) is False
+    assert _search_used({}) is False
+
+    assert _stream_is_control_only("<|open|>tools<|sep|><|open|>call tool=web_search<|sep|>")
+    assert not _stream_is_control_only('<result>{"ok": true}</result>')
+    assert not _stream_is_control_only("The answer is 42.")
+
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        # Accepts the tool but never reports a search call: DeepSeek's behaviour.
+        return httpx.Response(
+            200,
+            json={
+                "output_text": "an answer",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "an answer"}]}],
+            },
+        )
+
+    provider = ResponsesProvider(
+        LLMConfig(
+            "https://models.example/v1",
+            "private-key",
+            "test-model",
+            web_search=WebSearchSettings(tool={"type": "web_search"}),
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    first = provider.respond([{"type": "input_text", "text": "one"}])
+    assert first.search_used is False
+    assert payloads[0]["tools"] == [{"type": "web_search"}]
+
+    # The tool is dropped from later requests, so the extra prompt text is not paid twice.
+    second = provider.respond([{"type": "input_text", "text": "two"}])
+    assert second.text == "an answer"
+    assert "tools" not in payloads[1]
+    assert "Web search is available" not in payloads[1]["input"][0]["content"][0]["text"]
+
+
+def test_web_search_kept_when_the_provider_reports_a_call() -> None:
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payloads.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "output": [
+                    {"type": "web_search_call", "action": {"sources": [{"url": "https://example.com/x"}]}},
+                    {"type": "message", "content": [{"type": "output_text", "text": "grounded"}]},
+                ],
+            },
+        )
+
+    provider = ResponsesProvider(
+        LLMConfig(
+            "https://models.example/v1",
+            "private-key",
+            "test-model",
+            web_search=WebSearchSettings(tool={"type": "web_search"}, max_uses=2),
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    reply = provider.respond([{"type": "input_text", "text": "one"}])
+    assert reply.search_used is True
+    assert reply.citations == ("https://example.com/x",)
+
+    provider.respond([{"type": "input_text", "text": "two"}])
+    assert len(payloads) == 2
+    assert payloads[1]["tools"] == [{"type": "web_search", "max_uses": 2}]
+
+
+def test_web_search_retries_without_the_tool_when_output_is_only_control_tokens() -> None:
+    payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        payloads.append(payload)
+        if payload.get("tools"):
+            return httpx.Response(
+                200,
+                json={
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                    "output": [
+                        {
+                            "type": "message",
+                            "content": [
+                                {
+                                    "type": "output_text",
+                                    "text": '<|open|>tools<|sep|><|open|>call tool="web_search"<|sep|>',
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"output_text": '{"ok":true}', "usage": {"input_tokens": 1, "output_tokens": 1}},
+        )
+
+    provider = ResponsesProvider(
+        LLMConfig(
+            "https://models.example/v1",
+            "private-key",
+            "test-model",
+            web_search=WebSearchSettings(tool={"type": "web_search"}),
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    reply = provider.respond(
+        [{"type": "input_text", "text": "hi"}],
+        {"name": "probe", "schema": {"type": "object"}},
+    )
+
+    assert reply.text == '{"ok":true}'
+    assert len(payloads) == 2
+    assert "tools" in payloads[0]
+    assert "tools" not in payloads[1]
+
+
+def test_web_search_config_is_validated(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "config.json"
+    base = {
+        "model": "vision-model",
+        "endpoint": "https://models.example/v1",
+        "api_key": "hidden",
+    }
+    monkeypatch.setattr("app.config.CONFIG_PATH", config_path)
+
+    config_path.write_text(
+        json.dumps({"llm": {"profiles": {"bad": {**base, "webSearch": {"tool": {"type": " "}}}}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="webSearch.tool"):
+        load_config("bad")
+
+    config_path.write_text(
+        json.dumps({"llm": {"profiles": {"bad": {**base, "webSearch": {"maxUses": 0}}}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="webSearch.maxUses"):
+        load_config("bad")
+
+    config_path.write_text(
+        json.dumps({"llm": {"profiles": {"bad": {**base, "webSearch": {"unknown": True}}}}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="webSearch"):
+        load_config("bad")
+
+
+def test_llm_status_reports_web_search_per_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = tmp_path / "config.json"
+    base = {
+        "model": "vision-model",
+        "endpoint": "https://models.example/v1",
+        "api_key": "hidden",
+    }
+    config_path.write_text(
+        json.dumps(
+            {"llm": {"profiles": {
+                "searching": {**base, "webSearch": {"tool": {"type": "web_search"}}},
+                "plain": base,
+            }}}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("app.config.CONFIG_PATH", config_path)
+    from app.main import llm_status
+
+    models = llm_status()["models"]
+    assert models[0] == {"id": "searching", "model": "vision-model", "webSearch": True}
+    assert models[1]["webSearch"] is False
 
 
 def test_streaming_reports_progress_and_result_tag() -> None:
@@ -1227,8 +1551,8 @@ def test_model_catalog_and_status_never_return_api_keys(
     assert status == {
         "configured": True,
         "models": [
-            {"id": "first", "model": "test-model"},
-            {"id": "second", "model": "another-model"},
+            {"id": "first", "model": "test-model", "webSearch": False},
+            {"id": "second", "model": "another-model", "webSearch": False},
         ],
         "defaultModelId": "first",
     }

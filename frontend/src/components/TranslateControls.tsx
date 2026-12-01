@@ -231,7 +231,9 @@ export function TranslateControls({
           >
             {!llm?.models.length ? <option value="">No LLM profiles in config.json</option> : null}
             {llm?.models.map((model) => (
-              <option key={model.id} value={model.id}>{model.id} · {model.model}</option>
+              <option key={model.id} value={model.id}>
+                {model.id} · {model.model}{model.webSearch ? ' · web search' : ''}
+              </option>
             ))}
           </select>
         </label>
