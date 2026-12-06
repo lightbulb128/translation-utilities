@@ -14,8 +14,8 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-11-23 (Step 4 LLM profiles can enable native web search;
-the provider verifies that a search actually ran)
+Last updated: 2026-12-06 (history cleaned for open-sourcing: no sample scan,
+no model weights, no `.env`, single public author identity)
 
 Previous update: 2026-11-23 (Step 4 LabelPlus export also mirrors to `raw/`)
 

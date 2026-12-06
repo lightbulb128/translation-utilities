@@ -39,3 +39,13 @@ config.json
 .fonts/
 # local vision model weights (Koharu layout, Baberu OCR, manga-ocr cache)
 .models/
+# ...and any stray weights put elsewhere in the checkout
+*.safetensors
+*.onnx
+*.gguf
+*.ckpt
+*.pth
+*.pt
+
+# never ship a real page scan as a fixture
+page.png
