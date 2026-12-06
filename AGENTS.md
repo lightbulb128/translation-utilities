@@ -705,6 +705,25 @@ Search is per request, so it
 
 ### Done
 
+- Repository history is safe to publish. Git history was rewritten with
+  `git-filter-repo`: the copyrighted `sample-image.png` and the stale
+  `psd_templates/txt2_template.bin` are gone, every commit identity is
+  `lightbulb128 <lightbulb128@users.noreply.github.com>` (the work email is
+  rewritten), and `bench_vision` now defaults to `page.png` (its docstring,
+  `README.md` and this file follow). All 181 `refs/agents/*` checkpoints were
+  deleted; they were the only refs holding the 700 MB of `.models/` weights and a
+  `.env` with a live DeepSeek key, so local `.git` shrank from 746 MB to <1 MB
+  and no ref reaches that content any more. `.gitignore` now also blocks stray
+  `*.safetensors`/`*.onnx`/`*.gguf`/`*.ckpt`/`*.pth`/`*.pt` and `page.png`.
+  `origin/main` was force-pushed to the rewritten history and the never-published
+  `embed2` branch was deleted locally and on the remote. GitHub still serves the
+  pre-rewrite commits by SHA until the repository is recreated or GitHub Support
+  runs `git gc`; deleting and recreating the repo (or a support request) completes
+  the remote purge. The DeepSeek key that appeared in the deleted `.env` should
+  still be rotated, and the pre-rewrite backup bundle
+  (`..\translation-utilities.before-cleanup.bundle`) still contains the removed
+  scans and must not be published.
+
 - Step 4 LLM profiles can enable the provider's native web-search tool
   (`llm.profiles.<id>.webSearch`: `enabled`, free-form `tool`, optional `maxUses`
   and `instruction`), so translations can be grounded in real background facts
