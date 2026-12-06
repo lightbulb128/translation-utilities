@@ -54,7 +54,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # backend regression tests
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
 ..\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cu128 torch torchvision
-cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
+cd backend;  ..\.venv\Scripts\python.exe -m app.bench_vision ..\page.png
 cd backend;  ..\.venv\Scripts\python.exe -m app.probe_search --model kimi-k3   # does the profile really search?
 cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --status
 cd backend;  ..\.venv\Scripts\python.exe -m app.inpaint --model lama --download

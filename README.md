@@ -120,7 +120,7 @@ It uses the real detection prompt, each profile's configured image cap/quality,
 and prints latency, token counts and region counts per profile:
 
 ```powershell
-cd backend; ..\.venv\Scripts\python.exe -m app.bench_vision ..\sample-image.png
+cd backend; ..\.venv\Scripts\python.exe -m app.bench_vision ..\page.png
 ```
 
 Tune it with `--models profile-a,profile-b`, `--repeat N`, `--timeout SECONDS`

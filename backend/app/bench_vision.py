@@ -5,7 +5,7 @@ workspace, the per-profile JPEG proxy is built, and ``detect_page`` runs with th
 profile's configured image settings.
 
 Usage (from backend/):
-    ..\\..\\.venv\\Scripts\\python.exe -m app.bench_vision ..\\sample-image.png
+    ..\\..\\.venv\\Scripts\\python.exe -m app.bench_vision ..\\page.png
 
 Optional:
     --models seed-turbo,qwen            only these profile ids
@@ -31,7 +31,7 @@ from .translate import detect_page
 from .translate_store import TranslateStore
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_IMAGE = "sample-image.png"
+DEFAULT_IMAGE = "page.png"
 
 
 def _resolve_image(value: str) -> Path:
@@ -115,7 +115,7 @@ def _print_row(row: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark config.json vision profiles.")
-    parser.add_argument("image", nargs="?", default=DEFAULT_IMAGE, help=f"sample page (default: {DEFAULT_IMAGE})")
+    parser.add_argument("image", nargs="?", default=DEFAULT_IMAGE, help=f"page image (default: {DEFAULT_IMAGE})")
     parser.add_argument("--models", help="comma-separated profile ids (default: every profile)")
     parser.add_argument("--repeat", type=int, default=1, help="runs per profile (default: 1)")
     parser.add_argument("--timeout", type=float, default=180.0, help="request timeout in seconds (default: 180)")
