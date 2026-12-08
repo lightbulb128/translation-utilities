@@ -10,7 +10,7 @@ When you finish meaningful work:
 
 Do not append a validation write-up.
 
-Last updated: 2026-12-08 (docs reduced to how the repo works)
+Last updated: 2026-12-08 (MIT license added)
 
 ## What this is
 

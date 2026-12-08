@@ -116,6 +116,10 @@ cd frontend; npm run build
 cd ps-plugin; node --test "test/*.test.js"
 ```
 
+## License
+
+[MIT](LICENSE). Copyright (c) 2026 lightbulb128.
+
 ## Limits
 
 - Align & Crop is angle + crop + stretch. No perspective warp, and no undo (per-page Reset only).
