@@ -28,6 +28,7 @@ def test_launcher_help_from_another_directory(tmp_path: Path) -> None:
     assert "build" in result.stdout
     assert "buildrun" in result.stdout
     assert "download_models" in result.stdout
+    assert "ps-plugin" in result.stdout
     assert "--api-port" in result.stdout
 
 
@@ -48,6 +49,7 @@ def test_launcher_help_from_another_directory(tmp_path: Path) -> None:
         (["build", "--port", "1234"], "does not accept port"),
         (["build", "--api-port", "1234"], "does not accept port"),
         (["buildrun", "--api-port", "1234"], "only supported by dev"),
+        (["ps-plugin", "--api-port", "1234"], "only supported by dev"),
         (["dev", "--port", "1234", "--api-port", "1234"], "must be different"),
     ],
 )
@@ -434,6 +436,20 @@ def test_sidecar_uses_same_port_or_reuses_running_main_backend(configured_launch
             assert "already running" in result.stdout
         else:
             assert calls[-1]["arguments"] == ["-m", "app.patch_api", "--port", 9012]
+
+
+@pytest.mark.parametrize("override, expected", [((), 9012), (("--port", "9013"), 9013)])
+def test_ps_plugin_command_starts_sidecar_with_configured_port(configured_launcher, override, expected):
+    for reuse in (False, True):
+        result, calls = configured_launcher.run(
+            arguments=("ps-plugin", *override), data={"server": {"port": 9012}}, reuse=reuse,
+        )
+        assert result.returncode == 0, result.stderr
+        if reuse:
+            assert calls == []
+            assert "already running" in result.stdout
+        else:
+            assert calls[-1]["arguments"] == ["-m", "app.patch_api", "--port", expected]
 
 
 def test_plugin_installer_copies_only_public_config_and_adds_custom_port_permissions(configured_launcher):

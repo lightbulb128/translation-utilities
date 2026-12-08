@@ -42,8 +42,11 @@ Embed v3.
    [README](../README.md#local-text-removal-models-mask-filling) for model details.
 2. Start the backend — keep the window open while you work:
    ```powershell
-   .\ps-plugin\start-server.ps1          # http://127.0.0.1:8030 by default
+   .\run.ps1 ps-plugin                   # http://127.0.0.1:8030 by default
+   .\ps-plugin\start-server.ps1          # the same, called directly
    ```
+   Both accept `--port` (`.\run.ps1 ps-plugin --port 1234`) or PowerShell's
+   `-Port`.
    If the main app is already running, this reuses it instead of starting another
    server. Otherwise it starts the standalone patch API. Both use the same
    `server.port`; `-Port` can explicitly override the standalone launch.

@@ -14,7 +14,9 @@ the "Last updated" line. Before reporting a task as finished:
 
 A task is not complete until this file matches reality.
 
-Last updated: 2026-12-06 (history cleaned for open-sourcing: no sample scan,
+Last updated: 2026-12-08 (`run.ps1 ps-plugin` launches the Photoshop sidecar)
+
+Previous update: 2026-12-06 (history cleaned for open-sourcing: no sample scan,
 no model weights, no `.env`, single public author identity)
 
 Previous update: 2026-11-23 (Step 4 LabelPlus export also mirrors to `raw/`)
@@ -50,6 +52,7 @@ chrome carries no step numbers (the numbering above is documentation only).
 .\run.ps1 buildrun --port 8030 # build, then serve (build + run in one command)
 .\run.ps1 dev --port 5173      # Vite UI; --api-port overrides server.port for API + proxy
 .\run.ps1 download_models     # prefetch all vision/OCR and five inpainting models
+.\run.ps1 ps-plugin            # Photoshop patch API sidecar (ps-plugin\start-server.ps1)
 
 cd backend;  ..\.venv\Scripts\python.exe -m pytest -q     # backend regression tests
 ..\.venv\Scripts\python.exe -m pip install -r backend\requirements-vision.txt   # optional local models
@@ -704,6 +707,12 @@ Search is per request, so it
 ## Status
 
 ### Done
+
+- `run.ps1 ps-plugin [--port N]` runs `ps-plugin\start-server.ps1` (reuse a
+  running main backend, else start the standalone patch API on `server.port`).
+  It accepts only `--port`/`-Port` and never builds or serves the browser UI.
+  Validation: launcher tests pass (2 new port-override cases that cover both
+  reuse and standalone start, plus help and `--api-port` rejection).
 
 - Repository history is safe to publish. Git history was rewritten with
   `git-filter-repo`: the copyrighted `sample-image.png` and the stale

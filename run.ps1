@@ -1,4 +1,4 @@
-# Repository launcher: install, build, run, dev, or download_models. Both --port and -Port work.
+# Repository launcher: install, build, run, dev, download_models, or ps-plugin. Both --port and -Port work.
 $ErrorActionPreference = 'Stop'
 
 $command = 'run'
@@ -20,6 +20,7 @@ Usage:
   .\run.ps1 buildrun [--port 8030]
   .\run.ps1 dev [--port 5173] [--api-port 8030]
   .\run.ps1 download_models
+  .\run.ps1 ps-plugin [--port 8030]
 
 No command defaults to run. Development --port is the browser UI port.
 Port defaults come from config.json (server.port and server.devPort).
@@ -28,6 +29,7 @@ install sets up backend, frontend and local AI dependencies (auto CUDA/CPU).
 build produces the release frontend bundle in frontend\dist for run to serve.
 buildrun rebuilds that bundle and then serves it, like build followed by run.
 Model weights are downloaded separately with download_models.
+ps-plugin starts the Photoshop patch API sidecar (ps-plugin\start-server.ps1).
 '@
         return
     }
@@ -44,7 +46,7 @@ Model weights are downloaded separately with download_models.
     if ($option -in '--port', '-Port') { $port = $value }
     else { $apiPort = $value }
 }
-if ($command -notin 'install', 'build', 'run', 'buildrun', 'dev', 'download_models') {
+if ($command -notin 'install', 'build', 'run', 'buildrun', 'dev', 'download_models', 'ps-plugin') {
     throw "Unknown command '$command'. Use .\run.ps1 --help."
 }
 if ($command -in 'install', 'build', 'download_models' -and ($port -or $apiPort)) {
@@ -136,6 +138,12 @@ function Build-Frontend {
 if ($command -eq 'build') {
     Build-Frontend
     Write-Host "Frontend build ready in $(Join-Path $frontend 'dist')."
+    return
+}
+if ($command -eq 'ps-plugin') {
+    $sidecarArguments = @{}
+    if ($port) { $sidecarArguments['Port'] = $port }
+    & (Join-Path $root 'ps-plugin\start-server.ps1') @sidecarArguments
     return
 }
 if (-not (Test-Path $python)) {

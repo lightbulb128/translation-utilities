@@ -49,6 +49,8 @@ restores that selection.
 .\run.ps1 run --port 1234         # serves the built app on port 1234
 .\run.ps1 buildrun               # rebuilds the bundle, then serves it
 .\run.ps1 download_models        # prefetches all vision/OCR and five inpainting models
+.\run.ps1 ps-plugin               # Photoshop patch API sidecar (ps-plugin\start-server.ps1)
+.\run.ps1 ps-plugin --port 1234   # standalone sidecar on port 1234
 ```
 
 `install` creates or reuses the repository's `.venv`, installs PyTorch, the core
@@ -60,7 +62,9 @@ unreadable or failing NVIDIA driver). An existing PyTorch build for a different
 backend is reinstalled to match. The generative inpainting runtime remains
 CUDA-only; CPU PyTorch supports the direct inpainting and vision models.
 Model weights are not installed by this command: run `download_models`
-separately. Neither install nor download_models accepts port options.
+separately. Neither install nor download_models accepts port options. `ps-plugin`
+reuses a running main backend and otherwise starts the standalone sidecar, so it
+never builds or serves the browser UI.
 
 `build` produces the release frontend bundle (`npm run build`, i.e.
 `tsc -b && vite build`) in `frontend\dist` and needs only Node.js; it runs
