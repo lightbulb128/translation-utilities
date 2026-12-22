@@ -1,5 +1,6 @@
 import { FolderOpen, Loader2 } from 'lucide-react'
 import { useState } from 'react'
+import { RecentWorkspaces } from './RecentWorkspaces'
 import { ThemeToggle } from './ThemeToggle'
 
 type Props = {
@@ -77,6 +78,7 @@ export function Landing({ busy, onPickFolder, onOpenPath }: Props) {
               Open
             </button>
           </form>
+          <RecentWorkspaces busy={busy} onSelect={onOpenPath} />
         </div>
 
         <p className="mt-4 text-center text-[11px] text-ink-600">

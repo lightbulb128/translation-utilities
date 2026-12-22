@@ -678,10 +678,18 @@ function isJsonResponse(response: Response) {
   return type.includes('application/json') || type.includes('+json')
 }
 
+const tabId = crypto.randomUUID()
+
+function withTab(path: string): string {
+  const separator = path.includes('?') ? '&' : '?'
+  return `${path}${separator}tab=${encodeURIComponent(tabId)}`
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  // JSON always describes the currently open workspace; never let the browser
-  // replay a cached body from a previous one.
-  const response = await fetch(path, { cache: 'no-store', headers: JSON_HEADERS, ...init })
+  const headers = new Headers(JSON_HEADERS)
+  new Headers(init?.headers).forEach((value, key) => headers.set(key, value))
+  headers.set('X-Workspace-Tab', tabId)
+  const response = await fetch(withTab(path), { cache: 'no-store', ...init, headers })
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`
     try {
@@ -715,6 +723,8 @@ export const api = {
   health: () => request<{ ok: boolean; workspace: string | null }>('/api/health'),
 
   pickFolder: () => request<{ path: string | null }>('/api/dialog/pick-folder', { method: 'POST' }),
+
+  recentWorkspaces: () => request<string[]>('/api/workspaces/recent'),
 
   openWorkspace: (path: string) =>
     request<WorkspaceInfo>('/api/workspace/open', {
@@ -766,7 +776,7 @@ export const api = {
   job: (id: string) => request<Job>(`/api/jobs/${id}`),
 
   previewUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version: string) =>
-    `/api/pages/${encodeURIComponent(pageId)}/preview?size=${size}&v=${encodeURIComponent(version)}`,
+    withTab(`/api/pages/${encodeURIComponent(pageId)}/preview?size=${size}&v=${encodeURIComponent(version)}`),
 
   translateWorkspace: () => request<TranslateWorkspaceInfo>('/api/translate/pages'),
 
@@ -857,17 +867,16 @@ export const api = {
   cancelJob: (id: string) => request<Job>(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   translateImageUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version: string) =>
-    `/api/translate/pages/${encodeURIComponent(pageId)}/image?size=${size}&v=${encodeURIComponent(version)}`,
-
+    withTab(`/api/translate/pages/${encodeURIComponent(pageId)}/image?size=${size}&v=${encodeURIComponent(version)}`),
   translateMaskUrl: (pageId: string, kind: 'text' | 'bubble' | 'panel', version: string) =>
-    `/api/translate/pages/${encodeURIComponent(pageId)}/mask?kind=${kind}&v=${encodeURIComponent(version)}`,
+    withTab(`/api/translate/pages/${encodeURIComponent(pageId)}/mask?kind=${kind}&v=${encodeURIComponent(version)}`),
 
   embed3Status: () => request<Embed3ServiceStatus>('/api/embed3/status'),
 
   embed3Fonts: () => request<Embed3Fonts>('/api/embed3/fonts'),
 
   embed3FontSampleUrl: (fontId: string, text: string, size: number, vertical: boolean) =>
-    `/api/embed3/fonts/${encodeURIComponent(fontId)}/sample?text=${encodeURIComponent(text)}&size=${size}&vertical=${vertical}`,
+    withTab(`/api/embed3/fonts/${encodeURIComponent(fontId)}/sample?text=${encodeURIComponent(text)}&size=${size}&vertical=${vertical}`),
 
   embed3Workspace: () => request<Embed3WorkspaceInfo>('/api/embed3/pages'),
 
@@ -881,10 +890,9 @@ export const api = {
     }),
 
   embed3SourceUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version = 0, stamp = '') =>
-    `/api/embed3/pages/${encodeURIComponent(pageId)}/source?size=${size}&v=${version}&s=${encodeURIComponent(stamp)}`,
-
+    withTab(`/api/embed3/pages/${encodeURIComponent(pageId)}/source?size=${size}&v=${version}&s=${encodeURIComponent(stamp)}`),
   embed3PreviewUrl: (pageId: string, size: 'thumb' | 'mid' | 'hi', version = 0, stamp = '') =>
-    `/api/embed3/pages/${encodeURIComponent(pageId)}/preview?size=${size}&v=${version}&s=${encodeURIComponent(stamp)}`,
+    withTab(`/api/embed3/pages/${encodeURIComponent(pageId)}/preview?size=${size}&v=${version}&s=${encodeURIComponent(stamp)}`),
 
   embed3Selection: (pageId: string, selection: Embed3SelectionOp[], size: 'thumb' | 'mid' | 'hi' = 'hi') =>
     request<Embed3SelectionPreview>(
@@ -927,7 +935,7 @@ export const api = {
   embed3RasterOverlayUrl: (
     pageId: string, size: 'thumb' | 'mid' | 'hi', version = 0, stamp = '',
   ) =>
-    `/api/embed3/pages/${encodeURIComponent(pageId)}/raster-overlay?size=${size}&v=${version}&s=${encodeURIComponent(stamp)}`,
+    withTab(`/api/embed3/pages/${encodeURIComponent(pageId)}/raster-overlay?size=${size}&v=${version}&s=${encodeURIComponent(stamp)}`),
 
   embed3RenderText: (pageId: string, layerId: string) =>
     request<Embed3TextLayer>(
@@ -936,7 +944,7 @@ export const api = {
     ),
 
   embed3TextUrl: (pageId: string, layerId: string, key: string) =>
-    `/api/embed3/pages/${encodeURIComponent(pageId)}/texts/${encodeURIComponent(layerId)}.png?v=${encodeURIComponent(key)}`,
+    withTab(`/api/embed3/pages/${encodeURIComponent(pageId)}/texts/${encodeURIComponent(layerId)}.png?v=${encodeURIComponent(key)}`),
 
   embed3ImportTexts: (pageId: string, requestBody: {
     fontId: string
@@ -1094,7 +1102,7 @@ export const api = {
     ),
 
   uploadImageUrl: (path: string, size = 320, version = '') =>
-    `/api/upload/image?path=${encodeURIComponent(path)}&size=${size}&v=${encodeURIComponent(version)}`,
+    withTab(`/api/upload/image?path=${encodeURIComponent(path)}&size=${size}&v=${encodeURIComponent(version)}`),
 
   startUpload: (options: UploadStartOptions) =>
     request<Job>('/api/upload/jobs', {

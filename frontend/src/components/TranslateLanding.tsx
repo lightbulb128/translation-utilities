@@ -1,5 +1,6 @@
 import { FolderOpen, Loader2 } from 'lucide-react'
 import { useState } from 'react'
+import { RecentWorkspaces } from './RecentWorkspaces'
 import { ThemeToggle } from './ThemeToggle'
 
 type Props = {
@@ -78,6 +79,7 @@ export function TranslateLanding({ busy, error, onPickFolder, onOpenPath }: Prop
               Open
             </button>
           </form>
+          <RecentWorkspaces busy={busy} onSelect={onOpenPath} />
         </div>
         <p className="mt-4 text-center text-[11px] text-ink-600">Runs entirely on this machine · backend on 127.0.0.1:8000</p>
       </div>

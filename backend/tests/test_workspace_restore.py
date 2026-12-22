@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import main
@@ -17,8 +18,10 @@ def last_workspace_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     last = state_dir / "workspace.json"
     monkeypatch.setattr(main, "STATE_DIR", state_dir)
     monkeypatch.setattr(main, "LAST_WORKSPACE", last)
+    monkeypatch.setattr(main, "_RECENT_WORKSPACES", state_dir / "recent-workspaces.json")
     monkeypatch.setattr(main._jobs, "submit", lambda *args, **kwargs: None)
     monkeypatch.setitem(main._state, "workspace", None)
+    monkeypatch.setitem(main._state, "workspaces", {})
     return last
 
 

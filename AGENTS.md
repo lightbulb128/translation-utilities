@@ -10,7 +10,7 @@ When you finish meaningful work:
 
 Do not append a validation write-up.
 
-Last updated: 2026-12-08 (MIT license added)
+Last updated: 2026-12-22 (workspace selection is isolated per browser tab)
 
 ## What this is
 

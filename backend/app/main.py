@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextvars import ContextVar
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -70,7 +71,9 @@ DIST = ROOT / "frontend" / "dist"
 STATE_DIR = ROOT / ".state"
 LAST_WORKSPACE = STATE_DIR / "workspace.json"
 
-_state: dict[str, object] = {"workspace": None}
+_state: dict[str, object] = {"workspace": None, "workspaces": {}}
+_tab_id: ContextVar[str] = ContextVar("workspace_tab", default="default")
+_RECENT_WORKSPACES = STATE_DIR / "recent-workspaces.json"
 
 
 def _remember_workspace(root: Path | None) -> None:
@@ -131,6 +134,18 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def workspace_tab_context(request, call_next):
+    tab_id = request.headers.get("x-workspace-tab") or request.query_params.get("tab") or "default"
+    token = _tab_id.set(tab_id[:128])
+    try:
+        return await call_next(request)
+    finally:
+        _tab_id.reset(token)
+
+
 app.include_router(patch_router)
 app.include_router(inpaint_router)
 
@@ -139,7 +154,9 @@ _dialog_lock = threading.Lock()
 
 
 def workspace() -> Workspace:
-    current = _state.get("workspace")
+    current = _state["workspaces"].get(_tab_id.get())
+    if current is None and _tab_id.get() == "default":
+        current = _state.get("workspace")
     if not isinstance(current, Workspace):
         raise HTTPException(status_code=409, detail="no workspace is open")
     return current
@@ -151,7 +168,7 @@ app.include_router(create_embed3_router(workspace, _jobs))
 
 @app.get("/api/health")
 def health() -> dict:
-    current = _state.get("workspace")
+    current = _state["workspaces"].get(_tab_id.get())
     return {
         "ok": True,
         "workspace": current.root if isinstance(current, Workspace) else None,
@@ -188,10 +205,26 @@ def open_workspace(request: OpenRequest) -> dict:
 
 
 def _activate(ws: Workspace, *, remember: bool = True) -> None:
-    """Make `ws` the open workspace and start warming its previews."""
-    _state["workspace"] = ws
-    if remember:
-        _remember_workspace(ws.root)
+    """Make `ws` active for this browser tab and warm its previews."""
+    _state["workspaces"][_tab_id.get()] = ws
+    if _tab_id.get() == "default":
+        _state["workspace"] = ws
+        if remember:
+            _remember_workspace(ws.root)
+    try:
+        roots = json.loads(_RECENT_WORKSPACES.read_text(encoding="utf-8-sig"))
+        if not isinstance(roots, list):
+            roots = []
+    except (OSError, json.JSONDecodeError):
+        roots = []
+    recent = [str(ws.root)] + [item for item in roots if isinstance(item, str) and item != str(ws.root)]
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _RECENT_WORKSPACES.with_suffix(".tmp")
+        tmp.write_text(json.dumps(recent[:8], indent=2), encoding="utf-8")
+        tmp.replace(_RECENT_WORKSPACES)
+    except OSError:
+        pass
     _jobs.submit("previews", lambda job: _warm(ws, job))
 
 
@@ -245,10 +278,21 @@ def clear_workspace_cache(request: ClearWorkspaceCacheRequest) -> ClearWorkspace
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@app.get("/api/workspaces/recent")
+def recent_workspaces() -> list[str]:
+    try:
+        roots = json.loads(_RECENT_WORKSPACES.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    return [root for root in roots if isinstance(root, str) and Path(root).is_dir()][:8] if isinstance(roots, list) else []
+
+
 @app.post("/api/workspace/close")
 def close_workspace() -> dict:
-    _state["workspace"] = None
-    _remember_workspace(None)
+    _state["workspaces"].pop(_tab_id.get(), None)
+    if _tab_id.get() == "default":
+        _state["workspace"] = None
+        _remember_workspace(None)
     return {"ok": True}
 
 

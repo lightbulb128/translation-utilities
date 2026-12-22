@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from 're
 import { api, type CacheUsage, type WorkspaceCache, type WorkspaceOverview, type WorkspacePhaseInfo } from '../api'
 import { ConfirmAction } from '../components/ConfirmAction'
 import { Link } from '../components/Link'
+import { RecentWorkspaces } from '../components/RecentWorkspaces'
 import { ThemeToggle } from '../components/ThemeToggle'
 
 type Entry = {
@@ -254,6 +255,7 @@ export function HomePage() {
               Open
             </button>
           </form>
+          <RecentWorkspaces busy={controlsBusy} onSelect={(recentPath) => void openPath(recentPath)} />
           {root ? (
             <div className="mt-3 border-t border-ink-800 pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
