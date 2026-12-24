@@ -81,6 +81,15 @@ Outside the workspace: `.fonts/`, `.models/`, and `.state/` (last workspace, upl
 
 `rename_scan.py` renumbers `rNNNN` files. Dry run unless `--apply`. Sorted by number, the first file becomes `01`, the second becomes the last number, and the rest shift up by one.
 
+`tools\color_matcher.py` creates a reusable histogram transform from a source image to a reference image, then applies it to an image:
+
+```powershell
+.\.venv\Scripts\python.exe tools\color_matcher.py match tools\01.png tools\02.jpg
+.\.venv\Scripts\python.exe tools\color_matcher.py apply tools\01.png tools\01.color.json
+```
+
+The default output is `01.transformed.png`; use an optional output path or `-o` to choose another. Existing outputs require `--overwrite`. Use `--help` for color-space and sampling options. Matching samples resized images, although decoding formats such as PNG may still require full-resolution memory. Colors are assumed to be sRGB; the per-channel transform cannot reproduce every color relationship, and matching unrelated images can give unexpected colors. The reported CDF score is measured in the selected color space before conversion and gamut clipping. Output is 8-bit; alpha is preserved except when saving to a format without alpha, such as JPEG (flattened against white).
+
 ## Tools
 
 **Align & Crop.** Finds the sheet and suggests a rotation correction plus a crop, then exports PNG to `cut/` (source mode and DPI kept). The stored angle is the correction, not the observed tilt. Drag inside the crop to move it; drag outside, middle-button or Space to pan; Shift-drag draws the reference line. Export will not overwrite without confirmation. The browser only receives downscaled previews.

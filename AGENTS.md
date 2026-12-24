@@ -10,7 +10,7 @@ When you finish meaningful work:
 
 Do not append a validation write-up.
 
-Last updated: 2026-12-22 (workspace selection is isolated per browser tab)
+Last updated: 2026-12-22 (added standalone color histogram matching)
 
 ## What this is
 
@@ -71,6 +71,7 @@ LLM output is parsed from the last `<result>` block, not from provider-side JSON
 
 ## TODO
 
+- Color matcher: no ICC color conversion or cross-channel transform; histogram scores do not account for final RGB gamut clipping.
 - Step 4: PaddleOCR-VL and Hayai OCR are not wired. No manual "apply reading order", no unload-models action, no OCR of a hand-drawn selection. Web search is still per page, citations are not shown, and DeepSeek has no external search fallback.
 - Step 5b: no resumable import review, no glyph-level masks, no shared-balloon joint fit. Editor model fills have no prompt field and no result cache. Erase only restores the source. PSD text export would be a new tool.
 - Step 6: no per-platform presets, output thumbnails, or a merge dry run.
